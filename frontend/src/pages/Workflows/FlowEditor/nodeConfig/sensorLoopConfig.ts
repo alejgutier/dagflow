@@ -1,0 +1,46 @@
+export const SENSOR_INTERVAL_UNITS = [
+  { labelEs: "segundos", labelEn: "seconds", value: 1 },
+  { labelEs: "minutos", labelEn: "minutes", value: 60 },
+  { labelEs: "horas", labelEn: "hours", value: 3600 },
+  { labelEs: "días", labelEn: "days", value: 86400 },
+];
+export const SENSOR_INGESTION_MODES = ["reference_table", "table_has_date", "compare_tables", "parameters"] as const;
+export const SENSOR_OUTPUT_MODES = ["true", "false", "both"] as const;
+export const LOOP_ITERATION_MODES = ["range", "list", "dates", "dataset_column"] as const;
+
+export type SensorOutputMode = (typeof SENSOR_OUTPUT_MODES)[number];
+
+export function normalizeSensorOutputMode(config: Record<string, unknown> | undefined): SensorOutputMode {
+  const explicit = String(config?.sensor_output_mode ?? "").trim().toLowerCase();
+  if (SENSOR_OUTPUT_MODES.includes(explicit as SensorOutputMode)) return explicit as SensorOutputMode;
+  return String(config?.date_selection_mode ?? "matched").trim().toLowerCase() === "missing"
+    ? "false"
+    : "true";
+}
+
+export function splitSensorInterval(rawSeconds: unknown) {
+  const seconds = Math.max(1, Number(rawSeconds) || 300);
+  const unit =
+    SENSOR_INTERVAL_UNITS.slice()
+      .reverse()
+      .find((option) => seconds >= option.value && seconds % option.value === 0) ??
+    SENSOR_INTERVAL_UNITS[0];
+  return {
+    value: Math.max(1, Math.floor(seconds / unit.value)),
+    unit: unit.value,
+  };
+}
+
+export function normalizeSensorIngestionMode(value: unknown): (typeof SENSOR_INGESTION_MODES)[number] {
+  const mode = String(value ?? "").trim();
+  return SENSOR_INGESTION_MODES.includes(mode as (typeof SENSOR_INGESTION_MODES)[number])
+    ? (mode as (typeof SENSOR_INGESTION_MODES)[number])
+    : "reference_table";
+}
+
+export function normalizeLoopIterationMode(value: unknown): (typeof LOOP_ITERATION_MODES)[number] {
+  const mode = String(value ?? "").trim().toLowerCase();
+  return LOOP_ITERATION_MODES.includes(mode as (typeof LOOP_ITERATION_MODES)[number])
+    ? (mode as (typeof LOOP_ITERATION_MODES)[number])
+    : "range";
+}

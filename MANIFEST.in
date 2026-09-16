@@ -1,0 +1,87 @@
+# Root-level project metadata
+include README.md
+include MANIFEST.in
+include setup.py
+include setup.cfg
+include .python-version
+include .gitignore
+
+# Python package: src/dagflow
+recursive-include src/dagflow *.py
+recursive-include src/dagflow/static *.html *.js *.css *.png *.json *.bmp
+
+# Backend FastAPI application
+include backend/requirements.txt
+include backend/.env.example
+include backend/.gitignore
+include backend/run.py
+recursive-include backend/app *.py
+recursive-include backend/scripts *.py
+recursive-include backend/tests *.py
+
+# Frontend sources and tests for source distributions
+include frontend/.gitignore
+include frontend/package.json
+include frontend/package-lock.json
+include frontend/index.html
+include frontend/tsconfig.json
+include frontend/tsconfig.node.json
+include frontend/playwright.config.ts
+include frontend/vite.config.d.ts
+include frontend/vite.config.js
+include frontend/vite.config.ts
+include frontend/postcss.config.js
+include frontend/tailwind.config.js
+recursive-include frontend/public *.html *.js *.png *.bmp
+recursive-include frontend/src *.css *.ts *.tsx
+recursive-include frontend/tests *.ts
+
+# Project scripts and docs. Kadabra exporters are intentionally excluded.
+include scripts/prepare_frontend_static.py
+include scripts/setup_guided.py
+include scripts/smoke_local_api.py
+include scripts/polars_stress_20m_100.py
+recursive-include docs *.md
+
+# Build/runtime noise must never enter sdists or wheels.
+global-exclude .DS_Store
+global-exclude *.py[cod]
+global-exclude *.tsbuildinfo
+global-exclude *.log
+global-exclude *.db
+global-exclude *.db-journal
+global-exclude *.sqlite
+global-exclude *.sqlite3
+global-exclude *.whl
+global-exclude *.tar.gz
+global-exclude *kadabra*
+global-exclude *Kadabra*
+global-exclude *KADABRA*
+global-exclude __pycache__
+global-exclude __pycache__/*
+exclude .env
+exclude .env.*
+exclude backend/.env
+exclude frontend/.env
+exclude frontend/.env.*
+exclude generar_kadabra.py
+exclude scripts/kadabra_build.py
+exclude scripts/kadabra_export.py
+prune backend/.venv
+prune backend/sample_data
+prune backend/app/sample_data
+prune backend/logs
+prune backend/workspaces
+prune backend/backups
+prune backups
+prune build
+prune dist
+prune logs
+prune sample_data
+prune workspaces
+prune frontend/.vite
+prune frontend/node_modules
+prune frontend/test-results
+prune frontend/dist
+prune frontend/coverage
+prune exports

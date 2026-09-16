@@ -1,0 +1,31 @@
+export const CONFIGURATION_ISSUE_CODES = new Set([
+  "python_project_missing_project",
+  "python_script_missing_path",
+  "shell_missing_command",
+  "http_missing_url",
+  "send_email_incomplete",
+  "send_email_invalid_recipient",
+  "send_email_external_attachments",
+  "send_email_unsafe_attachment",
+  "sub_workflow_missing_target",
+  "query_lz_incomplete",
+  "table_ingestion_stats_incomplete",
+  "flow_control_incomplete",
+  "human_approval_incomplete",
+  "human_approval_in_loop",
+  "human_approval_missing_approved_path",
+  "human_approval_missing_rejected_path",
+  "sparky_incomplete",
+  "run_cdp_job_incomplete",
+  "atlas_generator_yaml_incomplete",
+  "branch_missing_expression",
+  "branch_missing_true_path",
+  "branch_missing_false_path",
+  "sensor_incomplete",
+  "loop_incomplete",
+  "etl_incomplete",
+]);
+
+export const NODE_VISUAL_ISSUE_IGNORE_CODES = new Set([
+  "isolated_node",
+]);

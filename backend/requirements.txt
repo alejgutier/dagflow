@@ -1,0 +1,58 @@
+# Dagflow backend - pinned for Python 3.9.12
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+sqlalchemy==2.0.36
+psycopg[binary]==3.2.13
+tzdata==2026.2
+pydantic==2.10.3
+pydantic-settings==2.6.1
+python-dotenv==1.0.1
+apscheduler==3.10.4
+python-multipart==0.0.19
+PyYAML==6.0.2
+tomli==2.4.1; python_version < "3.11"
+# Harbor and Atlas are part of the initial Dagflow runtime. Keeping them here
+# makes `pip install dagflow` and a restored Kadabra installation provision both
+# node types before the first execution.
+harbor-transporter
+atlas-generator>=1.1.6
+# Sparky remains optional and runs in a shared isolated runtime prepared on
+# demand, pinning the exact version approved by the organization to avoid
+# resolver backtracking:
+# - sparky-bc==2.11.7
+#
+# A node that explicitly selects another Python executable still verifies or
+# provisions its dependency in that selected environment at execution time.
+# Conservative Python 3.9 data stack. pandas 2.2.3 supports both NumPy 1.x
+# and 2.x, while NumPy 1.26.4 avoids the NumPy 2 ABI break for corporate wheels.
+numpy==1.26.4
+pandas==2.2.3
+polars==1.35.2
+pyarrow==21.0.0
+openpyxl==3.1.5
+xlrd==2.0.2
+scikit-learn==1.5.2
+psutil==7.2.2
+aiosqlite==0.20.0
+greenlet==3.1.1
+gitpython==3.1.43
+# cmlapi is distributed by each Cloudera AI/CML workbench, not reliably via PyPI.
+# Library mode may install it on demand from https://<workbench>/api/v2/python.tar.gz.
+# Dagflow.exe uses the REST integration and never tries to mutate its compiled runtime.
+croniter==3.0.4
+sse-starlette==2.1.3
+pyodbc==5.2.0; platform_system == "Windows"
+pywin32==306; platform_system == "Windows"
+# Allows Pydantic to evaluate PEP 604 (X | None) annotations on Python 3.9
+eval_type_backport==0.2.0
+# Auth (JWT + password hashing)
+python-jose[cryptography]==3.3.0
+cryptography==48.0.0
+passlib==1.7.4
+# Pin bcrypt: passlib 1.7.4 is incompatible with bcrypt >= 4.1 (raises
+# ValueError on its internal 72-byte detection password). 4.0.1 works.
+bcrypt==4.0.1
+email-validator==2.2.0
+
+# QA / regression gate
+pytest==8.3.5

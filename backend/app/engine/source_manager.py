@@ -1,0 +1,373 @@
+"""Resolve a Project to a working directory on disk.
+
+For LOCAL projects, the working directory is just `project.local_path`.
+For AZURE_DEVOPS projects we clone (or `git pull`) the repo into
+`workspaces/project_<id>/` using the project's PAT (or the global one as a fallback).
+"""
+from __future__ import annotations
+
+import shutil
+import os
+import re
+import stat
+import time
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Callable, Optional
+from urllib.parse import quote, urlparse, urlunparse
+
+from git import Git, GitCommandError, Repo
+
+from ..config import settings
+from ..models.project import Project, ProjectSource
+
+
+LogFn = Callable[[str, str], None]   # (stream, line)
+
+
+def _log(log: Optional[LogFn], stream: str, line: str) -> None:
+    if log is not None:
+        log(stream, line)
+
+
+def authenticated_url(url: str, pat: Optional[str]) -> str:
+    """Inject the PAT as basic-auth into the HTTPS URL.
+
+    Azure DevOps is most reliable with an explicit username and the PAT as
+    password. This also disables browser-style interactive auth prompts.
+    """
+    url = normalize_repo_url(url)
+    if not pat:
+        return url
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return url
+    username = quote("dagflow", safe="")
+    quoted = quote(pat, safe="")
+    netloc = f"{username}:{quoted}@{parsed.hostname}"
+    if parsed.port:
+        netloc += f":{parsed.port}"
+    return urlunparse(parsed._replace(netloc=netloc))
+
+
+def normalize_repo_url(url: str) -> str:
+    clean = (url or "").strip().strip('"').strip("'")
+    parsed = urlparse(clean)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        # A browser URL often carries query parameters that are not valid for
+        # git clone. The clone URL itself is the path.
+        clean = urlunparse(parsed._replace(query="", fragment=""))
+    return clean
+
+
+def _git_env() -> dict[str, str]:
+    return {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "Never",
+    }
+
+
+def _repo_branch(raw_branch: object) -> str:
+    branch = str(raw_branch or "").strip() or "master"
+    if branch.startswith("origin/"):
+        branch = branch[len("origin/") :]
+    try:
+        Git().check_ref_format("--branch", branch)
+    except GitCommandError as exc:
+        raise RuntimeError(f"La rama del repo no es válida: {branch}") from exc
+    return branch
+
+
+def _checkout_remote_branch(repo: Repo, branch: str) -> None:
+    remote_ref = f"origin/{branch}"
+    try:
+        repo.git.rev_parse("--verify", remote_ref)
+    except GitCommandError as exc:
+        raise RuntimeError(f"La rama '{branch}' no existe en el remoto origin.") from exc
+
+    repo.git.checkout("-B", branch, remote_ref)
+    repo.git.reset("--hard", remote_ref)
+
+
+def _sanitize_git_error(message: object, *, pat: Optional[str], auth_url: str, public_url: str) -> str:
+    text = str(message)
+    if pat:
+        text = text.replace(pat, "***").replace(quote(pat, safe=""), "***")
+    text = text.replace(auth_url, public_url)
+    return text
+
+
+def validate_azure_repo_url(repo_url: str) -> str:
+    clean = normalize_repo_url(repo_url)
+    parsed = urlparse(clean)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError("La URL del repo debe ser HTTPS. Copia la URL de Clone > HTTPS desde Azure DevOps.")
+    if "/_git/" not in parsed.path:
+        raise RuntimeError(
+            "La URL no parece ser una URL de clonación de Azure DevOps. "
+            "Debe contener '/_git/<repo>'. En Azure DevOps usa Repos > Clone > HTTPS."
+        )
+    return clean
+
+
+def _project_workdir(project: Project) -> Path:
+    return settings.workspaces_dir / f"project_{project.id}"
+
+
+def get_managed_project_workdir(project: Project) -> Optional[Path]:
+    """Return Dagflow-owned source copy, if the project has one.
+
+    Local projects point to folders owned by the user or company file system and
+    must never be removed by project deletion. Azure DevOps projects are cloned
+    into Dagflow's workspace area, so that copy can be cleaned up safely.
+    """
+    if project.source == ProjectSource.AZURE_DEVOPS:
+        return _project_workdir(project)
+    return None
+
+
+def _make_path_writable(path: str | Path) -> None:
+    """Best effort chmod for Windows Git files that are often read-only."""
+    target = Path(path)
+    try:
+        mode = target.stat().st_mode
+    except OSError:
+        return
+
+    writable_mode = mode | stat.S_IREAD | stat.S_IWRITE
+    if target.is_dir():
+        writable_mode |= stat.S_IEXEC
+    try:
+        os.chmod(target, writable_mode)
+    except OSError:
+        return
+
+
+def _rmtree_onerror(func, path, exc_info) -> None:  # type: ignore[no-untyped-def]
+    """shutil.rmtree callback that clears read-only bits and retries once."""
+    _make_path_writable(path)
+    func(path)
+
+
+def _remove_tree_robust(path: Path) -> None:
+    """Remove a directory tree with Windows-friendly retries.
+
+    Azure DevOps clones contain Git pack/index files that can be read-only or
+    briefly held by antivirus/Git. A direct shutil.rmtree is too brittle on
+    Windows, so we clear writable flags and retry before surfacing the error.
+    """
+    last_error: OSError | None = None
+    for attempt in range(4):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path, onerror=_rmtree_onerror)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            last_error = exc
+            if attempt < 3:
+                time.sleep(0.25 * (attempt + 1))
+
+    if last_error is not None:
+        raise last_error
+
+
+def _remove_tree_or_quarantine(path: Path, workspaces_root: Path) -> None:
+    """Remove a managed tree or move it away from the active workspace.
+
+    If Windows still has a short-lived lock after retries, renaming the clone to
+    a trash folder lets the user action complete while keeping future project
+    IDs from reusing a dirty workspace. Best-effort trash cleanup follows.
+    """
+    try:
+        _remove_tree_robust(path)
+        return
+    except OSError as first_error:
+        if not path.exists():
+            return
+        trash_root = workspaces_root / ".trash"
+        trash_root.mkdir(parents=True, exist_ok=True)
+        trash_target = trash_root / f"{path.name}.deleted-{int(time.time())}"
+        try:
+            path.rename(trash_target)
+        except OSError:
+            raise first_error
+        try:
+            _remove_tree_robust(trash_target)
+        except OSError:
+            # The active project is already gone. Keep the quarantined copy for
+            # manual cleanup instead of blocking the user's delete action.
+            return
+
+
+def delete_managed_project_copy(project: Project) -> Optional[Path]:
+    """Delete the Dagflow-managed project copy and return the removed path."""
+    target = get_managed_project_workdir(project)
+    if target is None or not target.exists():
+        return None
+
+    workspaces_root = settings.workspaces_dir.resolve()
+    resolved_target = target.resolve()
+    try:
+        resolved_target.relative_to(workspaces_root)
+    except ValueError:
+        raise RuntimeError(f"Refusing to delete path outside Dagflow workspaces: {resolved_target}") from None
+
+    _remove_tree_or_quarantine(resolved_target, workspaces_root)
+    return resolved_target
+
+
+def get_project_source_status(project: Project) -> dict[str, object]:
+    """Return source availability without cloning, pulling, or touching remotes."""
+    source = project.source.value if hasattr(project.source, "value") else str(project.source)
+
+    if project.source == ProjectSource.LOCAL:
+        if not project.local_path:
+            return {
+                "source": source,
+                "prepared": False,
+                "path": None,
+                "error": f"Project '{project.name}' has source=local but no local_path set.",
+            }
+        try:
+            path = _resolve_local_project_path(project.local_path)
+        except RuntimeError as exc:
+            return {"source": source, "prepared": False, "path": project.local_path, "error": str(exc)}
+        return {"source": source, "prepared": True, "path": str(path), "error": None}
+
+    if project.source == ProjectSource.AZURE_DEVOPS:
+        target = _project_workdir(project)
+        if not project.repo_url:
+            return {
+                "source": source,
+                "prepared": False,
+                "path": str(target),
+                "error": f"Project '{project.name}' has source=azure_devops but no repo_url.",
+            }
+        try:
+            public_url = validate_azure_repo_url(project.repo_url)
+        except RuntimeError as exc:
+            return {"source": source, "prepared": False, "path": str(target), "error": str(exc)}
+        has_credentials = bool(project.azure_pat or settings.azure_devops_pat)
+        prepared = target.exists() and (target / ".git").exists()
+        return {
+            "source": source,
+            "prepared": prepared,
+            "path": str(target),
+            "repo_url": public_url,
+            "branch": project.repo_branch or "master",
+            "has_credentials": has_credentials,
+            "error": None if has_credentials else "Falta configurar un PAT para clonar este repositorio.",
+        }
+
+    return {
+        "source": source,
+        "prepared": False,
+        "path": None,
+        "error": f"Unsupported project source: {project.source}",
+    }
+
+
+def _looks_like_windows_path(value: str) -> bool:
+    return bool(re.match(r"^[A-Za-z]:[\\/]", value)) or "\\" in value
+
+
+def _map_local_project_path(raw_path: str) -> Optional[Path]:
+    host_root = settings.local_projects_host_root
+    container_root = settings.local_projects_container_root
+    if not host_root or not container_root:
+        return None
+
+    try:
+        if _looks_like_windows_path(raw_path) or _looks_like_windows_path(host_root):
+            source = PureWindowsPath(raw_path)
+            root = PureWindowsPath(host_root)
+            source_parts = [part.lower() for part in source.parts]
+            root_parts = [part.lower() for part in root.parts]
+            if source_parts[: len(root_parts)] != root_parts:
+                return None
+            relative_parts = source.parts[len(root.parts) :]
+            return Path(container_root).joinpath(*relative_parts)
+
+        source = PurePosixPath(str(Path(raw_path).expanduser()))
+        root = PurePosixPath(str(Path(host_root).expanduser()))
+        relative = source.relative_to(root)
+        return Path(container_root).joinpath(*relative.parts)
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_local_project_path(raw_path: str) -> Path:
+    original = Path(raw_path).expanduser()
+    mapped = _map_local_project_path(raw_path)
+    candidates = [candidate for candidate in (mapped, original) if candidate is not None]
+
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+
+    checked = ", ".join(str(candidate) for candidate in candidates)
+    raise RuntimeError(f"Local path does not exist: {raw_path}. Checked: {checked}")
+
+
+def get_project_workdir(
+    project: Project,
+    *,
+    log: Optional[LogFn] = None,
+    force_refresh: bool = False,
+) -> Path:
+    """Return a Path to the project source. Clone/pull if needed."""
+    if project.source == ProjectSource.LOCAL:
+        if not project.local_path:
+            raise RuntimeError(f"Project '{project.name}' has source=local but no local_path set.")
+        path = _resolve_local_project_path(project.local_path)
+        _log(log, "system", f"[dagflow] Using local source: {path}")
+        return path
+
+    if project.source == ProjectSource.AZURE_DEVOPS:
+        if not project.repo_url:
+            raise RuntimeError(f"Project '{project.name}' has source=azure_devops but no repo_url.")
+        public_url = validate_azure_repo_url(project.repo_url)
+        pat = project.azure_pat or settings.azure_devops_pat
+        if not pat:
+            raise RuntimeError(
+                f"Project '{project.name}' requires an Azure DevOps PAT "
+                "(set per-project or via AZURE_DEVOPS_PAT in .env)."
+            )
+
+        target = _project_workdir(project)
+        branch = _repo_branch(project.repo_branch)
+        auth_url = authenticated_url(public_url, pat)
+
+        if force_refresh and target.exists():
+            _log(log, "system", f"[dagflow] Removing existing workspace {target}")
+            _remove_tree_or_quarantine(target.resolve(), settings.workspaces_dir.resolve())
+
+        if not target.exists():
+            _log(log, "system", f"[dagflow] Cloning {public_url} (branch {branch}) ...")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                Repo.clone_from(auth_url, str(target), branch=branch, env=_git_env())
+            except GitCommandError as exc:
+                msg = _sanitize_git_error(exc, pat=pat, auth_url=auth_url, public_url=public_url)
+                raise RuntimeError(f"git clone failed: {msg}") from None
+            _log(log, "system", f"[dagflow] Clone complete: {target}")
+        else:
+            _log(log, "system", f"[dagflow] Updating existing clone at {target} ...")
+            try:
+                repo = Repo(str(target))
+                repo.git.update_environment(**_git_env())
+                # Make sure the remote URL is up to date with the latest PAT
+                origin = repo.remotes.origin
+                origin.set_url(auth_url)
+                repo.git.fetch("--all", "--prune")
+                _checkout_remote_branch(repo, branch)
+            except (GitCommandError, RuntimeError) as exc:
+                msg = _sanitize_git_error(exc, pat=pat, auth_url=auth_url, public_url=public_url)
+                raise RuntimeError(f"git pull failed: {msg}") from None
+            _log(log, "system", f"[dagflow] Workspace updated on branch {branch}.")
+
+        return target
+
+    raise RuntimeError(f"Unsupported project source: {project.source}")

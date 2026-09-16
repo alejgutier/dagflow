@@ -1,0 +1,1 @@
+function i(r,n,a){const t=(r==="local"?n??"":a??"").trim().replace(/[?#].*$/,"").replace(/[\\/]+$/,"").split(/[\\/]+/).filter(Boolean);let e=t[t.length-1]??"";try{e=decodeURIComponent(e)}catch{}return e.replace(/\.git$/i,"").trim()}export{i};

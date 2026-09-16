@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.db
+*.db-journal
+.venv/
+venv/
+workspaces/
+logs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

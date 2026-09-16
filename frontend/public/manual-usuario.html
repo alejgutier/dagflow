@@ -1,0 +1,2305 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Manual de usuario Dagflow</title>
+    <meta
+      name="description"
+      content="Manual completo para usuarios finales de Dagflow local: flujos, variables, nodos ETL, ejecuciones, calendarización, importación, exportación y solución de problemas."
+    />
+    <style>
+      :root {
+        color-scheme: light;
+        --page: #eef3f9;
+        --surface: #fbfdff;
+        --panel: #f5f8fc;
+        --line: #cdd8e8;
+        --line-strong: #aebed2;
+        --text: #111827;
+        --muted: #66758c;
+        --subtle: #8493a8;
+        --brand: #a96528;
+        --brand-strong: #713d1a;
+        --green: #0f9f6e;
+        --blue: #2563eb;
+        --rose: #dc2626;
+        --amber: #b45309;
+        --code: #101827;
+        --code-text: #d8e5f2;
+        --shadow: 0 18px 50px -32px rgba(15, 23, 42, 0.45);
+      }
+
+      [data-theme="dark"] {
+        color-scheme: dark;
+        --page: #0a0f18;
+        --surface: #111827;
+        --panel: #182132;
+        --line: #344158;
+        --line-strong: #52627e;
+        --text: #f1f5f9;
+        --muted: #b1bccd;
+        --subtle: #7c8ba3;
+        --brand: #bf7a38;
+        --brand-strong: #d3965d;
+        --green: #34d399;
+        --blue: #60a5fa;
+        --rose: #fb7185;
+        --amber: #fbbf24;
+        --code: #050914;
+        --code-text: #e2e8f0;
+        --shadow: 0 18px 50px -28px rgba(0, 0, 0, 0.75);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+      }
+
+      body {
+        margin: 0;
+        background:
+          linear-gradient(180deg, rgba(255, 255, 255, 0.58), transparent 340px),
+          var(--page);
+        color: var(--text);
+        font-family:
+          -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        line-height: 1.55;
+      }
+
+      a {
+        color: inherit;
+      }
+
+      button,
+      input {
+        font: inherit;
+      }
+
+      .shell {
+        display: grid;
+        grid-template-columns: minmax(230px, 280px) minmax(0, 1fr);
+        min-height: 100vh;
+      }
+
+      .sidebar {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        overflow: auto;
+        border-right: 1px solid var(--line);
+        background: color-mix(in srgb, var(--surface) 88%, transparent);
+        backdrop-filter: blur(16px);
+        padding: 18px 14px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 6px 16px;
+      }
+
+      .brand img {
+        width: 38px;
+        height: 38px;
+        object-fit: contain;
+      }
+
+      .brand strong {
+        display: block;
+        font-size: 15px;
+        letter-spacing: 0;
+      }
+
+      .brand span {
+        display: block;
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .search {
+        position: relative;
+        margin: 6px 0 14px;
+      }
+
+      .search input {
+        width: 100%;
+        min-height: 38px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        color: var(--text);
+        padding: 8px 10px;
+        outline: none;
+      }
+
+      .search input:focus {
+        border-color: var(--brand);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 22%, transparent);
+      }
+
+      .side-tools {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-bottom: 14px;
+      }
+
+      .tool,
+      .copy,
+      .pill-button {
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: var(--surface);
+        color: var(--text);
+        cursor: pointer;
+        min-height: 34px;
+        padding: 7px 9px;
+        text-decoration: none;
+        transition: border-color 160ms ease, background 160ms ease, transform 120ms ease;
+      }
+
+      .tool:hover,
+      .copy:hover,
+      .pill-button:hover {
+        border-color: var(--brand);
+        background: color-mix(in srgb, var(--brand) 9%, var(--surface));
+      }
+
+      .tool:active,
+      .copy:active,
+      .pill-button:active {
+        transform: translateY(1px);
+      }
+
+      .nav-title {
+        margin: 16px 8px 8px;
+        color: var(--subtle);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .nav {
+        display: grid;
+        gap: 3px;
+      }
+
+      .nav a {
+        display: grid;
+        grid-template-columns: 22px 1fr auto;
+        align-items: center;
+        gap: 7px;
+        border-radius: 7px;
+        color: var(--muted);
+        font-size: 13px;
+        padding: 7px 8px;
+        text-decoration: none;
+      }
+
+      .nav a:hover,
+      .nav a.active {
+        background: color-mix(in srgb, var(--brand) 10%, var(--surface));
+        color: var(--text);
+      }
+
+      .progress-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 99px;
+        background: var(--line-strong);
+      }
+
+      .nav a.done .progress-dot {
+        background: var(--green);
+      }
+
+      .content {
+        min-width: 0;
+        padding: 24px clamp(18px, 4vw, 52px) 70px;
+      }
+
+      .hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(280px, 420px);
+        gap: 18px;
+        align-items: stretch;
+        margin-bottom: 18px;
+      }
+
+      .hero-main,
+      .hero-panel,
+      .section,
+      .callout,
+      .metric,
+      .flow-card,
+      .trouble,
+      .glossary-item {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+        box-shadow: var(--shadow);
+      }
+
+      .hero-main {
+        padding: clamp(22px, 3.2vw, 42px);
+      }
+
+      .eyebrow {
+        color: var(--brand);
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+      }
+
+      h1,
+      h2,
+      h3 {
+        letter-spacing: 0;
+        line-height: 1.16;
+      }
+
+      h1 {
+        margin: 10px 0 12px;
+        font-size: clamp(32px, 5vw, 56px);
+      }
+
+      h2 {
+        margin: 0 0 12px;
+        font-size: clamp(24px, 3vw, 34px);
+      }
+
+      h3 {
+        margin: 22px 0 8px;
+        font-size: 18px;
+      }
+
+      p {
+        margin: 0 0 12px;
+      }
+
+      .lead {
+        max-width: 860px;
+        color: var(--muted);
+        font-size: 17px;
+      }
+
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 18px;
+      }
+
+      .pill-button.primary {
+        border-color: var(--brand);
+        background: linear-gradient(180deg, var(--brand), var(--brand-strong));
+        color: white;
+      }
+
+      .hero-panel {
+        padding: 18px;
+      }
+
+      .stat-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      .metric {
+        box-shadow: none;
+        padding: 12px;
+      }
+
+      .metric strong {
+        display: block;
+        font-size: 22px;
+      }
+
+      .metric span {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 18px 0;
+      }
+
+      .tab {
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--surface);
+        color: var(--muted);
+        cursor: pointer;
+        padding: 8px 12px;
+      }
+
+      .tab.active {
+        border-color: var(--brand);
+        background: color-mix(in srgb, var(--brand) 11%, var(--surface));
+        color: var(--text);
+      }
+
+      .section {
+        scroll-margin-top: 18px;
+        margin: 18px 0;
+        padding: clamp(18px, 2.4vw, 30px);
+      }
+
+      .section[hidden] {
+        display: none;
+      }
+
+      .section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 14px;
+      }
+
+      .section-check {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--muted);
+        font-size: 13px;
+        user-select: none;
+      }
+
+      .section-check input {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--green);
+      }
+
+      .grid-2,
+      .grid-3 {
+        display: grid;
+        gap: 12px;
+      }
+
+      .grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .grid-3 {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .flow-card {
+        box-shadow: none;
+        padding: 14px;
+      }
+
+      .flow-card h3 {
+        margin-top: 0;
+      }
+
+      .flow-card p,
+      li {
+        color: var(--muted);
+      }
+
+      .node-gallery {
+        display: grid;
+        gap: 12px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .node-card {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--surface);
+        box-shadow: none;
+        padding: 12px;
+      }
+
+      .node-shot {
+        position: relative;
+        display: grid;
+        grid-template-columns: 34px 1fr auto;
+        align-items: center;
+        gap: 10px;
+        min-height: 58px;
+        border: 1px solid color-mix(in srgb, var(--node-color, var(--brand)) 52%, var(--line));
+        border-left-width: 5px;
+        border-radius: 8px;
+        background:
+          linear-gradient(180deg, color-mix(in srgb, var(--node-color, var(--brand)) 7%, var(--surface)), var(--surface));
+        padding: 10px 12px;
+      }
+
+      .node-shot::before,
+      .node-shot::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        width: 10px;
+        height: 10px;
+        border: 2px solid color-mix(in srgb, var(--node-color, var(--brand)) 75%, #ffffff);
+        border-radius: 99px;
+        background: var(--surface);
+        transform: translateY(-50%);
+      }
+
+      .node-shot::before {
+        left: -7px;
+      }
+
+      .node-shot::after {
+        right: -7px;
+      }
+
+      .node-icon {
+        display: grid;
+        width: 30px;
+        height: 30px;
+        place-items: center;
+        border-radius: 8px;
+        background: color-mix(in srgb, var(--node-color, var(--brand)) 16%, var(--surface));
+        color: var(--node-color, var(--brand));
+        font-size: 16px;
+        font-weight: 900;
+      }
+
+      .node-name {
+        display: block;
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 800;
+        line-height: 1.15;
+      }
+
+      .node-type {
+        display: block;
+        color: var(--muted);
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+        font-size: 10px;
+        margin-top: 3px;
+      }
+
+      .node-status {
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--green) 13%, var(--surface));
+        color: var(--green);
+        font-size: 10px;
+        font-weight: 800;
+        padding: 3px 7px;
+      }
+
+      .node-card p {
+        color: var(--muted);
+        margin-top: 10px;
+      }
+
+      .config-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+
+      .config-list span {
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: var(--panel);
+        color: var(--muted);
+        font-size: 11px;
+        padding: 4px 8px;
+      }
+
+      .callout {
+        box-shadow: none;
+        margin: 14px 0;
+        padding: 14px;
+      }
+
+      .callout.ok {
+        border-color: color-mix(in srgb, var(--green) 40%, var(--line));
+        background: color-mix(in srgb, var(--green) 8%, var(--surface));
+      }
+
+      .callout.warn {
+        border-color: color-mix(in srgb, var(--amber) 42%, var(--line));
+        background: color-mix(in srgb, var(--amber) 9%, var(--surface));
+      }
+
+      .callout.danger {
+        border-color: color-mix(in srgb, var(--rose) 42%, var(--line));
+        background: color-mix(in srgb, var(--rose) 8%, var(--surface));
+      }
+
+      .steps {
+        counter-reset: step;
+        display: grid;
+        gap: 10px;
+        padding: 0;
+        list-style: none;
+      }
+
+      .steps li {
+        position: relative;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 12px 12px 12px 48px;
+      }
+
+      .steps li::before {
+        counter-increment: step;
+        content: counter(step);
+        position: absolute;
+        left: 12px;
+        top: 12px;
+        display: grid;
+        width: 24px;
+        height: 24px;
+        place-items: center;
+        border-radius: 999px;
+        background: var(--brand);
+        color: white;
+        font-size: 12px;
+        font-weight: 800;
+      }
+
+      .code-wrap {
+        position: relative;
+        margin: 12px 0;
+      }
+
+      pre {
+        overflow: auto;
+        border-radius: 8px;
+        background: var(--code);
+        color: var(--code-text);
+        margin: 0;
+        padding: 14px;
+        white-space: pre-wrap;
+      }
+
+      code {
+        font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+        font-size: 0.93em;
+      }
+
+      :not(pre) > code {
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: var(--panel);
+        color: var(--text);
+        padding: 1px 5px;
+      }
+
+      .copy {
+        position: absolute;
+        right: 8px;
+        top: 8px;
+        min-height: 28px;
+        padding: 4px 8px;
+        font-size: 12px;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin: 12px 0;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+
+      th,
+      td {
+        border-bottom: 1px solid var(--line);
+        padding: 10px;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      th {
+        background: var(--panel);
+        font-size: 12px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      tr:last-child td {
+        border-bottom: 0;
+      }
+
+      details {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        margin: 10px 0;
+        padding: 0;
+      }
+
+      summary {
+        cursor: pointer;
+        font-weight: 700;
+        padding: 12px 14px;
+      }
+
+      details > div {
+        border-top: 1px solid var(--line);
+        padding: 12px 14px;
+      }
+
+      .kbd {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 24px;
+        border: 1px solid var(--line-strong);
+        border-radius: 5px;
+        background: var(--surface);
+        padding: 1px 6px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .checklist {
+        display: grid;
+        gap: 8px;
+      }
+
+      .checklist label {
+        display: flex;
+        gap: 9px;
+        align-items: flex-start;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        padding: 10px;
+      }
+
+      .checklist input {
+        margin-top: 4px;
+        accent-color: var(--green);
+      }
+
+      .trouble {
+        box-shadow: none;
+        padding: 14px;
+      }
+
+      .trouble strong {
+        display: block;
+        margin-bottom: 4px;
+      }
+
+      .glossary {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .glossary-item {
+        box-shadow: none;
+        padding: 12px;
+      }
+
+      .empty {
+        display: none;
+        border: 1px dashed var(--line-strong);
+        border-radius: 8px;
+        color: var(--muted);
+        padding: 24px;
+        text-align: center;
+      }
+
+      .footer {
+        color: var(--muted);
+        font-size: 12px;
+        margin-top: 30px;
+        text-align: center;
+      }
+
+      @media (max-width: 1220px) {
+        .hero {
+          grid-template-columns: 1fr;
+        }
+
+        .grid-3,
+        .node-gallery {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      @media (max-width: 980px) {
+        .shell {
+          display: block;
+        }
+
+        .sidebar {
+          position: static;
+          height: auto;
+          max-height: none;
+        }
+
+        .grid-2,
+        .grid-3,
+        .node-gallery,
+        .glossary {
+          grid-template-columns: 1fr;
+        }
+
+        .content {
+          padding: 18px 14px 50px;
+        }
+      }
+
+      @media print {
+        .sidebar,
+        .hero-actions,
+        .tabs,
+        .section-check,
+        .copy {
+          display: none !important;
+        }
+
+        .shell,
+        .hero,
+        .grid-2,
+        .grid-3,
+        .node-gallery,
+        .glossary {
+          display: block;
+        }
+
+        body {
+          background: #fff;
+          color: #111;
+        }
+
+        .content {
+          padding: 0;
+        }
+
+        .section,
+        .hero-main,
+        .hero-panel,
+        .flow-card,
+        .callout {
+          box-shadow: none;
+          page-break-inside: avoid;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar" aria-label="Índice del manual">
+        <div class="brand">
+          <img src="/dagflow-fox-head.png" alt="" />
+          <div>
+            <strong>Dagflow</strong>
+            <span>Manual de usuario</span>
+          </div>
+        </div>
+
+        <div class="search">
+          <input id="search" type="search" placeholder="Buscar en el manual..." autocomplete="off" />
+        </div>
+
+        <div class="side-tools">
+          <button class="tool" id="themeToggle" type="button">Tema</button>
+          <button class="tool" type="button" onclick="window.print()">Imprimir</button>
+        </div>
+
+        <div class="nav-title">Ruta de aprendizaje</div>
+        <nav class="nav" id="nav"></nav>
+      </aside>
+
+      <main class="content">
+        <section class="hero" data-topic="inicio">
+          <div class="hero-main">
+            <div class="eyebrow">Guía completa para usuarios finales</div>
+            <h1>Manual de usuario Dagflow</h1>
+            <p class="lead">
+              Aprende a crear, ejecutar, calendarizar y compartir flujos locales de datos
+              en Dagflow. Esta guía está escrita para usuarios de negocio, analistas,
+              científicos de datos e ingenieros que necesitan operar la herramienta sin
+              depender de documentación técnica dispersa.
+            </p>
+            <div class="hero-actions">
+              <a class="pill-button primary" href="#quickstart">Empezar en 15 minutos</a>
+              <a class="pill-button" href="#troubleshooting">Resolver un problema</a>
+              <a class="pill-button" href="#glossary">Ver glosario</a>
+            </div>
+          </div>
+          <aside class="hero-panel">
+            <div class="eyebrow">Qué cubre</div>
+            <div class="stat-grid">
+              <div class="metric"><strong>17</strong><span>módulos de uso</span></div>
+              <div class="metric"><strong>40</strong><span>nodos explicados</span></div>
+              <div class="metric"><strong>ETL</strong><span>lectura, transformación y salidas</span></div>
+              <div class="metric"><strong>Local</strong><span>sin login, admin ni agente</span></div>
+            </div>
+            <div class="callout ok">
+              <strong>Modo local:</strong> Dagflow se abre con el comando <code>dagflow</code>,
+              sirve la aplicación en <code>localhost</code> y trabaja con rutas del equipo.
+            </div>
+          </aside>
+        </section>
+
+        <div class="tabs" aria-label="Filtros de contenido">
+          <button class="tab active" type="button" data-filter="all">Todo</button>
+          <button class="tab" type="button" data-filter="basico">Básico</button>
+          <button class="tab" type="button" data-filter="operacion">Operación diaria</button>
+          <button class="tab" type="button" data-filter="datos">Datos y modelos</button>
+          <button class="tab" type="button" data-filter="soporte">Soporte</button>
+        </div>
+
+        <div class="empty" id="empty">No encontré secciones con esa búsqueda.</div>
+
+        <section class="section" id="quickstart" data-title="Inicio rápido" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Primer recorrido</div>
+              <h2>Inicio rápido: de cero a tu primer flujo</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="quickstart" /> Leído</label>
+          </div>
+          <ol class="steps">
+            <li>
+              <strong>Abre Dagflow.</strong> En la terminal ejecuta <code>dagflow</code>. Espera a que
+              se abra el navegador en <code>http://localhost:8000</code> o el puerto elegido.
+            </li>
+            <li>
+              <strong>Entra a Flujos.</strong> Crea un flujo nuevo, asígnale un nombre claro y abre el
+              editor visual.
+            </li>
+            <li>
+              <strong>Arrastra un nodo de lectura.</strong> Para empezar con datos tabulares usa
+              <em>Read CSV</em>, <em>Read Excel</em> o <em>Read Parquet</em>.
+            </li>
+            <li>
+              <strong>Configura la ruta local.</strong> Selecciona o escribe la ruta del archivo. Si el
+              valor se reutiliza, guárdalo como variable y úsalo con <code>***nombre_variable</code>.
+            </li>
+            <li>
+              <strong>Conecta una transformación.</strong> Agrega, por ejemplo, <em>Select Columns</em>,
+              <em>Filter Rows</em> o <em>Data Quality</em>.
+            </li>
+            <li>
+              <strong>Ejecuta.</strong> Usa el botón <em>Ejecutar</em> para correr hasta el nodo
+              seleccionado o <em>Ejecutar flujo completo</em> para todo el grafo.
+            </li>
+            <li>
+              <strong>Revisa resultados.</strong> Ve a <em>Ejecuciones</em> para revisar estado,
+              logs, errores y salidas publicadas.
+            </li>
+          </ol>
+          <div class="code-wrap">
+            <button class="copy" type="button">Copiar</button>
+            <pre><code>cd /ruta/a/dagflow
+.venv/bin/dagflow --port 8000</code></pre>
+          </div>
+          <div class="callout warn">
+            Si aparece un error de Python, confirma que el entorno sea exactamente
+            <code>Python 3.9.12</code>. La versión local está fijada a esa versión para evitar
+            incompatibilidades de dependencias y modelos.
+          </div>
+        </section>
+
+        <section class="section" id="mental-model" data-title="Conceptos principales" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Modelo mental</div>
+              <h2>Conceptos principales</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="mental-model" /> Leído</label>
+          </div>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Flujo</h3>
+              <p>Es el grafo completo. Contiene nodos, conexiones, parámetros, permisos visuales,
+                historial y calendarizaciones.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Nodo</h3>
+              <p>Es una tarea específica: leer un archivo, transformar datos, correr Python,
+                enviar correo, ejecutar una consulta o calificar un modelo.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Conexión</h3>
+              <p>Define el orden. Puede ejecutarse cuando el nodo anterior terminó bien, falló
+                o siempre, según la condición de la arista.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Variable</h3>
+              <p>Valor global reutilizable. En configuraciones de nodos se invoca con
+                <code>***nombre</code>, por ejemplo <code>***url_sitio</code>.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Bóveda</h3>
+              <p>Espacio para secretos sensibles: claves, tokens, contraseñas y credenciales que
+                no deben vivir como texto plano en un flujo.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Ejecución</h3>
+              <p>Un run concreto. Guarda logs, tiempos, estado por nodo, errores, salidas y
+                evidencia para auditoría operativa.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="first-15" data-title="Primeros 15 minutos" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Arranque guiado</div>
+              <h2>Primeros 15 minutos</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="first-15" /> Leído</label>
+          </div>
+          <p>
+            Si es tu primera vez en Dagflow, no empieces configurando todo. Usa esta ruta corta para
+            entender cómo piensa la herramienta y validar que tu instalación está sana.
+          </p>
+          <div class="callout">
+            <strong>Guía inicial opcional:</strong> cuando abras un flujo vacío, Dagflow puede mostrar una
+            guía corta de cinco pasos. Puedes empezarla, crear el flujo vacío o no volver a mostrarla.
+            También la puedes recuperar desde <strong>Ayuda → Guía inicial</strong>.
+          </div>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>1. Crea o abre un flujo</h3>
+              <p>En <strong>Flujos</strong>, abre un canvas. Si está vacío, puedes usar
+                <strong>Crear flujo de ejemplo</strong> para cargar un mini pipeline editable:
+                Read CSV → Data Quality → Write Excel.</p>
+            </div>
+            <div class="flow-card">
+              <h3>2. Ejecuta poco a poco</h3>
+              <p>Ejecuta primero un nodo. Revisa barra de estado, preview, logs y caché. Luego conecta
+                el siguiente nodo y ejecuta de nuevo.</p>
+            </div>
+            <div class="flow-card">
+              <h3>3. Revisa evidencia</h3>
+              <p>En <strong>Historial</strong> mira ejecuciones, tiempos y errores. En <strong>Recursos</strong>
+                revisa qué archivos quedaron cacheados y cuánto pesan.</p>
+            </div>
+          </div>
+          <div class="callout ok">
+            <strong>Regla de oro:</strong> si un nodo ya terminó bien y no cambió su configuración ni sus
+            dependencias, Dagflow lo conserva. Reinicia solo el nodo o grupo que quieres recalcular.
+          </div>
+        </section>
+
+        <section class="section" id="daily-playbook" data-title="Guía práctica por tareas" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Qué hago si...</div>
+              <h2>Guía práctica por tareas</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="daily-playbook" /> Leído</label>
+          </div>
+          <p>
+            Si estás operando Dagflow y necesitas una respuesta rápida, empieza por esta sección.
+            Resume los flujos de trabajo más comunes sin obligarte a leer todo el manual.
+          </p>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Quiero documentar un grupo de nodos</h3>
+              <ol>
+                <li>Haz click derecho en el canvas y agrega un recuadro.</li>
+                <li>Escribe el comentario en la parte superior.</li>
+                <li>Ajusta color de borde, color de letra y tamaño desde la barra flotante.</li>
+                <li>Redimensiona desde cualquier borde o esquina sin mover los nodos internos.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Quiero ejecutar sin recalcular todo</h3>
+              <ol>
+                <li>Ejecuta el nodo que necesitas o el flujo completo.</li>
+                <li>Dagflow conserva los nodos exitosos cuya configuración no cambió.</li>
+                <li>Si quieres forzar un cálculo, selecciona el nodo o grupo de nodos y usa <strong>Reiniciar</strong>.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Quiero revisar consumo de recursos</h3>
+              <ol>
+                <li>En el editor, abre <strong>Recursos</strong> para ver solo el canvas actual.</li>
+                <li>En el menú izquierdo, entra a <strong>Recursos</strong> para gobierno global.</li>
+                <li>Usa la papelera por nodo para borrar su caché sin tocar los demás.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Quiero consultar LZ</h3>
+              <ol>
+                <li>Abre Query LZ y escribe el SQL en <strong>Editor</strong>.</li>
+                <li>Usa <strong>Historial</strong> para copiar consultas anteriores y ver tiempos.</li>
+                <li>Si una consulta queda colgada, usa <strong>Stop</strong>; la cancelación se envía al proceso real.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Quiero enviar reportes HTML</h3>
+              <ol>
+                <li>Conecta Send Email después de los nodos que generan reporte.</li>
+                <li>Adjunta los HTML originales del pipeline anterior.</li>
+                <li>Previsualiza cada HTML y revisa que el total no supere 20 MB.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Quiero entender una falla</h3>
+              <ol>
+                <li>Abre la ejecución.</li>
+                <li>Lee los logs en la parte superior.</li>
+                <li>Luego mira el mapa live para ubicar el nodo exacto dentro del flujo.</li>
+              </ol>
+            </div>
+          </div>
+          <div class="callout ok">
+            <strong>Autoguardado claro:</strong> cambiar recuadros o comentarios solo debe mostrar
+            <em>Comentarios pendientes</em>. <em>Flujo pendiente</em> se reserva para cambios reales
+            de nodos, conexiones o configuración estructural.
+          </div>
+        </section>
+
+        <section class="section" id="node-catalog" data-title="Catálogo visual de nodos" data-topic="datos">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Biblioteca visual</div>
+              <h2>Catálogo visual de nodos</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="node-catalog" /> Leído</label>
+          </div>
+          <p>
+            Cada tarjeta muestra una miniatura del nodo compacto tal como aparece en el canvas,
+            su propósito y los campos principales que debes configurar. Úsala como mapa rápido
+            cuando estés construyendo un flujo y no tengas claro qué nodo elegir.
+          </p>
+          <div class="callout ok">
+            <strong>Identidad visual beta:</strong> los iconos se separaron por intención. Lecturas,
+            transformaciones, salidas y cargas corporativas ahora usan símbolos distintos; Sparky
+            se identifica como carga a infraestructura para no confundirse con otros nodos cloud.
+          </div>
+
+          <h3>Procesamiento</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">PY</span><span><span class="node-name">Python project</span><span class="node-type">python_project</span></span><span class="node-status">Listo</span></div>
+              <p>Clona o usa un proyecto Python local respetando la rama configurada antes de ejecutar el entry point.</p>
+              <div class="config-list"><span>Repositorio</span><span>Rama</span><span>Entry point</span><span>Argumentos</span><span>Python opcional</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">PY</span><span><span class="node-name">Python script</span><span class="node-type">python_script</span></span><span class="node-status">Listo</span></div>
+              <p>Ejecuta uno o varios scripts locales. Incluye editor, terminal, pantalla dividida, <code>pip install</code> y consulta de librerías instaladas.</p>
+              <div class="config-list"><span>Editor</span><span>Terminal</span><span>pip install</span><span>pip list</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">SQL</span><span><span class="node-name">Query LZ</span><span class="node-type">query_lz</span></span><span class="node-status">Listo</span></div>
+              <p>Ejecuta SQL contra conexiones corporativas con editor avanzado: wrap, <code>Ctrl+Enter</code>, lote ordenado por consulta, reglas y menú contextual sobre tablas.</p>
+              <p>El tab <strong>Historial</strong> muestra cada consulta lanzada, duración, estado y botón para copiar el SQL exacto.</p>
+              <p>Desde el menú contextual puedes usar <strong>Agregar filtro partición</strong>: Dagflow detecta columnas reales con <code>SHOW PARTITIONS</code> e ignora columnas técnicas como <code>#Files</code>, <code>Size</code>, <code>Bytes Cached</code>, <code>Cache Replication</code>, <code>Format</code>, <code>Incremental stats</code>, <code>Location</code> y <code>EC Policy</code>.</p>
+              <div class="config-list"><span>Conexión</span><span>SQL</span><span>Stop</span><span>Historial</span><span>Particiones</span><span>Output</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">HB</span><span><span class="node-name">Harbor</span><span class="node-type">harbor</span></span><span class="node-status">Listo</span></div>
+              <p>Transporta tablas o archivos entre ambientes. Puede estar en el canvas sin configurar; Dagflow solo valida requisitos al ejecutar.</p>
+              <div class="config-list"><span>Operación</span><span>Origen</span><span>Destino</span><span>Particiones</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">SP</span><span><span class="node-name">Sparky</span><span class="node-type">sparky</span></span><span class="node-status">Listo</span></div>
+              <p>Carga datasets del flujo o archivos locales CSV/Excel a Impala/Hadoop usando <code>sparky-bc</code>.</p>
+              <div class="config-list"><span>Ambiente</span><span>DSN</span><span>Bóveda</span><span>nombre_tabla</span><span>Modo</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">CDP</span><span><span class="node-name">Run CDP Job</span><span class="node-type">run_cdp_job</span></span><span class="node-status">Listo</span></div>
+              <p>Dispara un job CDP existente. Si editas un archivo <code>.py</code>, Dagflow conserva la carpeta original del job.</p>
+              <div class="config-list"><span>Conexión CDP</span><span>Proyecto</span><span>Job</span><span>Archivo</span><span>Parámetros</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#7c3aed">
+              <div class="node-shot"><span class="node-icon">YML</span><span><span class="node-name">Atlas Generator</span><span class="node-type">atlas_generator_yaml</span></span><span class="node-status">Listo</span></div>
+              <p>Genera o procesa YAML de Atlas para automatizar definiciones técnicas.</p>
+              <div class="config-list"><span>YAML</span><span>Plantilla</span><span>Variables</span><span>Salida</span></div>
+            </div>
+          </div>
+
+          <h3>ETL: entradas</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#047857">
+              <div class="node-shot"><span class="node-icon">CSV</span><span><span class="node-name">Read CSV</span><span class="node-type">etl_read_csv</span></span><span class="node-status">Listo</span></div>
+              <p>Lee archivos CSV locales y detecta columnas para los nodos siguientes.</p>
+              <div class="config-list"><span>Ruta</span><span>Separador</span><span>Header</span><span>Encoding</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#047857">
+              <div class="node-shot"><span class="node-icon">XLS</span><span><span class="node-name">Read Excel</span><span class="node-type">etl_read_excel</span></span><span class="node-status">Listo</span></div>
+              <p>Lee una hoja de Excel y la convierte en dataset ETL.</p>
+              <div class="config-list"><span>Ruta</span><span>Hoja</span><span>Header</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#047857">
+              <div class="node-shot"><span class="node-icon">PQT</span><span><span class="node-name">Read Parquet</span><span class="node-type">etl_read_parquet</span></span><span class="node-status">Listo</span></div>
+              <p>Lee Parquet local preservando estructura y tipos.</p>
+              <div class="config-list"><span>Ruta</span><span>Dataset conectado</span></div>
+            </div>
+          </div>
+
+          <h3>ETL: transformación y calidad</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">SEL</span><span><span class="node-name">Select Columns</span><span class="node-type">etl_select_columns</span></span><span class="node-status">Listo</span></div>
+              <p>Conserva columnas específicas y define su orden.</p>
+              <div class="config-list"><span>Dataset</span><span>Columnas</span><span>Orden</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">REN</span><span><span class="node-name">Rename Columns</span><span class="node-type">etl_rename_columns</span></span><span class="node-status">Listo</span></div>
+              <p>Renombra columnas sin cambiar los datos.</p>
+              <div class="config-list"><span>Dataset</span><span>Columna actual</span><span>Nuevo nombre</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">FIL</span><span><span class="node-name">Filter Rows</span><span class="node-type">etl_filter_rows</span></span><span class="node-status">Listo</span></div>
+              <p>Filtra filas usando condiciones visuales.</p>
+              <div class="config-list"><span>Dataset</span><span>Columna</span><span>Operador</span><span>Valor</span><span>AND/OR</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">ORD</span><span><span class="node-name">Sort Rows</span><span class="node-type">etl_sort_rows</span></span><span class="node-status">Listo</span></div>
+              <p>Ordena registros por una o varias columnas.</p>
+              <div class="config-list"><span>Dataset</span><span>Columnas</span><span>Asc/Desc</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">TYP</span><span><span class="node-name">Cast Types</span><span class="node-type">etl_cast_types</span></span><span class="node-status">Listo</span></div>
+              <p>Convierte tipos de columna a tipos explícitos.</p>
+              <div class="config-list"><span>Dataset</span><span>Columna</span><span>Tipo destino</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">ADD</span><span><span class="node-name">Add Column</span><span class="node-type">etl_add_column</span></span><span class="node-status">Listo</span></div>
+              <p>Crea columnas nuevas desde valores fijos, copias, concatenaciones o cálculos.</p>
+              <div class="config-list"><span>Dataset</span><span>Nombre</span><span>Modo</span><span>Expresión/valor</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">DUP</span><span><span class="node-name">Drop Duplicates</span><span class="node-type">etl_drop_duplicates</span></span><span class="node-status">Listo</span></div>
+              <p>Elimina duplicados por todas las columnas o por un subset.</p>
+              <div class="config-list"><span>Dataset</span><span>Subset</span><span>Keep</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">JOIN</span><span><span class="node-name">Join</span><span class="node-type">etl_join</span></span><span class="node-status">Listo</span></div>
+              <p>Combina dos datasets por llaves izquierda/derecha.</p>
+              <div class="config-list"><span>Tabla izquierda</span><span>Tabla derecha</span><span>Llaves</span><span>Tipo join</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">UNI</span><span><span class="node-name">Union</span><span class="node-type">etl_union</span></span><span class="node-status">Listo</span></div>
+              <p>Apila datasets compatibles o con columnas flexibles.</p>
+              <div class="config-list"><span>Datasets</span><span>Estrategia</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">GRP</span><span><span class="node-name">Group By</span><span class="node-type">etl_group_by</span></span><span class="node-status">Listo</span></div>
+              <p>Agrupa y calcula métricas agregadas.</p>
+              <div class="config-list"><span>Dataset</span><span>Llaves</span><span>Agregaciones</span><span>Alias</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">DQ</span><span><span class="node-name">Data Quality</span><span class="node-type">etl_data_quality_profile</span></span><span class="node-status">Listo</span></div>
+              <p>Genera perfil por columna: tipos, nulos, cardinalidad y resumen.</p>
+              <div class="config-list"><span>Dataset</span><span>Preview</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">NA</span><span><span class="node-name">Missing Values</span><span class="node-type">etl_missing_values</span></span><span class="node-status">Listo</span></div>
+              <p>Calcula faltantes absolutos y porcentuales por columna.</p>
+              <div class="config-list"><span>Dataset</span><span>Columnas</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">DQA</span><span><span class="node-name">Duplicate Analysis</span><span class="node-type">etl_duplicate_analysis</span></span><span class="node-status">Listo</span></div>
+              <p>Analiza duplicados sin necesariamente eliminarlos.</p>
+              <div class="config-list"><span>Dataset</span><span>Subset</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">PSI</span><span><span class="node-name">PSI</span><span class="node-type">etl_psi</span></span><span class="node-status">Listo</span></div>
+              <p>Mide estabilidad de distribución entre periodos.</p>
+              <div class="config-list"><span>Dataset</span><span>Periodo</span><span>Variables</span><span>Bins</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">CMP</span><span><span class="node-name">Dataset Comparison</span><span class="node-type">etl_dataset_comparison</span></span><span class="node-status">Listo</span></div>
+              <p>Compara dos datasets por llaves, columnas y tolerancias.</p>
+              <div class="config-list"><span>Left/Right</span><span>Key map</span><span>Column map</span><span>Tolerancia</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">BT</span><span><span class="node-name">Model Backtesting</span><span class="node-type">etl_model_backtesting</span></span><span class="node-status">Listo</span></div>
+              <p>Evalúa desempeño de modelos binarios con métricas y cortes.</p>
+              <div class="config-list"><span>y_true</span><span>y_proba</span><span>y_pred opcional</span><span>Segmentos</span><span>Periodo</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#2563eb">
+              <div class="node-shot"><span class="node-icon">SC</span><span><span class="node-name">Model Scoring</span><span class="node-type">etl_model_scoring</span></span><span class="node-status">Listo</span></div>
+              <p>Aplica un modelo entrenado sobre un dataset y agrega predicción/score.</p>
+              <div class="config-list"><span>Dataset</span><span>Modelo</span><span>Batch size</span><span>Bucket opcional</span><span>Columnas salida</span></div>
+            </div>
+          </div>
+
+          <h3>ETL: salidas</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#c2410c">
+              <div class="node-shot"><span class="node-icon">CSV</span><span><span class="node-name">Write CSV</span><span class="node-type">etl_write_csv</span></span><span class="node-status">Listo</span></div>
+              <p>Exporta un dataset ETL a CSV local.</p>
+              <div class="config-list"><span>Dataset</span><span>Ruta salida</span><span>Separador</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#c2410c">
+              <div class="node-shot"><span class="node-icon">XLS</span><span><span class="node-name">Write Excel</span><span class="node-type">etl_write_excel</span></span><span class="node-status">Listo</span></div>
+              <p>Exporta resultados a Excel local.</p>
+              <div class="config-list"><span>Dataset</span><span>Ruta salida</span><span>Hoja</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#c2410c">
+              <div class="node-shot"><span class="node-icon">PQT</span><span><span class="node-name">Write Parquet</span><span class="node-type">etl_write_parquet</span></span><span class="node-status">Listo</span></div>
+              <p>Exporta un dataset a Parquet para lectura eficiente posterior.</p>
+              <div class="config-list"><span>Dataset</span><span>Ruta salida</span></div>
+            </div>
+          </div>
+
+          <h3>Control</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">SNS</span><span><span class="node-name">Sensor</span><span class="node-type">sensor</span></span><span class="node-status">Listo</span></div>
+              <p>Espera una condición antes de avanzar. Funciona en ejecución completa y parcial, admite fechas esperadas separadas por coma y muestra output del disparo.</p>
+              <div class="config-list"><span>Tipo condición</span><span>SQL/fechas</span><span>Output</span><span>Timeout</span><span>Intervalo</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">IF</span><span><span class="node-name">Branch</span><span class="node-type">branch</span></span><span class="node-status">Listo</span></div>
+              <p>Decide qué rama ejecutar según una condición.</p>
+              <div class="config-list"><span>Condición</span><span>Rama true</span><span>Rama false</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">LS</span><span><span class="node-name">Loop Start</span><span class="node-type">loop_start</span></span><span class="node-status">Listo</span></div>
+              <p>Abre una región repetible por rango, lista, fechas o valores de una columna.</p>
+              <div class="config-list"><span>Modo</span><span>Valores</span><span>Dataset opcional</span><span>Variables loop</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">LE</span><span><span class="node-name">Loop End</span><span class="node-type">loop_end</span></span><span class="node-status">Listo</span></div>
+              <p>Cierra la región repetible y resume iteraciones, fallos y salidas producidas.</p>
+              <div class="config-list"><span>Loop Start</span><span>Resumen</span><span>Salidas</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#b45309">
+              <div class="node-shot"><span class="node-icon">BOX</span><span><span class="node-name">Super nodo</span><span class="node-type">super_node</span></span><span class="node-status">Listo</span></div>
+              <p>Agrupa nodos para simplificar flujos grandes.</p>
+              <div class="config-list"><span>Nodos incluidos</span><span>Nombre</span><span>Descripción</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">SUB</span><span><span class="node-name">Sub-workflow</span><span class="node-type">sub_workflow</span></span><span class="node-status">Listo</span></div>
+              <p>Ejecuta otro flujo como parte del grafo actual.</p>
+              <div class="config-list"><span>Workflow destino</span><span>Parámetros</span><span>Modo espera</span></div>
+            </div>
+            <div class="node-card" style="--node-color:#be185d">
+              <div class="node-shot"><span class="node-icon">WT</span><span><span class="node-name">Wait</span><span class="node-type">wait</span></span><span class="node-status">Listo</span></div>
+              <p>Pausa el flujo por un tiempo definido.</p>
+              <div class="config-list"><span>Segundos/minutos</span><span>Motivo</span></div>
+            </div>
+          </div>
+
+          <h3>Notificaciones</h3>
+          <div class="node-gallery">
+            <div class="node-card" style="--node-color:#0e7490">
+              <div class="node-shot"><span class="node-icon">MAIL</span><span><span class="node-name">Send Email</span><span class="node-type">send_email</span></span><span class="node-status">Listo</span></div>
+              <p>Envía correos con asunto, cuerpo, destinatarios y reportes HTML generados por nodos anteriores del pipeline conectado.</p>
+              <p>Los adjuntos usan el HTML original del nodo, muestran peso individual, permiten previsualizar y respetan un máximo total de 20 MB.</p>
+              <div class="config-list"><span>Conexión</span><span>Para</span><span>Asunto</span><span>Cuerpo</span><span>HTML pipeline</span><span>20 MB</span></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="navigation" data-title="Navegación de la app" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Pantallas</div>
+              <h2>Navegación de Dagflow</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="navigation" /> Leído</label>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Sección</th><th>Uso principal</th><th>Cuándo entrar</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Dashboard</td><td>Ver estado general, últimos runs y actividad.</td><td>Al iniciar el día o revisar salud general.</td></tr>
+              <tr><td>Flujos</td><td>Crear, editar, importar, exportar y ejecutar workflows.</td><td>Cuando diseñas automatizaciones.</td></tr>
+              <tr><td>Proyectos</td><td>Registrar proyectos Python locales y entry points.</td><td>Si un nodo necesita ejecutar código de un paquete.</td></tr>
+              <tr><td>Conexiones</td><td>Guardar conexiones técnicas como Impala, Graph u otros servicios.</td><td>Antes de usar nodos que hablan con sistemas externos.</td></tr>
+              <tr><td>Bóveda</td><td>Guardar secretos cifrados.</td><td>Cuando una configuración necesita credenciales.</td></tr>
+              <tr><td>Variables</td><td>Definir valores globales reutilizables con <code>***variable</code>.</td><td>Cuando una ruta, URL o parámetro se repite.</td></tr>
+              <tr><td>Calendarización</td><td>Programar ejecuciones recurrentes.</td><td>Cuando el flujo ya está probado manualmente.</td></tr>
+              <tr><td>Ejecuciones</td><td>Ver historial, logs, errores y resultados.</td><td>Después de ejecutar o si algo falla.</td></tr>
+              <tr><td>Recursos</td><td>Gobernar caché, archivos legacy y consumo observado.</td><td>Cuando quieres liberar espacio o revisar qué flujo consume más.</td></tr>
+              <tr><td>Configuración</td><td>Ajustar preferencias locales, caché, canvas y ejecución.</td><td>Cuando quieres cambiar comportamiento general.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            Usa <span class="kbd">⌘</span> + <span class="kbd">K</span> en macOS o
+            <span class="kbd">Ctrl</span> + <span class="kbd">K</span> en Windows/Linux para abrir
+            la paleta de comandos y saltar rápido entre secciones.
+          </p>
+        </section>
+
+        <section class="section" id="variables" data-title="Variables globales" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Reutilización</div>
+              <h2>Variables globales con <code>***</code></h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="variables" /> Leído</label>
+          </div>
+          <p>
+            Las variables sirven para centralizar valores que varios flujos o nodos usan: rutas base,
+            URLs, nombres de bucket, fechas de proceso, dominios, parámetros de negocio o banderas.
+          </p>
+          <ol class="steps">
+            <li>Abre <strong>Variables</strong>.</li>
+            <li>Crea una variable con nombre simple: <code>url_sitio</code>, <code>ruta_landing</code>, <code>bucket_modelos</code>.</li>
+            <li>Guarda el valor real.</li>
+            <li>En cualquier campo de configuración escribe <code>***url_sitio</code>.</li>
+            <li>Dagflow detecta el patrón, lo resalta visualmente y resuelve el valor al ejecutar.</li>
+          </ol>
+          <div class="grid-2">
+            <div class="callout ok">
+              <strong>Buen uso:</strong> rutas, URLs, nombres de ambiente, parámetros no sensibles,
+              nombres de archivos y valores que cambian entre equipos.
+            </div>
+            <div class="callout danger">
+              <strong>No guardes secretos aquí:</strong> contraseñas, tokens, llaves privadas o
+              credenciales deben ir en <em>Bóveda</em>.
+            </div>
+          </div>
+          <details>
+            <summary>¿Qué pasa si escribo mal el nombre?</summary>
+            <div>
+              El nodo no debe tomar el texto literal como valor final. Si la variable no existe,
+              revisa la sección Variables, el nombre exacto y que el prefijo tenga tres asteriscos:
+              <code>***</code>.
+            </div>
+          </details>
+          <div class="callout warn">
+            <strong>Variables de loop:</strong> <code>***loop.item</code>,
+            <code>***loop.index</code> y <code>***loop.total</code> no vienen de la sección Variables.
+            Las crea automáticamente Loop Start en cada vuelta. Por eso las variables globales no
+            pueden llamarse <code>loop.item</code> ni usar el namespace <code>loop.</code>.
+          </div>
+        </section>
+
+        <section class="section" id="vault-connections" data-title="Variables, bóveda y conexiones" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Dónde guardar cada cosa</div>
+              <h2>Variables, Bóveda y Conexiones</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="vault-connections" /> Leído</label>
+          </div>
+          <table>
+            <thead>
+              <tr><th>Necesidad</th><th>Sección correcta</th><th>Ejemplo</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Valor reutilizable no sensible</td><td>Variables</td><td><code>***ruta_reportes</code>, <code>***url_sitio</code></td></tr>
+              <tr><td>Clave o token secreto</td><td>Bóveda</td><td>Token API, password, client secret</td></tr>
+              <tr><td>Servicio externo con varios campos</td><td>Conexiones</td><td>Impala, Graph, ODBC, conexión corporativa</td></tr>
+              <tr><td>Parámetro propio de un flujo</td><td>Parámetros del flujo</td><td>Fecha de proceso, mes, día, bandera de reproceso</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="section" id="workflow-editor" data-title="Editor visual de flujos" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Canvas</div>
+              <h2>Editor visual de flujos</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="workflow-editor" /> Leído</label>
+          </div>
+          <div class="grid-2">
+            <div>
+              <h3>Crear nodos</h3>
+              <p>Arrastra desde la biblioteca al lienzo. Todos los nodos usan presentación compacta
+                para mantener el canvas legible incluso en flujos grandes.</p>
+              <h3>Conectar nodos</h3>
+              <p>Arrastra desde el conector derecho del nodo origen hacia el conector izquierdo del
+                nodo destino. Si la primera conexión no queda, intenta de nuevo y revisa que ambos
+                nodos estén dentro del canvas.</p>
+              <h3>Configurar</h3>
+              <p>Doble click en un nodo o selecciónalo y usa el panel de configuración. Al cambiar
+                configuración, Dagflow invalida solo el nodo afectado y sus dependientes cuando aplica.</p>
+            </div>
+            <div>
+              <h3>Ejecutar</h3>
+              <p><strong>Ejecutar</strong> usa el alcance inteligente: si los nodos anteriores ya
+                tienen resultados válidos, Dagflow los conserva quietos y ejecuta solo lo que falta
+                o lo que fue reiniciado. Si no existe caché válida, corre los pasos necesarios desde
+                el inicio del camino.</p>
+              <p><strong>Ejecutar flujo completo</strong> corre todo el grafo desde los nodos raíz,
+                reutilizando resultados válidos cuando la configuración no cambió.</p>
+              <h3>Reiniciar</h3>
+              <p>Reinicia el estado del nodo seleccionado para recalcularlo. Úsalo cuando cambiaste
+                parámetros, archivo de entrada o lógica y necesitas limpiar resultados previos.</p>
+              <p>Para reiniciar varios pasos, selecciona esos nodos en el canvas y usa
+                <strong>Reiniciar</strong>. Así el alcance es explícito y no se limpian resultados
+                que el usuario no eligió tocar.</p>
+              <h3>Detener</h3>
+              <p>Detiene una ejecución en curso. Los nodos que ya terminaron mantienen su evidencia;
+                los que estaban esperando o corriendo quedan como cancelados.</p>
+              <h3>Recuadros y comentarios</h3>
+              <p>Los recuadros documentan grupos de nodos como en herramientas visuales de datos.
+                El fondo es transparente, el borde y la letra conservan su color, y puedes cambiar
+                tamaño desde esquinas o ejes sin afectar la estructura del flujo.</p>
+              <h3>Autoguardado</h3>
+              <p>Cuando solo cambias recuadros, Dagflow guarda comentarios de forma separada. El
+                estado <em>Flujo pendiente</em> debe aparecer únicamente si cambian nodos,
+                conexiones o configuración estructural.</p>
+              <h3>Guardar</h3>
+              <p>Guarda frecuentemente. Dagflow permite guardar diseños incompletos, pero no deberías
+                ejecutarlos hasta corregir errores de validación.</p>
+            </div>
+          </div>
+          <details>
+            <summary>Condiciones de conexión</summary>
+            <div>
+              Una conexión puede ejecutarse con éxito, falla o siempre. Esto permite rutas de control:
+              por ejemplo, si una validación falla, enviar correo o escribir un archivo de rechazo.
+            </div>
+          </details>
+        </section>
+
+        <section class="section" id="loops" data-title="Loops" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Ejecución repetible</div>
+              <h2>Loops con Loop Start y Loop End</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="loops" /> Leído</label>
+          </div>
+          <p>
+            Un loop permite repetir una región del flujo varias veces, parecido al patrón de
+            herramientas visuales como KNIME: un nodo abre la zona repetible y otro la cierra.
+          </p>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Rango numérico</h3>
+              <p>Ejecuta el bloque con valores como 1, 2, 3, o con un inicio, paso y fin definidos.</p>
+              <div class="config-list"><span>Inicio</span><span>Vueltas</span><span>Paso</span><span>Hasta</span></div>
+            </div>
+            <div class="flow-card">
+              <h3>Lista o periodos</h3>
+              <p>Usa valores escritos manualmente: meses, segmentos, rutas, países o ventanas de análisis.</p>
+              <div class="config-list"><span>Valores</span><span>Fechas</span><span>Límite</span></div>
+            </div>
+            <div class="flow-card">
+              <h3>Columna de dataset</h3>
+              <p>Conecta un dataset anterior al Loop Start y elige una columna para iterar por sus valores.</p>
+              <div class="config-list"><span>Dataset</span><span>Columna</span><span>Únicos</span><span>Saltar nulos</span></div>
+            </div>
+          </div>
+          <ol class="steps">
+            <li>Conecta el nodo anterior al <strong>Loop Start</strong> si el loop necesita un dataset o dependencia previa.</li>
+            <li>Conecta <strong>Loop Start</strong> al primer nodo del bloque.</li>
+            <li>Conecta el último nodo del bloque a <strong>Loop End</strong>.</li>
+            <li>Opcionalmente conecta <strong>Loop End</strong> de regreso a <strong>Loop Start</strong> para cerrar visualmente el ciclo.</li>
+            <li>Usa <code>***loop.item</code>, <code>***loop.index</code> y <code>***loop.total</code> dentro de rutas, filtros, SQL o scripts.</li>
+          </ol>
+          <div class="callout warn">
+            <strong>Región cerrada:</strong> si un nodo dentro del loop necesita un dataset externo,
+            conecta también esa dependencia al Loop Start. Así Dagflow entiende que la región está
+            controlada y evita dependencias ambiguas.
+          </div>
+        </section>
+
+        <section class="section" id="etl" data-title="Nodos ETL" data-topic="datos">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Datos tabulares</div>
+              <h2>Nodos ETL</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="etl" /> Leído</label>
+          </div>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Lectura</h3>
+              <p><em>Read CSV</em>, <em>Read Excel</em> y <em>Read Parquet</em> cargan datos locales.
+                Configura separador, encabezado, encoding o inferencia cuando el archivo lo requiera.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Transformación</h3>
+              <p>Selecciona, renombra, filtra, ordena, castea, agrega columnas, deduplica, une,
+                consolida y agrupa datasets sin escribir código.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Perfilamiento</h3>
+              <p>Data Quality, Missing Values, Duplicate Analysis, PSI, Dataset Comparison
+                y Model Backtesting generan evidencia para revisar calidad.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Salida</h3>
+              <p>Write CSV, Write Excel y Write Parquet exportan resultados locales. Puedes decidir
+                si el nodo sobrescribe archivos existentes; usa rutas controladas por variables
+                para evitar hardcodear carpetas.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Vista previa</h3>
+              <p>La vista previa usa paginación y filtros remotos para datasets grandes. Por defecto
+                muestra 10.000 filas visibles para inspección ágil, con búsqueda por columna,
+                ordenamiento y perfilamiento bajo demanda.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Errores de datos</h3>
+              <p>Si un CSV falla por tipos mezclados, ajusta inferencia, schema, separador o valores
+                nulos. El problema suele estar en una columna con texto y números mezclados.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="python-nodes" data-title="Python y scripts" data-topic="datos">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Código propio</div>
+              <h2>Python Project y Python Script</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="python-nodes" /> Leído</label>
+          </div>
+          <div class="grid-2">
+            <div class="flow-card">
+              <h3>Python Project</h3>
+              <p>Ejecuta un paquete Python registrado en Proyectos. Úsalo cuando ya tienes una
+                librería o proceso con entry point estable.</p>
+              <ul>
+                <li>Define ruta local del proyecto.</li>
+                <li>Configura entry point, argumentos y directorio de trabajo.</li>
+                <li>Valida que el proyecto corra con Python 3.9.12.</li>
+              </ul>
+            </div>
+            <div class="flow-card">
+              <h3>Python Script</h3>
+              <p>Permite escribir lógica puntual y transformar el dataset de un nodo conectado con
+                un DataFrame real de Polars o Pandas. Los scripts nuevos se guardan con una llave
+                única como <code>script_hSGeCx.py</code>, evitando nombres genéricos repetidos.</p>
+              <ul>
+                <li>Al abrir el nodo, el foco principal es el editor.</li>
+                <li>Usa las pestañas del editor para crear, abrir, guardar el primer archivo o instalar librerías.</li>
+                <li>Después del primer guardado, Dagflow usa autoguardado.</li>
+                <li>Consulta librerías disponibles con <code>pip list</code> desde la misma pestaña.</li>
+                <li>Conecta Query LZ, un nodo ETL u otro productor de datos.</li>
+                <li>Elige el origen y el motor en <strong>DataFrame de entrada</strong>.</li>
+                <li>Evita poner secretos en el código.</li>
+                <li>Publica el resultado si debe continuar hacia otro nodo.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top: 16px;">
+            <div class="flow-card">
+              <h3>Ejemplo con Polars</h3>
+              <div class="code-wrap">
+                <button class="copy" type="button">Copiar</button>
+                <pre><code>import polars as pl
+from dagflow_runtime import df, publish_dataframe
+
+resultado = df.filter(pl.col("monto") &gt; 0)
+publish_dataframe(resultado)</code></pre>
+              </div>
+            </div>
+            <div class="flow-card">
+              <h3>Ejemplo con Pandas</h3>
+              <div class="code-wrap">
+                <button class="copy" type="button">Copiar</button>
+                <pre><code>from dagflow_runtime import df, publish_dataframe
+
+resultado = df.loc[df["monto"] &gt; 0].copy()
+publish_dataframe(resultado)</code></pre>
+              </div>
+            </div>
+          </div>
+          <div class="callout ok">
+            <strong>Cómo funciona:</strong> <code>df</code> contiene todas las filas del dataset,
+            no solo la vista previa. <code>publish_dataframe(resultado)</code> guarda la salida de
+            forma segura en Parquet y permite conectarla al siguiente nodo. Si no necesitas publicar
+            datos, puedes omitir esa llamada.
+          </div>
+          <div class="callout warn">
+            La interfaz admite un origen tabular por Python Script. Si necesitas combinar varios,
+            usa Join o Union antes del script. Cuando el nodo usa un ejecutable Python personalizado,
+            ese entorno debe tener instalado el motor elegido.
+          </div>
+        </section>
+
+        <section class="section" id="sparky-harbor" data-title="Sparky y Harbor" data-topic="datos">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Carga y transporte corporativo</div>
+              <h2>Sparky y Harbor</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="sparky-harbor" /> Leído</label>
+          </div>
+          <div class="grid-2">
+            <div class="flow-card">
+              <h3>Sparky</h3>
+              <p>
+                Usa <code>sparky-bc</code> para cargar datos a Impala/Hadoop. Dagflow toma el usuario
+                del equipo como usuario de red, permite elegir el DSN, usar password desde Bóveda y
+                seleccionar host OnPremise <code>003</code>/<code>004</code> o modo CDP.
+              </p>
+              <ul>
+                <li><strong>DataFrame:</strong> conecta un nodo anterior y usa <code>subir_df</code>.</li>
+                <li><strong>CSV:</strong> selecciona un archivo local y usa <code>subir_csv</code>.</li>
+                <li><strong>Excel:</strong> selecciona archivo, hoja y usa <code>subir_excel</code>.</li>
+                <li><strong>Tabla:</strong> escribe el nombre completo en <code>nombre_tabla</code>, incluyendo zona o esquema.</li>
+                <li><strong>Runtime aislado:</strong> la primera ejecución prepara o reutiliza una venv compartida en <code>~/.dagflow/runtimes/sparky</code> por versión de Python y <code>sparky-bc</code>.</li>
+              </ul>
+            </div>
+            <div class="flow-card">
+              <h3>Harbor</h3>
+              <p>
+                Harbor mueve información entre ambientes. Puedes arrastrarlo al canvas y guardar el flujo
+                aunque todavía no tenga operación, origen o destino. Cuando lo ejecutes, Dagflow valida
+                que la configuración mínima exista y muestra qué falta corregir.
+              </p>
+              <ul>
+                <li>Usa conexiones registradas, no credenciales escritas a mano.</li>
+                <li>Define operación antes de ejecutar: migrar, descargar o sincronizar.</li>
+                <li>Configura particiones solo cuando el movimiento lo requiera.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="callout ok">
+            <strong>Nota beta:</strong> Sparky ya no pide un campo separado de <code>zona</code>. Si escribes
+            <code>proceso_riesgos.mi_tabla</code> en <code>nombre_tabla</code>, Dagflow no duplica ese valor
+            al llamar la librería.
+          </div>
+        </section>
+
+        <section class="section" id="model-scoring" data-title="Model Scoring" data-topic="datos">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Modelos</div>
+              <h2>Model Scoring</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="model-scoring" /> Leído</label>
+          </div>
+          <p>
+            El nodo Model Scoring aplica un modelo previamente entrenado a un dataset conectado.
+            Está pensado para operar modelos serializados, normalmente en <code>.pkl</code>, con cuidado
+            especial sobre columnas, versiones y lotes.
+          </p>
+          <div class="grid-2">
+            <div>
+              <h3>Configuración recomendada</h3>
+              <ul>
+                <li>Conecta primero el dataset de entrada para que Dagflow detecte columnas.</li>
+                <li>Selecciona el archivo del modelo local.</li>
+                <li>Usa lote por defecto de 1.000.000 de filas si tu equipo lo soporta.</li>
+                <li>Si necesitas particionar, define una columna tipo <code>bucket</code>.</li>
+                <li>El nombre de columna de predicción y score se elige desde listas detectadas.</li>
+              </ul>
+            </div>
+            <div>
+              <h3>Columnas del modelo</h3>
+              <p>
+                Si el modelo serializado conserva metadatos de columnas, Dagflow debe respetar ese
+                orden internamente. Pedir al usuario escribir manualmente todas las variables aumenta
+                el riesgo de error, por eso el flujo correcto es inferir del modelo cuando sea posible
+                y usar override manual solo como excepción controlada.
+              </p>
+            </div>
+          </div>
+          <div class="callout warn">
+            <strong>Versiones de scikit-learn:</strong> un <code>.pkl</code> puede depender de la versión
+            exacta con la que fue generado. Si el modelo falla al cargar, revisa la versión esperada,
+            documenta el origen del modelo y evita llenar el equipo con muchos ambientes virtuales:
+            primero intenta usar el entorno actual, luego una dependencia compatible y solo crea un
+            entorno dedicado si el modelo lo exige.
+          </div>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Diagnóstico previo</h3>
+              <p>Antes de correr millones de filas, valida que el archivo del modelo abra, que exponga
+                columnas esperadas y que el dataset conectado tenga esas columnas.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Orden de variables</h3>
+              <p>Cuando el artefacto trae metadatos de entrenamiento, Dagflow respeta ese orden para
+                reducir errores humanos. El override manual debe usarse solo cuando el modelo no
+                conserva nombres.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Política de versión</h3>
+              <p>Usa advertencia para desarrollo y política estricta cuando necesitas reproducibilidad
+                fuerte. Si la versión no coincide, valida con una muestra antes de producción.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="templates" data-title="Plantillas de flujos" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Aceleradores</div>
+              <h2>Plantillas listas para adaptar</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="templates" /> Leído</label>
+          </div>
+          <p>
+            Las plantillas crean flujos completos con nodos reales. Puedes previsualizarlas antes
+            de guardarlas, mover el canvas del preview y confirmar solo cuando el diseño tenga sentido.
+          </p>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Scoring completo</h3>
+              <p>Lectura, casteo, Model Scoring, calidad y backtesting para validar una calificación.</p>
+            </div>
+            <div class="flow-card">
+              <h3>PSI mensual</h3>
+              <p>Prepara dataset, calcula estabilidad por periodo y permite descargar reporte HTML.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Calidad integral</h3>
+              <p>Perfilamiento, faltantes, duplicados y comparación contra referencia.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Loop por bucket</h3>
+              <p>Lee datos, abre un loop por valores de una columna, filtra cada bucket y resume.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Query LZ → ETL → reporte</h3>
+              <p>Consulta una fuente corporativa, transforma resultados y genera evidencia revisable.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Monitoreo operativo</h3>
+              <p>Sensor, validaciones y acciones de seguimiento para flujos recurrentes.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="schedules" data-title="Calendarización" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Automatización</div>
+              <h2>Calendarización</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="schedules" /> Leído</label>
+          </div>
+          <p>
+            Calendariza solo flujos ya probados manualmente. Una calendarización local corre en tu
+            equipo mientras Dagflow esté activo. Si vas a enviar el flujo a una malla o a un administrador,
+            exporta el flujo con contexto para que la otra persona vea qué rutas, variables o conexiones
+            debe adaptar.
+          </p>
+          <ol class="steps">
+            <li>Ejecuta el flujo manualmente y confirma que termina en éxito.</li>
+            <li>Revisa que las rutas usen variables cuando dependan del equipo.</li>
+            <li>Crea el schedule con frecuencia, fecha inicial y parámetros.</li>
+            <li>Verifica el próximo run en la lista de Calendarización.</li>
+            <li>Después del primer disparo, revisa Ejecuciones y logs.</li>
+          </ol>
+        </section>
+
+        <section class="section" id="executions" data-title="Ejecuciones y logs" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Seguimiento</div>
+              <h2>Ejecuciones y logs</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="executions" /> Leído</label>
+          </div>
+          <div class="grid-2">
+            <div>
+              <h3>Estados</h3>
+              <table>
+                <tbody>
+                  <tr><td><code>pending</code></td><td>Esperando inicio.</td></tr>
+                  <tr><td><code>running</code></td><td>En ejecución.</td></tr>
+                  <tr><td><code>success</code></td><td>Terminó correctamente.</td></tr>
+                  <tr><td><code>failed</code></td><td>Falló al menos un nodo requerido.</td></tr>
+                  <tr><td><code>cancelled</code></td><td>Cancelado por el usuario o el sistema.</td></tr>
+                  <tr><td><code>skipped</code></td><td>No corrió por condiciones del grafo.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <h3>Cómo leer un error</h3>
+              <ol>
+                <li>Abre la ejecución fallida.</li>
+                <li>Identifica el primer nodo en rojo.</li>
+                <li>Lee el error completo del nodo, no solo el resumen.</li>
+                <li>Corrige configuración, ruta, variable o dato de entrada.</li>
+                <li>Reinicia el nodo afectado y ejecuta de nuevo.</li>
+              </ol>
+            </div>
+          </div>
+          <div class="callout ok">
+            <strong>Reutilización de resultados:</strong> cuando un nodo anterior ya terminó con éxito
+            y su configuración no cambió, Dagflow puede reutilizar su salida. En ese caso el nodo queda
+            exitoso, sin animación de carga ni estado de saltado, y el flujo continúa desde el punto que
+            realmente necesita trabajo.
+          </div>
+          <div class="flow-card" style="margin-top: 16px;">
+            <h3>Eliminar varias ejecuciones</h3>
+            <ol>
+              <li>Abre <strong>Ejecuciones</strong>.</li>
+              <li>Marca las casillas de las ejecuciones terminadas que ya no necesitas.</li>
+              <li>Usa <strong>Eliminar seleccionadas</strong> y revisa la confirmación.</li>
+              <li>Confirma para eliminar también sus logs, resultados internos y registros asociados.</li>
+            </ol>
+            <p>
+              La operación es todo o nada. Si alguna ejecución sigue activa, está protegida por una
+              recuperación o no tienes permiso para editarla, Dagflow conserva la selección completa.
+              Corrige esa ejecución o quítala de la selección antes de intentar de nuevo.
+            </p>
+          </div>
+          <div class="callout warn">
+            El borrado del historial no se puede deshacer. Conserva o exporta primero cualquier
+            evidencia que necesites para soporte, auditoría o trazabilidad.
+          </div>
+        </section>
+
+        <section class="section" id="reports-email" data-title="Reportes HTML y correos" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Compartir resultados</div>
+              <h2>Reportes HTML y Send Email</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="reports-email" /> Leído</label>
+          </div>
+          <p>
+            Algunos nodos generan reportes HTML interactivos. Send Email puede recoger esos reportes
+            desde todos los nodos anteriores conectados en el mismo pipeline y adjuntarlos al correo.
+          </p>
+          <div class="grid-2">
+            <div class="flow-card">
+              <h3>Cómo adjuntar reportes</h3>
+              <ol>
+                <li>Ejecuta los nodos que generan reporte: Data Quality, Model Backtesting u otros nodos de análisis.</li>
+                <li>Conecta esos nodos, directa o indirectamente, antes de Send Email.</li>
+                <li>Abre Send Email y revisa <strong>Adjuntos del flujo</strong>.</li>
+                <li>Marca solo los HTML que quieres enviar.</li>
+                <li>Usa <strong>Previsualizar</strong> para confirmar que se ve igual que el reporte original.</li>
+              </ol>
+            </div>
+            <div class="flow-card">
+              <h3>Límite de 20 MB</h3>
+              <p>Dagflow suma únicamente los adjuntos seleccionados. Si quitas un HTML, el total baja
+                inmediatamente. Si el total supera 20 MB, reduce adjuntos antes de enviar.</p>
+              <p>No escribas rutas manuales: el nodo trabaja con los reportes cacheados del flujo
+                para evitar enviar archivos incorrectos.</p>
+            </div>
+          </div>
+          <div class="callout warn">
+            Si la previsualización no muestra gráficos, revisa que estés adjuntando el HTML original
+            generado por el nodo y no un archivo reconstruido. El HTML correcto debe conservar estilos,
+            tablas dinámicas y visualizaciones del reporte.
+          </div>
+        </section>
+
+        <section class="section" id="resources-cache" data-title="Recursos y caché" data-topic="soporte">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Gobierno local</div>
+              <h2>Recursos y caché</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="resources-cache" /> Leído</label>
+          </div>
+          <p>
+            Dagflow administra caché por nodo para evitar duplicar archivos en cada ejecución.
+            Si un nodo no cambió, se reutiliza su resultado; si reinicias ese nodo, se elimina su
+            caché y se recalcula cuando vuelva a correr.
+          </p>
+          <table>
+            <thead><tr><th>Vista</th><th>Qué muestra</th><th>Acción recomendada</th></tr></thead>
+            <tbody>
+              <tr><td>Recursos del canvas</td><td>Solo nodos y caché del flujo abierto.</td><td>Úsalo mientras diseñas para detectar qué nodo pesa más.</td></tr>
+              <tr><td>Recursos Dagflow</td><td>Todos los flujos locales y consumo global.</td><td>Úsalo para gobierno, limpieza y compactación.</td></tr>
+              <tr><td>Consumo por nodo</td><td>Nombre, ID, clave interna, flujo, archivos y peso.</td><td>Usa el ID para hablar del nodo exacto sin ambigüedad.</td></tr>
+              <tr><td>Papelera por nodo</td><td>Elimina el caché de ese nodo.</td><td>Úsala cuando el archivo ya no sirve o quieres liberar espacio.</td></tr>
+              <tr><td>Compactar legacy</td><td>Migra copias antiguas desde ejecuciones hacia caché por nodo.</td><td>Úsala para recuperar espacio de ejecuciones históricas.</td></tr>
+            </tbody>
+          </table>
+          <div class="grid-3">
+            <div class="flow-card">
+              <h3>Qué se guarda</h3>
+              <p>Datasets Parquet, JSON de reporte, HTML interactivo, metadatos de filas y salidas
+                que otros nodos necesitan leer.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Qué no debes borrar a ciegas</h3>
+              <p>El caché de nodos que alimentan reportes, correos o pasos siguientes. Borra por nodo
+                cuando entiendas qué parte quieres recalcular.</p>
+            </div>
+            <div class="flow-card">
+              <h3>Cómo leer consumo</h3>
+              <p>El peso en disco indica archivos guardados. El consumo observado de memoria o CPU
+                se muestra como referencia operativa cuando estuvo disponible.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="enterprise-qa" data-title="Modo empresa y QA" data-topic="soporte">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Operación confiable</div>
+              <h2>Modo empresa y QA</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="enterprise-qa" /> Leído</label>
+          </div>
+          <p>
+            Antes de llevar Dagflow a un equipo empresarial, valida que el paquete está completo y que
+            los controles básicos están activos. En el menú de administración, usa
+            <strong> Diagnóstico del sistema</strong> para ver readiness, backups, auditoría, frontend
+            estático y acciones pendientes.
+          </p>
+          <table>
+            <thead><tr><th>Control</th><th>Qué confirma</th><th>Cómo validarlo</th></tr></thead>
+            <tbody>
+              <tr><td>Performance silenciosa</td><td>Inventario de caché, schema y previews responden sin ruido innecesario.</td><td>Abre Recursos varias veces y confirma que no aparecen alertas normales como errores.</td></tr>
+              <tr><td>Modo empresa</td><td>El checklist exige autenticación, auditoría, backups, secrets y frontend estático.</td><td>Activa <code>DAGFLOW_ENTERPRISE_MODE=true</code> cuando prepares un equipo corporativo.</td></tr>
+              <tr><td>QA regresivo</td><td>Contratos de ejecución, ETL, caché, email, recursos y canvas siguen sanos.</td><td>Ejecuta <code>python scripts/qa_regression.py --quick</code> antes de entregar.</td></tr>
+              <tr><td>Static listo</td><td>El frontend compilado está copiado en <code>src/dagflow/static</code>.</td><td>Ejecuta <code>python scripts/prepare_frontend_static.py</code> después de cambios de UI.</td></tr>
+            </tbody>
+          </table>
+          <div class="callout warn">
+            <strong>No ocultes problemas reales:</strong> una API de 1 o 2 segundos puede ser normal para
+            schema o inventario grande. Una API de muchos segundos de forma repetida sí requiere revisar
+            caché, rutas de archivos, disco, red o duplicidad de llamadas.
+          </div>
+        </section>
+
+        <section class="section" id="sharing" data-title="Importar, exportar y compartir" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Portabilidad</div>
+              <h2>Importar, exportar y compartir flujos</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="sharing" /> Leído</label>
+          </div>
+          <p>
+            Exportar un flujo permite compartir su estructura con otra persona. En modo local, el
+            receptor normalmente debe ajustar rutas, variables, conexiones y secretos porque cada
+            equipo tiene ubicaciones y credenciales diferentes.
+          </p>
+          <div class="grid-2">
+            <div class="callout ok">
+              <strong>Antes de exportar:</strong> cambia rutas rígidas por variables, elimina datos
+              temporales, documenta supuestos y valida que el flujo corra completo.
+            </div>
+            <div class="callout warn">
+              <strong>Al importar:</strong> revisa el resumen de cambios requeridos. No ejecutes hasta
+              mapear variables, rutas locales, conexiones y secretos.
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="configuration" data-title="Configuración local" data-topic="soporte">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Preferencias</div>
+              <h2>Configuración local</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="configuration" /> Leído</label>
+          </div>
+          <table>
+            <thead><tr><th>Ajuste</th><th>Qué controla</th><th>Recomendación</th></tr></thead>
+            <tbody>
+              <tr><td>Caché de filas</td><td>Cuántas filas se muestran en previsualizaciones.</td><td>10.000 por defecto; sube solo cuando necesitas inspección completa.</td></tr>
+              <tr><td>Inicio</td><td>Página inicial al abrir la app.</td><td>Dashboard para operación diaria, Flujos para desarrollo.</td></tr>
+              <tr><td>Rutas locales</td><td>Carpetas donde viven datos, scripts y salidas.</td><td>Usa disco local; evita carpetas sincronizadas.</td></tr>
+              <tr><td>Seguridad de shell</td><td>Comandos bloqueados y directorios permitidos.</td><td>Mantén bloqueos activos salvo necesidad técnica revisada.</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section class="section" id="best-practices" data-title="Buenas prácticas" data-topic="operacion">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Calidad operativa</div>
+              <h2>Buenas prácticas</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="best-practices" /> Leído</label>
+          </div>
+          <div class="checklist">
+            <label><input type="checkbox" data-task="bp-1" /> Usa nombres de flujo descriptivos: dominio, propósito y frecuencia.</label>
+            <label><input type="checkbox" data-task="bp-2" /> Evita rutas absolutas repetidas; usa variables globales.</label>
+            <label><input type="checkbox" data-task="bp-3" /> Prueba manualmente antes de calendarizar.</label>
+            <label><input type="checkbox" data-task="bp-4" /> Mantén secretos en Bóveda, nunca en scripts o variables.</label>
+            <label><input type="checkbox" data-task="bp-5" /> Revisa logs del primer run después de cada cambio importante.</label>
+            <label><input type="checkbox" data-task="bp-6" /> Documenta columnas esperadas cuando uses modelos o joins críticos.</label>
+            <label><input type="checkbox" data-task="bp-7" /> Exporta flujos limpios y con variables antes de enviarlos a otra persona.</label>
+          </div>
+        </section>
+
+        <section class="section" id="troubleshooting" data-title="Solución de problemas" data-topic="soporte">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Diagnóstico</div>
+              <h2>Solución de problemas frecuentes</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="troubleshooting" /> Leído</label>
+          </div>
+          <div class="grid-2">
+            <div class="trouble">
+              <strong>Dagflow no abre en el navegador</strong>
+              <p>Espera a que el servidor termine de iniciar. Si el puerto está ocupado, ejecuta
+                <code>dagflow --port 8010</code>.</p>
+            </div>
+            <div class="trouble">
+              <strong>Python dice versión incorrecta</strong>
+              <p>Recrea la venv con Python 3.9.12. No uses Python 3.10+ para esta edición.</p>
+            </div>
+            <div class="trouble">
+              <strong>Un CSV falla por tipos</strong>
+              <p>Ajusta inferencia, separador, encoding, nulos o schema. El error suele indicar la
+                columna problemática.</p>
+            </div>
+            <div class="trouble">
+              <strong><code>***variable</code> llega literal</strong>
+              <p>Confirma que la variable exista, que uses tres asteriscos y que el campo soporte
+                resolución de variables.</p>
+            </div>
+            <div class="trouble">
+              <strong>Modelo <code>.pkl</code> no carga</strong>
+              <p>Revisa versión de scikit-learn, dependencias custom y columnas esperadas. Prueba con
+                un dataset pequeño antes de calificar millones de filas.</p>
+            </div>
+            <div class="trouble">
+              <strong>Loop Start no muestra columnas</strong>
+              <p>Conecta un nodo que produzca dataset al Loop Start y ejecútalo al menos una vez para
+                que exista salida disponible. Luego selecciona modo Columna de dataset.</p>
+            </div>
+            <div class="trouble">
+              <strong>Un nodo anterior se recalcula sin necesidad</strong>
+              <p>Verifica si cambió su configuración, ruta de salida o variables usadas. Si todo está
+                igual, Dagflow debe conservarlo exitoso y reutilizar el resultado anterior.</p>
+            </div>
+            <div class="trouble">
+              <strong>Agregué un recuadro y aparece Flujo pendiente</strong>
+              <p>Un recuadro solo debe afectar comentarios. Espera el autoguardado; si persiste,
+                refresca el flujo y confirma que no haya cambios reales de nodos o conexiones.</p>
+            </div>
+            <div class="trouble">
+              <strong>Query LZ muestra columnas raras como partición</strong>
+              <p>Usa de nuevo <strong>Agregar filtro partición</strong>. Dagflow ignora columnas
+                técnicas de <code>SHOW PARTITIONS</code> y conserva únicamente campos de partición.</p>
+            </div>
+            <div class="trouble">
+              <strong>Send Email no adjunta un HTML esperado</strong>
+              <p>Confirma que el nodo que generó el reporte esté conectado antes del correo, que haya
+                corrido con éxito y que el total seleccionado no supere 20 MB.</p>
+            </div>
+            <div class="trouble">
+              <strong>Falla una librería opcional</strong>
+              <p>Si el nodo no la necesita, puedes omitirla. Si la necesita, instálala en la venv o
+                configura el mirror corporativo correspondiente.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section" id="faq" data-title="Preguntas frecuentes" data-topic="soporte">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">FAQ</div>
+              <h2>Preguntas frecuentes</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="faq" /> Leído</label>
+          </div>
+          <details open>
+            <summary>¿Necesito un archivo .env para usar Dagflow local?</summary>
+            <div>No. El comando <code>dagflow</code> configura valores locales, SQLite, llaves internas y frontend servido. Un <code>.env</code> solo es útil para desarrollo avanzado o overrides.</div>
+          </details>
+          <details>
+            <summary>¿Necesito Node.js para ejecutar el paquete instalado?</summary>
+            <div>No. El paquete de producción incluye el frontend compilado dentro de <code>dagflow/static</code>. Node.js solo es necesario si vas a modificar el frontend y refrescar ese bundle.</div>
+          </details>
+          <details>
+            <summary>¿Dónde se guardan mis datos?</summary>
+            <div>Por defecto en <code>~/.dagflow</code>. Puedes cambiarlo con <code>dagflow --home /ruta/local</code>.</div>
+          </details>
+          <details>
+            <summary>¿Puedo usar carpetas de OneDrive o SharePoint?</summary>
+            <div>Para bases locales y ejecuciones, no es recomendable. Usa disco local para evitar bloqueos, sincronizaciones parciales o corrupción de SQLite.</div>
+          </details>
+          <details>
+            <summary>¿Puedo compartir un flujo con otra persona?</summary>
+            <div>Sí. Exporta el flujo y asegúrate de que rutas, variables, conexiones y secretos queden identificados para que el receptor los adapte.</div>
+          </details>
+        </section>
+
+        <section class="section" id="glossary" data-title="Glosario" data-topic="basico">
+          <div class="section-head">
+            <div>
+              <div class="eyebrow">Referencia</div>
+              <h2>Glosario rápido</h2>
+            </div>
+            <label class="section-check"><input type="checkbox" data-done="glossary" /> Leído</label>
+          </div>
+          <div class="glossary">
+            <div class="glossary-item"><strong>Canvas</strong><p>Área donde diseñas el grafo visual.</p></div>
+            <div class="glossary-item"><strong>Caché por nodo</strong><p>Resultado persistido una sola vez por nodo mientras su configuración siga válida.</p></div>
+            <div class="glossary-item"><strong>Dataset</strong><p>Tabla de datos producida o consumida por nodos ETL.</p></div>
+            <div class="glossary-item"><strong>Grafo</strong><p>Conjunto de nodos y conexiones de un flujo.</p></div>
+            <div class="glossary-item"><strong>Harbor</strong><p>Nodo de transporte para mover tablas o archivos entre ambientes corporativos.</p></div>
+            <div class="glossary-item"><strong>Legacy cache</strong><p>Copias antiguas creadas por ejecución que pueden compactarse hacia caché por nodo.</p></div>
+            <div class="glossary-item"><strong>Malla</strong><p>Entorno externo donde un administrador puede operar o calendarizar flujos compartidos.</p></div>
+            <div class="glossary-item"><strong>Parámetro</strong><p>Valor dinámico usado durante una ejecución.</p></div>
+            <div class="glossary-item"><strong>Recuadro</strong><p>Marco transparente para documentar grupos de nodos en el canvas.</p></div>
+            <div class="glossary-item"><strong>Reporte HTML</strong><p>Archivo interactivo generado por nodos de análisis y adjuntable en Send Email.</p></div>
+            <div class="glossary-item"><strong>Run</strong><p>Una ejecución específica de un flujo.</p></div>
+            <div class="glossary-item"><strong>Sparky</strong><p>Nodo para cargar DataFrames o archivos locales a Impala/Hadoop mediante <code>sparky-bc</code>.</p></div>
+            <div class="glossary-item"><strong>Vault</strong><p>Bóveda local cifrada para secretos.</p></div>
+            <div class="glossary-item"><strong>XCom / salida</strong><p>Valor publicado por un nodo para inspección o consumo posterior.</p></div>
+          </div>
+        </section>
+
+        <p class="footer">
+          Manual de usuario Dagflow local. Última actualización: julio de 2026.
+        </p>
+      </main>
+    </div>
+
+    <script>
+      const sections = Array.from(document.querySelectorAll(".section"));
+      const nav = document.getElementById("nav");
+      const search = document.getElementById("search");
+      const empty = document.getElementById("empty");
+      const doneKey = "dagflow-manual-done";
+      const taskKey = "dagflow-manual-tasks";
+
+      function readJson(key) {
+        try {
+          return JSON.parse(localStorage.getItem(key) || "{}");
+        } catch {
+          return {};
+        }
+      }
+
+      function writeJson(key, value) {
+        localStorage.setItem(key, JSON.stringify(value));
+      }
+
+      const doneState = readJson(doneKey);
+      const taskState = readJson(taskKey);
+
+      function buildNav() {
+        nav.innerHTML = "";
+        sections.forEach((section, index) => {
+          const link = document.createElement("a");
+          link.href = "#" + section.id;
+          link.dataset.target = section.id;
+          link.innerHTML = `<span>${String(index + 1).padStart(2, "0")}</span><span>${section.dataset.title}</span><i class="progress-dot"></i>`;
+          if (doneState[section.id]) link.classList.add("done");
+          nav.appendChild(link);
+        });
+      }
+
+      function applySearch() {
+        const query = search.value.trim().toLowerCase();
+        const activeFilter = document.querySelector(".tab.active")?.dataset.filter || "all";
+        let visible = 0;
+        sections.forEach((section) => {
+          const text = section.innerText.toLowerCase();
+          const matchesText = !query || text.includes(query);
+          const matchesFilter = activeFilter === "all" || section.dataset.topic === activeFilter;
+          const show = matchesText && matchesFilter;
+          section.hidden = !show;
+          if (show) visible += 1;
+        });
+        empty.style.display = visible === 0 ? "block" : "none";
+      }
+
+      buildNav();
+
+      search.addEventListener("input", applySearch);
+      document.querySelectorAll(".tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+          document.querySelectorAll(".tab").forEach((item) => item.classList.remove("active"));
+          tab.classList.add("active");
+          applySearch();
+        });
+      });
+
+      document.querySelectorAll("[data-done]").forEach((input) => {
+        const id = input.dataset.done;
+        input.checked = Boolean(doneState[id]);
+        input.addEventListener("change", () => {
+          doneState[id] = input.checked;
+          writeJson(doneKey, doneState);
+          const navItem = nav.querySelector(`[data-target="${id}"]`);
+          navItem?.classList.toggle("done", input.checked);
+        });
+      });
+
+      document.querySelectorAll("[data-task]").forEach((input) => {
+        const id = input.dataset.task;
+        input.checked = Boolean(taskState[id]);
+        input.addEventListener("change", () => {
+          taskState[id] = input.checked;
+          writeJson(taskKey, taskState);
+        });
+      });
+
+      document.querySelectorAll(".copy").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const code = button.parentElement.querySelector("code")?.innerText || "";
+          await navigator.clipboard.writeText(code);
+          const previous = button.innerText;
+          button.innerText = "Copiado";
+          window.setTimeout(() => {
+            button.innerText = previous;
+          }, 1200);
+        });
+      });
+
+      const themeToggle = document.getElementById("themeToggle");
+      const THEME_KEY = "dagflow_theme";
+      const readAppTheme = () => {
+        try {
+          const stored = localStorage.getItem(THEME_KEY);
+          if (stored === "dark" || stored === "light") return stored;
+          if (window.parent && window.parent !== window) {
+            return window.parent.document.documentElement.classList.contains("dark") ? "dark" : "light";
+          }
+        } catch (error) {
+          return "light";
+        }
+        return "light";
+      };
+      const applyManualTheme = (theme) => {
+        const next = theme === "dark" ? "dark" : "light";
+        document.documentElement.dataset.theme = next === "dark" ? "dark" : "";
+        themeToggle.innerText = next === "dark" ? "Tema claro" : "Tema oscuro";
+      };
+      applyManualTheme(readAppTheme());
+      themeToggle.addEventListener("click", () => {
+        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        try {
+          localStorage.setItem(THEME_KEY, next);
+          if (window.parent && window.parent !== window) {
+            window.parent.document.documentElement.classList.toggle("dark", next === "dark");
+          }
+        } catch (error) {
+          // El manual sigue funcionando aunque el navegador bloquee localStorage.
+        }
+        applyManualTheme(next);
+      });
+      window.addEventListener("storage", (event) => {
+        if (event.key === THEME_KEY) applyManualTheme(event.newValue === "dark" ? "dark" : "light");
+      });
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const visible = entries
+            .filter((entry) => entry.isIntersecting)
+            .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+          if (!visible) return;
+          nav.querySelectorAll("a").forEach((item) => item.classList.remove("active"));
+          nav.querySelector(`[data-target="${visible.target.id}"]`)?.classList.add("active");
+        },
+        { rootMargin: "-18% 0px -72% 0px", threshold: [0.1, 0.35, 0.6] },
+      );
+      sections.forEach((section) => observer.observe(section));
+    </script>
+  </body>
+</html>
