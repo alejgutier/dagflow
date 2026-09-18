@@ -5,6 +5,7 @@ import { friendlyErrorMessage } from "../../../../lib/errors";
 import { emailsOutsideAttachmentSafeDomains } from "../../../../lib/corporateEmail";
 import { EtlApi, ProjectsApi } from "../../../../lib/api";
 import type { EtlAttachmentOption, NodeFormState } from "./types";
+import { changeEmailMessageMode, changeEmailRecipientSharing, EMAIL_MESSAGE_DEFAULTS, EMAIL_RECIPIENT_KEYS, emailEditorConfig, emailHasBlockedExternalAttachments, emailResultMessage, enabledEmailConfigs, updateEmailMessage, type EmailOutcome } from "./emailMessages";
 import {
   SEND_EMAIL_ATTACHMENT_LIMIT_BYTES,
   SEND_EMAIL_ATTACHMENT_WARN_BYTES,
@@ -30,12 +31,21 @@ export function useSendEmailController({
   etlInputOptions,
   initialSignature,
   open,
-  setCfg,
+  setCfg: setRootCfg,
   setState,
   state,
   tr,
   type,
 }: UseSendEmailControllerParams) {
+  const [selectedOutcome, setActiveOutcome] = useState<EmailOutcome | null>(null);
+  const activeOutcome: EmailOutcome = selectedOutcome ?? (emailResultMessage(state.config, "success").enabled !== true && emailResultMessage(state.config, "failure").enabled === true ? "failure" : "success");
+  const config = useMemo(() => emailEditorConfig(state.config, activeOutcome), [state.config, activeOutcome]);
+  const setCfg = (key: string, value: unknown) => {
+    if (state.config.message_mode === "by_result" && (key in EMAIL_MESSAGE_DEFAULTS ||
+      (state.config.share_recipients === false && EMAIL_RECIPIENT_KEYS.includes(key)))) {
+      setState((current) => ({ ...current, config: updateEmailMessage(current.config, activeOutcome, key, value) }));
+    } else setRootCfg(key, value);
+  };
   const [attachmentPreviewError, setAttachmentPreviewError] = useState<string | null>(null);
   const [previewingAttachmentPath, setPreviewingAttachmentPath] = useState<string | null>(null);
   const [attachmentHtmlPreview, setAttachmentHtmlPreview] = useState<{ path: string; label: string; html: string } | null>(null);
@@ -44,6 +54,7 @@ export function useSendEmailController({
 
   useEffect(() => {
     if (!open) return;
+    setActiveOutcome(null);
     setEmailBodyPreviewOpen(false);
     setAttachmentHtmlPreview(null);
     setAttachmentPreviewError(null);
@@ -68,17 +79,17 @@ export function useSendEmailController({
 
   const localAttachmentPaths = useMemo(() => {
     if (type !== "send_email") return [];
-    const value = state.config.attachments;
+    const value = config.attachments;
     const paths = Array.isArray(value)
       ? value.map(String)
       : String(value ?? "").split(/[\n,;]+/);
     return [...new Set(paths.map((item) => item.trim()).filter(Boolean))];
-  }, [state.config.attachments, type]);
+  }, [config.attachments, type]);
 
   const pickLocalAttachment = useMutation({
-    mutationFn: () => ProjectsApi.pickFile(localAttachmentPaths.at(-1) ?? null),
+    mutationFn: (target: { outcome: EmailOutcome | null; paths: string[] }) => ProjectsApi.pickFile(target.paths.at(-1) ?? null),
     onMutate: () => setLocalAttachmentError(null),
-    onSuccess: (result) => {
+    onSuccess: (result, target) => {
       const path = String(result.path ?? "").trim();
       if (!path) {
         if (result.error) setLocalAttachmentError(result.error);
@@ -94,7 +105,7 @@ export function useSendEmailController({
         );
         return;
       }
-      setCfg("attachments", [...new Set([...localAttachmentPaths, path])]);
+      setState((current) => ({ ...current, config: updateEmailMessage(current.config, target.outcome, "attachments", [...new Set([...target.paths, path])]) }));
     },
     onError: (error: unknown) => {
       setLocalAttachmentError(
@@ -105,14 +116,14 @@ export function useSendEmailController({
 
   const attachmentNodeKeys = useMemo(() => {
     if (type !== "send_email") return [];
-    const value = state.config.attachment_node_keys;
+    const value = config.attachment_node_keys;
     return Array.isArray(value)
       ? (value as unknown[]).map(String).filter(Boolean)
       : String(value ?? "")
           .split(",")
           .map((item) => item.trim())
           .filter(Boolean);
-  }, [state.config.attachment_node_keys, type]);
+  }, [config.attachment_node_keys, type]);
 
   const flowAttachmentOptions = useMemo<EtlAttachmentOption[]>(() => {
     if (type !== "send_email") return [];
@@ -158,22 +169,35 @@ export function useSendEmailController({
   const attachmentUnsafeRecipients = useMemo(() => {
     if (type !== "send_email") return [];
     return emailsOutsideAttachmentSafeDomains([
-      Array.isArray(state.config.to) ? (state.config.to as string[]) : ((state.config.to as string | undefined) ?? ""),
-      Array.isArray(state.config.cc) ? (state.config.cc as string[]) : ((state.config.cc as string | undefined) ?? ""),
-      Array.isArray(state.config.hidden_recipients ?? state.config.bcc)
-        ? ((state.config.hidden_recipients ?? state.config.bcc) as string[])
-        : (((state.config.hidden_recipients ?? state.config.bcc) as string | undefined) ?? ""),
+      Array.isArray(config.to) ? (config.to as string[]) : ((config.to as string | undefined) ?? ""),
+      Array.isArray(config.cc) ? (config.cc as string[]) : ((config.cc as string | undefined) ?? ""),
+      Array.isArray(config.hidden_recipients ?? config.bcc)
+        ? ((config.hidden_recipients ?? config.bcc) as string[])
+        : (((config.hidden_recipients ?? config.bcc) as string | undefined) ?? ""),
     ]);
-  }, [state.config.bcc, state.config.cc, state.config.hidden_recipients, state.config.to, type]);
+  }, [config.bcc, config.cc, config.hidden_recipients, config.to, type]);
 
   const hasConfiguredAttachments =
     selectedAttachmentOptions.length > 0 ||
     localAttachmentPaths.length > 0 ||
-    Boolean(state.config.auto_attach_upstream_html || state.config.auto_attach_flow_html);
+    Boolean(config.auto_attach_upstream_html || config.auto_attach_flow_html);
   const externalAttachmentBlocked =
     type === "send_email" &&
     attachmentUnsafeRecipients.length > 0 &&
     hasConfiguredAttachments;
+
+  const enabledMessages = enabledEmailConfigs(state.config);
+  const anyExternalAttachmentBlocked = enabledMessages.some(emailHasBlockedExternalAttachments);
+  const anyAttachmentLimitExceeded = enabledMessages.some((message) => {
+    const keys = Array.isArray(message.attachment_node_keys) ? message.attachment_node_keys.map(String) : String(message.attachment_node_keys ?? "").split(",");
+    const seen = new Set<string>();
+    return flowAttachmentOptions.reduce((total, option) => {
+      const path = option.detectedPath;
+      if (!keys.includes(option.nodeId) || !path || seen.has(path)) return total;
+      seen.add(path);
+      return total + (option.detectedBytes ?? 0);
+    }, 0) > SEND_EMAIL_ATTACHMENT_LIMIT_BYTES;
+  });
 
   const previewAttachmentHtml = useMutation({
     mutationFn: ({ path, label }: { path: string; label: string }) =>
@@ -194,6 +218,18 @@ export function useSendEmailController({
   });
 
   return {
+    config,
+    anyExternalAttachmentBlocked,
+    anyAttachmentLimitExceeded,
+    activeOutcome,
+    setActiveOutcome: (outcome: EmailOutcome) => {
+      setActiveOutcome(outcome);
+      setEmailBodyPreviewOpen(false);
+      setLocalAttachmentError(null);
+    },
+    setMessageMode: (enabled: boolean) => setState((current) => ({ ...current, config: changeEmailMessageMode(current.config, enabled) })),
+    setRecipientSharing: (shared: boolean) => setState((current) => ({ ...current, config: changeEmailRecipientSharing(current.config, shared) })),
+    setOutcomeEnabled: (outcome: EmailOutcome, enabled: boolean) => setState((current) => ({ ...current, config: updateEmailMessage(current.config, outcome, "enabled", enabled) })),
     attachmentHasUnknownSize,
     attachmentHtmlPreview,
     attachmentLimitBytes: SEND_EMAIL_ATTACHMENT_LIMIT_BYTES,
@@ -212,7 +248,9 @@ export function useSendEmailController({
     localAttachmentError,
     localAttachmentPaths,
     openBodyPreview: () => setEmailBodyPreviewOpen(true),
-    pickLocalAttachment,
+    pickLocalAttachment: { ...pickLocalAttachment, mutate: () => pickLocalAttachment.mutate({
+      outcome: state.config.message_mode === "by_result" ? activeOutcome : null, paths: localAttachmentPaths,
+    }) },
     previewAttachmentHtml,
     previewingAttachmentPath,
     selectedAttachmentOptions,

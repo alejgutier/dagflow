@@ -3,11 +3,12 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Keyboard, Redo2, Undo2, X } from "lucide-react";
 import { basicSetup } from "codemirror";
 import {
+  Annotation,
   Compartment,
   EditorState,
   type Extension,
   Prec,
-  Transaction,
+  type TransactionSpec,
 } from "@codemirror/state";
 import {
   copyLineDown,
@@ -16,6 +17,7 @@ import {
   indentLess,
   indentMore,
   indentWithTab,
+  isolateHistory,
   moveLineDown,
   moveLineUp,
   redo,
@@ -46,6 +48,18 @@ import {
   editorLineColumn,
   toggleEditorLineComment,
 } from "./codeEditorShortcuts";
+
+const externalValueUpdate = Annotation.define<boolean>();
+
+export function externalCodeUpdate(state: EditorState, value: string): TransactionSpec {
+  return {
+    changes: { from: 0, to: state.doc.length, insert: value },
+    selection: { anchor: Math.min(state.selection.main.head, value.length) },
+    // SQL context actions and other controlled replacements are one undoable
+    // edit, isolated from typing before/after them. Do not echo them as input.
+    annotations: [externalValueUpdate.of(true), isolateHistory.of("full")],
+  };
+}
 
 const CODE_EDITOR_STYLE = {
   boxSizing: "border-box",
@@ -445,7 +459,7 @@ export function HighlightedCodeEditor({
         basicSetup,
         configurationRef.current.of(buildConfiguration()),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged) {
+          if (update.transactions.some((transaction) => transaction.docChanged && !transaction.annotation(externalValueUpdate))) {
             callbacksRef.current.onChange(update.state.doc.toString());
           }
           if (update.docChanged || update.selectionSet) {
@@ -500,12 +514,7 @@ export function HighlightedCodeEditor({
     if (!view) return;
     const currentValue = view.state.doc.toString();
     if (currentValue === value) return;
-    const cursor = Math.min(view.state.selection.main.head, value.length);
-    view.dispatch({
-      changes: { from: 0, to: currentValue.length, insert: value },
-      selection: { anchor: cursor },
-      annotations: Transaction.addToHistory.of(false),
-    });
+    view.dispatch(externalCodeUpdate(view.state, value));
   }, [value]);
 
   useEffect(() => {

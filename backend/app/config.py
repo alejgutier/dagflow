@@ -21,6 +21,7 @@ DEFAULT_CORS_ORIGIN_REGEX = (
     r")(?::\d+)?$"
 )
 DEFAULT_SPARKY_BC_VERSION = "2.11.7"
+APP_TIME_ZONE = "America/Bogota"
 
 
 class Settings(BaseSettings):
@@ -179,7 +180,15 @@ class Settings(BaseSettings):
         validation_alias="CORS_ORIGIN_REGEX",
     )
 
-    timezone: str = "America/Bogota"
+    # Dagflow's scheduling contract is deliberately fixed to Colombian civil
+    # time.  Do not inherit the host/Windows timezone: packaged installations
+    # must behave exactly like the corporate Bogotá environment.
+    timezone: str = Field(default=APP_TIME_ZONE, validation_alias="DAGFLOW_TIMEZONE")
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def force_bogota_timezone(cls, _value: object) -> str:
+        return APP_TIME_ZONE
 
     # JWT auth
     jwt_secret: str = "change-me-in-production-please-set-JWT_SECRET"

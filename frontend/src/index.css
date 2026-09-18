@@ -15,22 +15,22 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces — light theme: premium, cool, slate-tinted */
-  --bg-base: 238 243 249;        /* canvas / page background */
-  --bg-panel: 248 251 255;       /* cards, modals */
-  --bg-sidebar: 233 240 248;     /* sidebar surface */
-  --bg-input: 244 248 254;       /* form fields */
-  --bg-hover: 227 235 246;       /* table row / button hover */
+  /* Neutral surfaces keep content distinct from the orchestration canvas. */
+  --bg-base: 244 246 249;
+  --bg-panel: 255 255 255;
+  --bg-sidebar: 247 248 250;
+  --bg-input: 248 250 252;
+  --bg-hover: 235 240 246;
 
   /* Borders */
-  --line: 207 219 234;           /* slate-blue 200 */
-  --line-strong: 181 197 218;    /* slate-blue 300 */
-  --line-subtle: 229 236 246;    /* slate-blue 100 */
+  --line: 216 223 232;
+  --line-strong: 168 184 204;
+  --line-subtle: 234 238 244;
 
   /* Text */
   --ink-primary: 15 23 42;       /* slate-900 */
   --ink-secondary: 55 68 88;     /* stronger slate-600 */
-  --ink-muted: 111 127 150;      /* stronger slate-500 */
+  --ink-muted: 91 108 130;
 
   /* Misc */
   --color-bg: var(--bg-base);
@@ -40,18 +40,18 @@
   --color-accent-soft: 243 228 210;
   --color-text-primary: var(--ink-primary);
   --color-border: var(--line);
-  --color-success: 16 185 129;
-  --color-error: 239 68 68;
-  --color-warning: 245 158 11;
-  --color-node-success: 16 185 129;
-  --color-node-error: 239 68 68;
+  --color-success: 5 128 90;
+  --color-error: 200 44 56;
+  --color-warning: 155 95 10;
+  --color-node-success: 5 128 90;
+  --color-node-error: 200 44 56;
   --color-node-running: 169 101 40;
   --shadow-rgb: 31 42 62;
   --scrollbar-track: 236 242 249;
   --scrollbar-thumb: 181 197 218;
   --scrollbar-thumb-hover: 111 127 150;
-  --flow-canvas: 232 240 249;
-  --flow-canvas-alt: 222 232 244;
+  --flow-canvas: 241 245 249;
+  --flow-canvas-alt: 235 240 246;
   --flow-dot: 88 105 128;
 }
 
@@ -59,21 +59,21 @@
   color-scheme: dark;
 
   /* Dagflow Nocturne — perceptual elevation without pure black surfaces. */
-  --bg-base: 9 14 23;
-  --bg-panel: 17 28 43;
-  --bg-sidebar: 12 19 32;
-  --bg-input: 26 40 60;
-  --bg-hover: 34 52 78;
+  --bg-base: 12 18 29;
+  --bg-panel: 22 32 48;
+  --bg-sidebar: 15 23 36;
+  --bg-input: 28 41 59;
+  --bg-hover: 37 53 74;
 
   /* Borders — quieter than the surfaces; hierarchy comes from light. */
-  --line: 43 60 86;
-  --line-strong: 64 88 120;
-  --line-subtle: 28 42 62;
+  --line: 47 62 83;
+  --line-strong: 77 96 123;
+  --line-subtle: 34 47 66;
 
   /* Text — off-white reduces halation on long dark-mode sessions. */
   --ink-primary: 234 240 248;
   --ink-secondary: 190 201 216;
-  --ink-muted: 145 160 181;
+  --ink-muted: 158 174 195;
 
   /* Misc */
   --color-bg: var(--bg-base);
@@ -107,15 +107,9 @@
     font-size: 13px;
   }
 
-  @media (max-width: 1440px) {
-    html {
-      font-size: 12px;
-    }
-  }
-
   @media (max-width: 1180px) {
     html {
-      font-size: 11.5px;
+      font-size: 12.5px;
     }
   }
 
@@ -125,17 +119,8 @@
     }
   }
 
-  /*
-   * Corporate laptops commonly expose less than 900 CSS px of usable height
-   * after Edge chrome, bookmarks and Windows display scaling. Match the
-   * information density users previously obtained with browser zoom at 80%
-   * without scaling the DOM (which would desynchronise canvas/editor pointers).
-   */
-  @media (min-width: 1100px) and (max-height: 900px) {
-    html {
-      font-size: 11px;
-    }
-  }
+  /* Keep type legible on short laptop screens. Density is handled by layout,
+     never by shrinking every label or transforming the canvas coordinates. */
 
   html,
   body,
@@ -163,17 +148,11 @@
     position: fixed;
     inset: 0;
     z-index: -1;
-    background:
-      radial-gradient(circle at 13% -8%, rgb(var(--color-accent) / 0.09) 0%, transparent 32%),
-      radial-gradient(circle at 94% 8%, rgba(14, 116, 144, 0.08) 0%, transparent 30%),
-      linear-gradient(180deg, rgb(244 248 253) 0%, rgb(var(--bg-base)) 42%, rgb(229 237 247) 100%);
+    background: rgb(var(--bg-base));
   }
 
   .dark body::before {
-    background:
-      radial-gradient(circle at 12% -10%, rgb(var(--color-accent) / 0.055) 0%, transparent 31%),
-      radial-gradient(circle at 92% 4%, rgb(87 151 242 / 0.045) 0%, transparent 28%),
-      linear-gradient(180deg, rgb(11 17 28) 0%, rgb(var(--bg-base)) 46%, rgb(7 12 21) 100%);
+    background: rgb(var(--bg-base));
   }
 
   ::selection {
@@ -220,13 +199,13 @@
     background-image: linear-gradient(180deg, rgb(var(--color-accent)) 0%, rgb(var(--color-accent-strong)) 100%);
     box-shadow:
       0 1px 0 0 rgba(255, 255, 255, 0.18) inset,
-      0 8px 18px -9px rgb(var(--color-accent) / 0.62);
+      0 2px 5px -2px rgb(var(--color-accent) / 0.3);
   }
   .btn-primary:hover:not(:disabled) {
-    background-image: linear-gradient(180deg, rgb(226 151 82) 0%, rgb(var(--color-accent)) 100%);
+    background-image: linear-gradient(180deg, rgb(var(--color-accent-strong)) 0%, rgb(var(--color-accent)) 100%);
     box-shadow:
       0 1px 0 0 rgba(255, 255, 255, 0.25) inset,
-      0 10px 24px -9px rgb(var(--color-accent) / 0.72);
+      0 3px 8px -4px rgb(var(--color-accent) / 0.4);
   }
   .btn-run {
     @apply btn text-white;
@@ -236,7 +215,7 @@
       0 10px 22px -10px rgb(var(--color-success) / 0.72);
   }
   .btn-run:hover:not(:disabled) {
-    background-image: linear-gradient(180deg, #34d399 0%, #059669 100%);
+    background-image: linear-gradient(180deg, #047857 0%, #065f46 100%);
     box-shadow:
       0 1px 0 0 rgba(255, 255, 255, 0.28) inset,
       0 12px 28px -10px rgb(var(--color-success) / 0.82);
@@ -247,6 +226,11 @@
   .dark .btn-primary,
   .dark .btn-run {
     color: rgb(9 14 23);
+  }
+  .dark .btn-primary,
+  .dark .btn-primary:hover:not(:disabled) {
+    background-image: none;
+    background-color: rgb(var(--color-accent));
   }
   .dark .btn-run {
     background-image: linear-gradient(180deg, rgb(76 220 159) 0%, rgb(var(--color-success)) 52%, rgb(23 151 96) 100%);
@@ -386,28 +370,16 @@
   /* ── Card / Surface ──────────────────────────────────────────────────── */
   .card {
     @apply rounded-lg border border-line bg-bg-panel shadow-card;
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.72) inset,
-      0 18px 42px -30px rgba(var(--shadow-rgb) / 0.42);
+    box-shadow: 0 2px 8px -4px rgb(var(--shadow-rgb) / 0.14);
   }
   .workflow-parameters-card {
-    border-color: rgb(var(--color-accent) / 0.58);
-    background:
-      linear-gradient(105deg, rgb(var(--color-accent) / 0.18), transparent 44%),
-      rgb(var(--bg-panel));
-    box-shadow:
-      inset 3px 0 0 rgb(var(--color-accent) / 0.92),
-      0 1px 0 rgba(255, 255, 255, 0.58) inset,
-      0 18px 42px -30px rgba(var(--shadow-rgb) / 0.48);
+    border-color: rgb(var(--line));
+    background: rgb(var(--bg-panel));
+    box-shadow: inset 2px 0 0 rgb(var(--color-accent) / 0.7);
   }
   .dark .workflow-parameters-card {
-    background:
-      linear-gradient(105deg, rgb(var(--color-accent) / 0.24), transparent 48%),
-      rgb(var(--bg-panel));
-    box-shadow:
-      inset 3px 0 0 rgb(var(--color-accent) / 0.96),
-      0 1px 0 rgb(255 255 255 / 0.08) inset,
-      0 18px 42px -30px rgb(0 0 0 / 0.62);
+    background: rgb(var(--bg-panel));
+    box-shadow: inset 2px 0 0 rgb(var(--color-accent) / 0.7);
   }
   .workflow-parameters-trigger {
     border-color: rgb(var(--color-accent) / 0.38);
@@ -446,13 +418,13 @@
     @apply flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px];
     border-color: rgb(245 158 11 / 0.42);
     background: rgb(120 53 15 / 0.12);
-    color: rgb(253 186 116);
+    color: rgb(var(--color-warning));
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.05) inset,
       0 12px 28px -24px rgb(0 0 0 / 0.58);
   }
   .canvas-autosave-action {
-    @apply inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-semibold text-blue-300 transition-colors hover:bg-blue-400/10 hover:text-blue-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-300/60;
+    @apply inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-semibold text-blue-700 dark:text-blue-300 transition-colors hover:bg-blue-400/10 hover:text-blue-800 dark:hover:text-blue-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-blue-500/60;
   }
   .canvas-autosave-detail {
     @apply absolute right-0 top-[calc(100%+0.45rem)] z-50 w-[min(24rem,80vw)] rounded-lg border border-amber-400/35 bg-bg-panel px-3 py-2 text-left text-[11px] leading-relaxed text-ink-secondary shadow-modal;
@@ -991,11 +963,11 @@
     display: none;
   }
   .command-group {
-    @apply inline-flex shrink-0 items-center gap-1 rounded-lg border border-line-subtle bg-bg-input/55 p-0.5;
+    @apply inline-flex shrink-0 items-center gap-1 rounded-lg border border-transparent bg-bg-input/55 p-0.5;
   }
   .dark .command-group {
     background: rgb(var(--bg-input) / 0.48);
-    border-color: rgb(var(--line) / 0.62);
+    border-color: transparent;
   }
   .command-btn {
     @apply inline-flex h-7 shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 text-[10px] font-bold text-ink-secondary transition-all duration-150;
@@ -1391,6 +1363,11 @@
     animation: node-progress-shimmer 1.15s linear infinite;
   }
   .dagflow-node-compact {
+    /* Three complete title lines, with clearance above progress/actions.
+       Reuse these metrics in compact density and inline rename. */
+    --node-title-font-size: 8.5px;
+    --node-title-line-height: 10px;
+    --node-title-max-height: 30px;
     isolation: isolate;
     text-align: left;
   }
@@ -1401,10 +1378,10 @@
     height: 3px;
     border-radius: 0.72rem 0.72rem 0 0;
     background: var(--node-family-color);
-    box-shadow: 0 0 12px color-mix(in srgb, var(--node-family-color) 38%, transparent);
+    box-shadow: none;
   }
   .dark .dagflow-node-compact .node-family-rail {
-    box-shadow: 0 0 8px color-mix(in srgb, var(--node-family-color) 22%, transparent);
+    box-shadow: none;
   }
   .dagflow-node-compact .node-compact-header {
     position: absolute;
@@ -1444,8 +1421,8 @@
     border: 1px solid;
     border-radius: 6px;
     padding: 0 4px;
-    font-size: 7px;
-    font-weight: 900;
+    font-size: 8px;
+    font-weight: 750;
     line-height: 1;
     letter-spacing: 0.02em;
     text-overflow: ellipsis;
@@ -1467,7 +1444,7 @@
     z-index: 2;
     display: flex;
     width: auto;
-    height: 34px;
+    height: var(--node-title-max-height);
     align-items: flex-start;
     justify-content: flex-start;
     overflow: hidden;
@@ -1490,13 +1467,13 @@
     min-width: 0;
     flex: 1 1 auto;
     width: auto;
-    max-height: 34px;
+    max-height: var(--node-title-max-height);
     overflow: hidden;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
-    font-size: 8.75px;
+    font-size: var(--node-title-font-size);
     font-weight: 780;
-    line-height: 1.18;
+    line-height: var(--node-title-line-height);
     letter-spacing: -0.012em;
     overflow-wrap: anywhere;
   }
@@ -1533,21 +1510,21 @@
   }
   .dagflow-node-compact .node-title-editor-compact {
     position: absolute;
-    inset: 35px 6px auto;
+    inset: 36px 6px auto;
     z-index: 40;
     width: calc(100% - 12px);
-    height: 38px;
+    height: 36px;
     resize: none;
     overflow: hidden;
     border: 1px solid rgb(var(--color-accent) / 0.72);
     border-radius: 6px;
     outline: none;
     background: rgb(var(--bg-panel));
-    padding: 3px 5px;
+    padding: 1px 5px;
     color: rgb(var(--ink-primary));
-    font-size: 8.75px;
+    font-size: var(--node-title-font-size);
     font-weight: 760;
-    line-height: 1.18;
+    line-height: var(--node-title-line-height);
     box-shadow: 0 0 0 3px rgb(var(--color-accent) / 0.14);
   }
   .dagflow-node-compact .node-progress-compact {
@@ -1587,6 +1564,27 @@
     font-weight: 850;
     letter-spacing: 0.015em;
   }
+.dagflow-node-compact .node-progress-compact.is-reused .node-progress-value {
+  justify-content: space-between;
+  gap: 2px;
+  padding-inline: 4px;
+  font-size: 6.5px;
+  letter-spacing: -0.15px;
+  white-space: nowrap;
+}
+
+.dagflow-node-compact .node-reuse-label {
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 7px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.dagflow-node-compact .node-reuse-duration {
+  font-size: 8px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
   .dagflow-node-compact .node-progress-compact .node-progress-value-empty {
     z-index: 2;
     color: rgb(var(--ink-primary));
@@ -1596,6 +1594,15 @@
     color: var(--node-progress-filled-ink, #0f172a);
     text-shadow: var(--node-progress-filled-shadow, none);
     transition: clip-path 500ms ease;
+  }
+  /* Completed work stays readable without competing with running/errors.
+     This class comes from the resolved presentation, not historical flags. */
+  .dagflow-node-compact .node-progress-compact.is-complete .node-progress-fill {
+    opacity: 0.16;
+  }
+  .dagflow-node-compact .node-progress-compact.is-complete .node-progress-value {
+    color: rgb(var(--ink-primary));
+    text-shadow: none;
   }
   .dagflow-node-compact .node-progress-compact .node-progress-value svg {
     width: 8px;
@@ -1878,8 +1885,6 @@
     position: relative;
     isolation: isolate;
     background:
-      radial-gradient(ellipse 58% 52% at 52% 46%, rgb(79 132 191 / 0.12), transparent 72%),
-      radial-gradient(circle at 86% 8%, rgb(var(--color-accent) / 0.055), transparent 30%),
       linear-gradient(
         180deg,
         rgb(var(--flow-canvas)) 0%,
@@ -1912,16 +1917,11 @@
       inset 0 0 84px -64px rgb(22 50 82 / 0.34);
   }
   .dagflow-canvas-sparse {
-    background:
-      radial-gradient(ellipse 48% 42% at 52% 48%, rgb(75 139 207 / 0.16), transparent 74%),
-      radial-gradient(circle at 84% 10%, rgb(var(--color-accent) / 0.06), transparent 28%),
-      linear-gradient(180deg, rgb(var(--flow-canvas)) 0%, rgb(var(--flow-canvas-alt)) 100%);
+    background: linear-gradient(180deg, rgb(var(--flow-canvas)), rgb(var(--flow-canvas-alt)));
   }
   .dark .dagflow-canvas {
     background:
-      radial-gradient(ellipse 58% 52% at 52% 46%, rgb(62 128 204 / 0.11), transparent 72%),
-      radial-gradient(circle at 82% 9%, rgb(87 151 242 / 0.07), transparent 31%),
-      radial-gradient(circle at 10% 91%, rgb(var(--color-accent) / 0.045), transparent 29%),
+      radial-gradient(ellipse at 52% 46%, rgb(62 128 204 / 0.035), transparent 72%),
       linear-gradient(180deg, rgb(var(--flow-canvas)) 0%, rgb(var(--flow-canvas-alt)) 100%);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.055),
@@ -1939,10 +1939,7 @@
       inset 0 0 110px -76px rgb(0 4 12 / 0.9);
   }
   .dark .dagflow-canvas-sparse {
-    background:
-      radial-gradient(ellipse 48% 42% at 52% 48%, rgb(55 126 205 / 0.15), transparent 74%),
-      radial-gradient(circle at 83% 9%, rgb(var(--color-accent) / 0.055), transparent 28%),
-      linear-gradient(180deg, rgb(var(--flow-canvas)) 0%, rgb(var(--flow-canvas-alt)) 100%);
+    background: linear-gradient(180deg, rgb(var(--flow-canvas)), rgb(var(--flow-canvas-alt)));
   }
 
   .workflow-shell {
@@ -1954,9 +1951,7 @@
   }
 
   .orchestration-rail {
-    background:
-      radial-gradient(circle at 0% 0%, rgb(var(--color-accent) / 0.07), transparent 36%),
-      linear-gradient(180deg, rgb(242 246 252) 0%, rgb(var(--bg-sidebar)) 50%, rgb(227 234 244) 100%);
+    background: rgb(var(--bg-sidebar));
   }
 
   .app-sidebar-expanded {
@@ -2038,9 +2033,7 @@
     }
   }
   .dark .orchestration-rail {
-    background:
-      radial-gradient(circle at 16% 0%, rgb(var(--color-accent) / 0.045), transparent 27%),
-      linear-gradient(180deg, rgb(14 22 36) 0%, rgb(var(--bg-sidebar)) 48%, rgb(8 13 23) 100%);
+    background: rgb(var(--bg-sidebar));
     box-shadow:
       1px 0 0 rgb(var(--line-subtle) / 0.82) inset,
       12px 0 32px -30px rgb(0 0 0 / 0.90);
@@ -2057,12 +2050,10 @@
 
   .node-library-card {
     @apply relative flex cursor-grab items-center gap-2 rounded-lg border border-line bg-bg-input px-2 py-1.5 text-xs font-semibold text-ink-secondary transition-all duration-150 hover:bg-bg-hover hover:text-ink-primary active:cursor-grabbing;
-    background:
-      linear-gradient(180deg, rgb(255 255 255 / 0.28) 0%, rgb(var(--bg-input)) 100%);
+    background: rgb(var(--bg-panel));
   }
   .dark .node-library-card {
-    background:
-      linear-gradient(180deg, rgb(29 45 68) 0%, rgb(var(--bg-input)) 100%);
+    background: rgb(var(--bg-input) / 0.65);
     border-color: rgb(var(--line) / 0.54);
     box-shadow: 0 8px 18px -20px rgb(0 0 0 / 0.72);
   }
@@ -2104,6 +2095,38 @@
 
   .node-config-drawer {
     animation: drawer-in 190ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .node-technical-details {
+    margin-top: 10px;
+    font-size: 11px;
+    color: rgb(var(--ink-muted));
+  }
+  .node-technical-details > summary {
+    width: fit-content;
+    cursor: pointer;
+    border-radius: 4px;
+    padding-block: 3px;
+  }
+  .node-technical-details > summary:hover {
+    color: rgb(var(--ink-primary));
+  }
+  .node-technical-details > summary:focus-visible {
+    outline: 2px solid rgb(var(--color-accent));
+    outline-offset: 3px;
+  }
+  .node-technical-details dl {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 12px;
+    margin-top: 8px;
+    padding: 12px;
+    border-radius: 8px;
+    background: rgb(var(--bg-input));
+  }
+  .node-technical-details dd {
+    overflow-wrap: anywhere;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: rgb(var(--ink-secondary));
   }
 
   .node-config-drawer .input,
@@ -2324,16 +2347,13 @@
   }
 
   :root .shadow-card {
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.72) inset,
-      0 1px 2px rgba(var(--shadow-rgb) / 0.045),
-      0 18px 48px -34px rgba(var(--shadow-rgb) / 0.42);
+    box-shadow: 0 2px 8px -4px rgb(var(--shadow-rgb) / 0.16);
   }
 
   .dark .shadow-card {
     box-shadow:
       0 1px 0 rgba(255, 255, 255, 0.03) inset,
-      0 8px 24px -16px rgba(0, 0, 0, 0.28);
+      0 3px 12px -6px rgba(0, 0, 0, 0.22);
   }
 
   :root .shadow-glow {
@@ -2543,6 +2563,11 @@
   background: rgb(var(--color-accent) / 0.16) !important;
   color: rgb(var(--ink-primary)) !important;
 }
+.react-flow__panel.canvas-navigation-panel {
+  /* The minimap is rendered later, but must never intercept zoom controls. */
+  z-index: 6;
+  max-width: calc(100% - 2rem);
+}
 .canvas-zoom-controls {
   position: relative;
   display: flex;
@@ -2551,7 +2576,7 @@
   padding: 4px;
   border: 1px solid rgb(var(--line) / 0.62);
   border-radius: 12px;
-  background: rgb(var(--bg-panel) / 0.56);
+  background: rgb(var(--bg-panel) / 0.96);
   box-shadow:
     0 1px 0 rgb(255 255 255 / 0.035) inset,
     0 8px 20px -20px rgba(var(--shadow-rgb) / 0.16);
@@ -2564,10 +2589,16 @@
 .canvas-zoom-controls:hover,
 .canvas-zoom-controls:focus-within {
   border-color: rgb(var(--line) / 0.78);
-  background: rgb(var(--bg-panel) / 0.74);
+  background: rgb(var(--bg-panel));
   box-shadow:
     0 1px 0 rgb(255 255 255 / 0.045) inset,
     0 10px 22px -20px rgba(var(--shadow-rgb) / 0.2);
+}
+@media (max-width: 720px) {
+  .canvas-zoom-controls {
+    flex-wrap: wrap;
+    gap: 2px;
+  }
 }
 .canvas-view-levels {
   display: inline-flex;
@@ -2726,7 +2757,7 @@
   gap: 7px;
   border: 1px solid rgb(var(--line) / 0.68);
   border-radius: 10px;
-  background: rgb(var(--bg-panel) / 0.82);
+  background: rgb(var(--bg-panel) / 0.96);
   padding: 4px 7px;
   color: rgb(var(--ink-secondary));
   font-size: 9.5px;
@@ -2795,10 +2826,10 @@
   outline: none;
 }
 .dagflow-canvas-work .canvas-status-hud {
-  opacity: 0.84;
+  opacity: 1;
 }
 .dagflow-canvas-detail .canvas-status-hud {
-  opacity: 0.68;
+  opacity: 1;
 }
 .canvas-status-hud:hover,
 .canvas-status-hud:focus-within {
@@ -2806,7 +2837,7 @@
 }
 .dark .canvas-status-hud {
   border-color: rgb(var(--line) / 0.58);
-  background: rgb(11 20 34 / 0.82);
+  background: rgb(var(--bg-panel) / 0.96);
   box-shadow:
     0 1px 0 rgb(255 255 255 / 0.045) inset,
     0 12px 26px -23px rgb(0 0 0 / 0.7);
@@ -2982,8 +3013,7 @@
     0 10px 24px -23px rgba(var(--shadow-rgb) / 0.42);
 }
 .dark .dagflow-node {
-  background:
-    linear-gradient(180deg, rgb(27 42 64) 0%, rgb(20 33 53) 100%);
+  background: rgb(var(--bg-panel));
   border-color: rgb(var(--line) / 0.56);
   color: rgb(var(--ink-primary));
   box-shadow:
@@ -3051,9 +3081,9 @@ html[data-density="compact"] .dagflow-node.dagflow-node-compact .node-action-but
   height: 0.58rem;
 }
 html[data-density="compact"] .dagflow-node.dagflow-node-compact .node-title {
-  font-size: 8.75px !important;
+  font-size: var(--node-title-font-size) !important;
   font-weight: 740 !important;
-  line-height: 1.18 !important;
+  line-height: var(--node-title-line-height) !important;
   letter-spacing: -0.01em;
 }
 html[data-density="compact"] .dagflow-node > div:not(.absolute):not(.react-flow__handle) {
@@ -3118,7 +3148,7 @@ html[data-density="compact"] .orchestration-topbar {
 html[data-density="compact"] .node-library-card {
   padding: 0.45rem 0.55rem !important;
   gap: 0.45rem !important;
-  font-size: 0.7rem !important;
+  font-size: max(0.75rem, 11px) !important;
 }
 html[data-density="compact"] .node-library-card > span:first-child {
   width: 1.35rem !important;

@@ -59,7 +59,7 @@ import { isTunneledAccess, pollInterval } from "../../../lib/networkProfile";
 import { EtlApi, ExecutionsApi, SchedulesApi, SettingsApi, WorkflowPresenceApi, WorkflowsApi } from "../../../lib/api";
 import { openExecutionStream, openWorkflowGraphStream } from "../../../lib/stream";
 import { formatDate } from "../../../lib/format";
-import { evaluateWorkflowParameters } from "../../../lib/workflowParameters";
+import { APP_TIME_ZONE, evaluateWorkflowParameters } from "../../../lib/workflowParameters";
 import type {
   ApprovalRequest,
   EdgeIn,
@@ -93,7 +93,7 @@ import type {
   SensorOutputParameterOption,
 } from "./NodeConfigModal";
 import type { CanvasResourceSummary } from "./canvasResourceTypes";
-import { inferEtlSchemas } from "./etlSchema";
+import { etlSourcesForSelection, inferEtlSchemas } from "./etlSchema";
 import { CanvasCommandToolbar } from "./components/CanvasCommandToolbar";
 import { CanvasAutoSaveStatus, type AutoSaveStatus } from "./components/CanvasAutoSaveStatus";
 import { CanvasContextMenus } from "./components/CanvasContextMenus";
@@ -636,12 +636,15 @@ function FlowEditorInner({
   }, []);
 
   const syncPersistedNodeIdsFromWorkflow = useCallback((savedWorkflow: WorkflowDetail) => {
+    // Reentering within the bootstrap's staleTime must not restore an older
+    // configuration after this acknowledged write. Refetch only on demand.
+    void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", savedWorkflow.id], refetchType: "none" });
     setNodes((current) => {
       const patched = patchPersistedNodeIds(current, savedWorkflow);
       if (patched.changed) nodesRef.current = patched.nodes;
       return patched.nodes;
     });
-  }, []);
+  }, [qc]);
 
   const bumpCanvasHistory = useCallback(() => {
     setCanvasHistoryVersion((version) => version + 1);
@@ -883,8 +886,9 @@ function FlowEditorInner({
       const latestSignature = graphSignature(latestPayload);
       const latestStructureSignature = graphStructureSignature(latestPayload);
       const latestNotesSignature = canvasNotesSignature(latestPayload.canvas_notes);
-      const queuedNewWork = autoSaveQueuedRef.current || noteSaveQueuedRef.current;
-      if (queuedNewWork && latestSignature !== signature) {
+      // Only the payload sent by this request was persisted. A newer edit may
+      // not have reached the debounce queue yet when the response arrives.
+      if (latestSignature !== signature) {
         savedGraphSignatureRef.current = signature;
         savedGraphStructureSignatureRef.current = graphStructureSignature(payload);
         savedCanvasNotesSignatureRef.current = canvasNotesSignature(payload.canvas_notes);
@@ -1069,8 +1073,7 @@ function FlowEditorInner({
         const latestSignature = graphSignature(latestPayload);
         const latestStructureSignature = graphStructureSignature(latestPayload);
         const latestNotesSignature = canvasNotesSignature(latestPayload.canvas_notes);
-        const queuedNewWork = autoSaveQueuedRef.current || noteSaveQueuedRef.current;
-        if (queuedNewWork && latestSignature !== signature) {
+        if (latestSignature !== signature) {
           savedGraphSignatureRef.current = signature;
           savedGraphStructureSignatureRef.current = graphStructureSignature(payload);
           savedCanvasNotesSignatureRef.current = canvasNotesSignature(payload.canvas_notes);
@@ -1140,6 +1143,7 @@ function FlowEditorInner({
       }
       void WorkflowsApi.saveGraph(workflow.id, payload)
         .then(() => {
+          void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
           savedGraphSignatureRef.current = signature;
           savedGraphStructureSignatureRef.current = graphStructureSignature(payload);
           savedCanvasNotesSignatureRef.current = canvasNotesSignature(payload.canvas_notes);
@@ -1148,7 +1152,7 @@ function FlowEditorInner({
         })
         .catch(() => undefined);
     };
-  }, [editorReadOnly, workflow.id]);
+  }, [editorReadOnly, qc, workflow.id]);
 
   useCanvasUnsavedExitGuard({
     dirty,
@@ -1170,25 +1174,8 @@ function FlowEditorInner({
     scheduleAutoSave();
   }, [editorReadOnly, scheduleAutoSave, structureDirty]);
   const etlSourceNodes = useMemo(
-    () =>
-      nodes
-        .map((node) => {
-          const data = node.data as SfNodeData;
-          if (!isEtlNodeType(data.type)) return null;
-          if (!["etl_read_csv", "etl_read_excel", "etl_read_parquet"].includes(data.type)) return null;
-          // Inspecting a configured source can touch a slow network/OneDrive
-          // path. Only do that filesystem work after the user selects the
-          // source; runtime schemas remain available for every executed node.
-          if (!node.selected) return null;
-          if (!String(data.config?.path ?? "").trim()) return null;
-          return {
-            nodeId: node.id,
-            type: data.type,
-            config: data.config ?? {},
-          };
-        })
-        .filter((item): item is { nodeId: string; type: NodeType; config: Record<string, unknown> } => Boolean(item)),
-    [nodes],
+    () => etlSourcesForSelection(nodes, edges, editingNodeId),
+    [nodes, edges, editingNodeId],
   );
   const etlSourceSignature = useMemo(
     () =>
@@ -1335,6 +1322,13 @@ function FlowEditorInner({
     [nodes],
   );
   const [flowStreamConnected, setFlowStreamConnected] = useState(false);
+  const historicalNodeRuntime = useQuery({
+    queryKey: ["workflow-node-runtime", workflow.id],
+    queryFn: ({ signal }) => WorkflowsApi.nodeRuntime(workflow.id, signal),
+    enabled: active,
+    staleTime: 6_000,
+    retry: 1,
+  });
   const latestFlowExecutions = useQuery({
     queryKey: ["workflow-executions", workflow.id],
     queryFn: ({ signal }) => ExecutionsApi.list(workflow.id, 20, signal),
@@ -1576,6 +1570,7 @@ function FlowEditorInner({
     if (!isTerminalExecutionStatus(activeFlowExecutionDetail.status)) return;
     if (lastRuntimeRefreshExecutionIdRef.current === activeFlowExecutionDetail.id) return;
     lastRuntimeRefreshExecutionIdRef.current = activeFlowExecutionDetail.id;
+    qc.invalidateQueries({ queryKey: ["workflow-node-runtime", workflow.id] });
     qc.invalidateQueries({ queryKey: ["etl-runtime-states", workflow.id] });
     qc.invalidateQueries({ queryKey: ["workflow-executions", workflow.id] });
   }, [activeFlowExecutionDetail?.id, activeFlowExecutionDetail?.status, qc, workflow.id]);
@@ -1750,6 +1745,11 @@ function FlowEditorInner({
       if (resetKeys.size === 0) return;
 
       forgetTerminalNodeExecutions(resetKeys);
+      void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
+      qc.setQueryData<NodeExecution[]>(["workflow-node-runtime", workflow.id], (current) =>
+        current?.filter((node) => !resetKeys.has(node.node_key)),
+      );
+      qc.invalidateQueries({ queryKey: ["workflow-node-runtime", workflow.id] });
       const resetFloor = normalizeResetExecutionFloor(resetExecutionFloor);
       const currentResetFloors = runtimeResetFloorByNodeKeyRef.current;
       const nextResetFloors = { ...currentResetFloors };
@@ -1853,6 +1853,11 @@ function FlowEditorInner({
       trackedExecutionId,
     ],
   );
+  const activeReuseExecutionIds = useMemo(() => new Set(
+    concurrentRenderableFlowExecutionDetails
+      .filter((detail) => LIVE_EXECUTION_STATUSES.has(detail.status))
+      .map((detail) => detail.id),
+  ), [concurrentRenderableFlowExecutionDetails]);
   const runningRuntimeNodeActive = (etlRuntimeStates.data?.nodes ?? []).some(
     (node) => node.status === "running" || node.runtime_state === "running",
   );
@@ -2006,6 +2011,7 @@ function FlowEditorInner({
         currentExecutionScopeNodeKeys,
         runtimeResetFloorByNodeKey,
         terminalNodeExecutionsByKey,
+        historicalNodeExecutions: historicalNodeRuntime.data,
       });
       return reconcileCausalNodeExecutionStates(merged, edges);
     },
@@ -2013,6 +2019,7 @@ function FlowEditorInner({
       activeFlowExecutionNodeByKey,
       currentExecutionScopeNodeKeys,
       edges,
+      historicalNodeRuntime.data,
       runtimeResetFloorByNodeKey,
       terminalNodeExecutionsByKey,
     ],
@@ -2040,6 +2047,7 @@ function FlowEditorInner({
     [workflowSensorSummary.data?.sensors],
   );
   const runtimeStateHydrating =
+    (historicalNodeRuntime.isLoading && !historicalNodeRuntime.data) ||
     (latestFlowExecutions.isLoading && !latestFlowExecutions.data) ||
     (Boolean(trackedExecutionId) &&
       flowExecutionDetail.isLoading &&
@@ -2287,6 +2295,7 @@ function FlowEditorInner({
     superNodeNodes,
     graphIssues,
     flowExecutionNodeByKey,
+    activeReuseExecutionIds,
     etlRuntimeStateByNode,
     runtimeResetFloorByNodeKey,
     localRuntimeResetNodeKeys,
@@ -4494,6 +4503,7 @@ function FlowEditorInner({
       if (!graphPayloadRequiresPersistence(payload, savedGraphSignatureRef.current)) return;
       const savedWorkflow = await WorkflowsApi.saveGraph(workflow.id, payload);
       if (stateOverride) {
+        void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
         const patched = patchPersistedNodeIds(currentNodes, savedWorkflow);
         nodesRef.current = patched.nodes;
         setNodes(patched.nodes);
@@ -4510,7 +4520,7 @@ function FlowEditorInner({
       setAutoSaveStatus("saved");
       setAutoSaveError(null);
     },
-    [syncPersistedNodeIdsFromWorkflow, workflow.id],
+    [qc, syncPersistedNodeIdsFromWorkflow, workflow.id],
   );
 
   type NodeRunRequest =
@@ -5275,6 +5285,7 @@ function FlowEditorInner({
     const parsed = timestampMs(value);
     if (parsed === null) return "fecha no disponible";
     return new Date(parsed).toLocaleString("es-CO", {
+      timeZone: APP_TIME_ZONE,
       dateStyle: "short",
       timeStyle: "short",
     });

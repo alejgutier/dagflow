@@ -10,4 +10,4 @@ from __future__ import annotations
 
 
 def get_versions() -> dict[str, str]:
-    return {"version": "1.0.1", "full-revisionid": ""}
+    return {"version": "1.0.2", "full-revisionid": ""}

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..engine.graph_validation import is_configuration_issue, validate_graph_payload
+from ..engine.email_messages import email_dependency_config
 from ..engine.sensor_contract import normalize_sensor_output_mode
 from ..engine.source_manager import get_project_workdir
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
@@ -581,7 +582,10 @@ def _check_parameters(
     known = set(effective_workflow_parameters(workflow.parameters or {}).keys())
     known.update(_sensor_output_parameters_for_target(workflow, node.node_key))
     unknown: set[str] = set()
-    for value in _walk_strings(node.config or {}):
+    config = node.config or {}
+    if node.type == NodeType.SEND_EMAIL:
+        config = email_dependency_config(config)
+    for value in _walk_strings(config):
         for match in _PARAM_PATTERN.finditer(value):
             token = match.group(1)
             if token not in known:

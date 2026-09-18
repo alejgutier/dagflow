@@ -1,0 +1,360 @@
+# Dagflow — Changelog
+
+## 1.0.2 — 18 de septiembre de 2026
+
+**Fecha de producción:** 18 de septiembre de 2026.  
+**Tipo de entrega:** mejoras funcionales, experiencia de usuario y estabilidad.
+
+### Resumen para el equipo
+
+Dagflow 1.0.2 incorpora nuevas formas de controlar los flujos, revisar la
+actualización de tablas y notificar resultados. Mejora la claridad de los
+estados y tiempos, la estabilidad del guardado, los registros de ejecución y
+la experiencia visual en ambos temas. Incluye un manual ampliado para facilitar
+el uso autónomo de la aplicación.
+
+Este documento consolida los cambios trabajados para esta entrega. Distingue
+las funcionalidades implementadas de las verificaciones y de los pendientes
+que requieren validación en el entorno empresarial; la fecha de producción
+declarada no equivale a confirmar un despliegue ya realizado.
+
+### 1. Nuevos nodos y control de ejecución
+
+- **Flow Control:** permite dividir una línea en dos o tres ramas de ejecución
+  o unir dos o tres líneas antes de continuar. No mezcla datasets: coordina
+  ejecuciones.
+- En modo unión se puede exigir que todas las entradas terminen correctamente
+  o esperar a que todas finalicen, aunque alguna falle. Esta última opción no
+  convierte un proceso fallido en exitoso.
+- **Human Approval:** permite detener una ruta para recibir una aprobación o
+  rechazo del usuario, con el contexto y comentario configurados.
+- La solicitud pendiente puede resolverse desde el inspector. En el canvas
+  aparecen accesos compactos para aprobar —verde, con una marca de verificación—
+  y rechazar. No es necesario buscar la decisión en la configuración estática.
+- La aprobación pendiente queda asociada a su ejecución; una rama independiente
+  puede continuar mientras otra espera la decisión.
+- Los nuevos nodos mantienen nombres en inglés, coherentes con la biblioteca:
+  **Flow Control**, **Human Approval** e **Ingestion Status**. Las instrucciones
+  y ayudas para el usuario permanecen en español.
+
+### 2. Ingestion Status: actualidad de las tablas
+
+- Consulta la última ingestión de una lista de tablas mediante la conexión
+  Impala ODBC y `SHOW TABLE STATS`, consolidando los resultados.
+- Detecta las columnas de partición anteriores a `#Rows` y descarta los campos
+  estadísticos posteriores, como archivos, tamaño, formato o ubicación.
+- Reconoce `ingestion_year`, `ingestion_month`, `ingestion_day` y
+  `year`, `month`, `day`, independientemente del orden de las columnas.
+- Construye la fecha en orden año–mes–día: `yyyyMMdd`, `yyyyMM` o `yyyy`,
+  según la precisión disponible. Evita interpretar mes–año como una fecha
+  cronológicamente ordenable.
+- Ya no exige una expresión manual de fecha ni un campo de “rezago permitido”.
+  La fecha de referencia sirve para calcular el rezago del consolidado.
+- Permite filtrar los resultados después de consultar las tablas y configurar
+  timeout y tratamiento de errores de consulta.
+- Publica dataset, tabla HTML, texto y reporte HTML para otros nodos.
+- Se simplifica su uso desde Send Email: se puede seleccionar la tabla para
+  incluirla en el cuerpo o adjuntar el reporte sin escribir expresiones técnicas.
+- Se retira del inspector el aviso técnico verde de detección automática.
+
+**Alcance de la información:** la fecha procede de las particiones, no de una
+auditoría de completitud. Una partición existente o unas estadísticas de filas
+desactualizadas no prueban que la carga esté completa. La precisión mensual o
+anual se respeta al calcular el rezago.
+
+### 3. Send Email: archivos locales y seguridad
+
+- Permite seleccionar uno o varios archivos del equipo, además de los reportes
+  generados por nodos anteriores.
+- Se corrige el selector que dejaba inhabilitados documentos de uso habitual.
+  Se admiten, entre otros, `.txt`, `.doc`, `.msg`, `.csv`, `.png`, `.jpg`,
+  `.xls` y `.xlsx`, sujetos a las validaciones del archivo y del envío.
+- Se mantiene el bloqueo de ejecutables y scripts, incluidos `.exe`, `.bat`,
+  `.py` y `.ps1`, así como otros tipos de riesgo definidos por la aplicación.
+- Se valida también en el backend; cambiar el nombre de un ejecutable no
+  convierte su contenido en un adjunto aceptable.
+- Se conservan controles sobre tamaño total, archivos sospechosos y envío de
+  adjuntos a dominios externos. La selección del archivo no omite esos controles.
+- Los reportes de nodos anteriores se adjuntan según la selección del usuario;
+  no se agregan todos automáticamente por estar conectados.
+
+Estas medidas son controles de Dagflow, no una certificación de inocuidad de
+cada archivo ni un sustituto del antivirus o de la política corporativa vigente.
+
+### 4. Send Email: mensajes de éxito y de fallo
+
+- Nueva opción **Personalizar por resultado**: permite configurar mensaje de
+  éxito, mensaje de fallo o ambos dentro del mismo nodo.
+- Cada mensaje dispone de asunto, cuerpo HTML/texto, tablas incrustadas y
+  adjuntos propios, con previsualización.
+- **Compartir destinatarios** permite usar las mismas listas o definir
+  destinatarios diferentes para éxito y fallo, incluidos Para, CC y BCC.
+  Por ejemplo: negocio cuando termina bien y soporte cuando falla.
+- Se conservan los borradores al desactivar un mensaje, volver al modo único
+  o alternar entre destinatarios compartidos e independientes.
+- El resultado se evalúa sobre las entradas relacionadas con el correo. Una
+  rama independiente no determina su mensaje ni impone una espera ajena.
+- Se reconoce el fallo original aunque existan nodos intermedios omitidos por
+  ese error. Las decisiones FALSE válidas de Sensor o Branch no son fallos.
+- Solo se resuelven los parámetros y archivos del mensaje seleccionado; un
+  reporte inexistente del otro mensaje no impide el envío.
+- Se conserva la compatibilidad con los correos existentes en modo de mensaje
+  único. Las notificaciones no cambian a exitoso el proceso que falló.
+
+### 5. Ejecuciones paralelas y estados independientes
+
+- Se refuerzan las pruebas de ramas independientes, liberación de nodos hijos
+  y barreras de unión, tanto en flujos normales como en supernodos.
+- Se verifica trabajo concurrente con capacidad predeterminada de hasta ocho
+  nodos: una rama corta puede avanzar sin esperar a una rama lenta no relacionada.
+- Se corrigen interferencias visuales entre ejecuciones simultáneas, para que
+  iniciar otro nodo —incluido otro Harbor— no reinicie el progreso ni la
+  terminal del primero.
+- Se mantienen separados los tiempos, estados y registros de cada nodo y
+  ejecución, incluidos los resultados de corridas parciales.
+- Se refuerza el manejo de actualizaciones fuera de orden y de resultados
+  históricos para evitar que sustituyan incorrectamente un estado más reciente.
+
+La capacidad depende del límite configurado, recursos disponibles, dependencias
+reales y restricciones de los servicios externos. No significa ocho procesos
+adicionales por cada supernodo ni garantiza el mismo tiempo en cualquier PC.
+La revisión de QA no implicó reescribir el planificador.
+
+### 6. Resultados reutilizados y restauración al volver al flujo
+
+- Los nodos reutilizados muestran la duración de su ejecución original, en
+  milisegundos, segundos o minutos, en lugar del tiempo casi nulo de reutilizar.
+- **Reutilizado** aparece únicamente durante la ejecución que está usando ese
+  resultado. Cuando termina, queda el estado exitoso y su duración original.
+- Se separan etiqueta y duración en la barra para evitar recortes, incluso con
+  tiempos largos, diferentes densidades del canvas y distintos niveles de zoom.
+- Al salir y volver al flujo se recupera el último estado válido de cada nodo,
+  incluidos nodos internos de supernodos y resultados de varias corridas parciales.
+- Agregar o mover un nodo no oculta por sí solo los resultados de ramas ajenas.
+  Un fallo posterior no se sustituye por un éxito histórico anterior.
+- Se conserva la duración a través de reutilizaciones sucesivas y, para los
+  nuevos registros, aunque posteriormente se elimine la ejecución de origen.
+- Si un registro antiguo no permite determinar la duración original, se muestra
+  `—` en lugar de inventar un tiempo.
+- Se prioriza la duración medida por el backend al mostrar nodos terminados,
+  evitando diferencias de 1 ms al convertir las fechas en el navegador.
+
+Se aclara la presentación; no se suman los tiempos históricos al tiempo real
+de la nueva corrida ni se cambia la política de reutilización por este ajuste.
+
+### 7. Guardado de configuración y reinicio de resultados
+
+- Cambiar la configuración de ejecución invalida el resultado previo del nodo
+  afectado, evitando tener que reiniciarlo manualmente para aplicar los cambios.
+- Se corrige una condición de guardado que podía dar por persistido un cambio
+  local más reciente aunque la petición hubiera enviado una versión anterior.
+- Los guardados del mismo flujo desde el editor se ordenan para evitar que una
+  escritura anterior sobrescriba una posterior. Los otros flujos y la ejecución
+  de nodos permanecen independientes.
+- Se invalida la copia de arranque del editor después de guardar o reiniciar
+  resultados, evitando recuperar datos obsoletos al salir y volver rápidamente.
+- Se verifica el comportamiento de Guardar, Cancelar, cambiar de nodo y recargar.
+
+### 8. Harbor: estados y configuración
+
+- `partial` y `skipped` devueltos por Harbor se consideran trabajo incompleto
+  y marcan fallo, aunque la biblioteca termine sin lanzar una excepción.
+- Se normalizan mayúsculas y espacios. En cargas por lote, un resultado
+  incompleto impide presentar el conjunto como exitoso.
+- La interpretación se aplica tanto al ejecutor local como al runner exportado,
+  y se propaga al flujo y a la selección del correo de fallo.
+- Abrir el inspector ya no selecciona automáticamente la primera conexión.
+- Cambiar temporalmente entre migración y descarga conserva destino, conexión
+  y referencia al secreto, aunque esos campos estén ocultos en esa operación.
+- Se preservan particiones, opciones adicionales y booleanos explícitos, como
+  desactivar la instalación/actualización de Harbor.
+- Se registra la versión de `harbor-transporter` y se añade orientación cuando
+  el reporte devuelve `skipped`, conservando el motivo devuelto por la biblioteca.
+- Las pruebas comprueban que reintentar después de un fallo vuelve a invocar
+  Harbor con el mismo destino y configuración, sin modificarlos durante la ejecución.
+
+**Pendiente conocido:** no está confirmada ni corregida la causa empresarial
+del caso “falla una carga y el reintento sobre la misma tabla devuelve skipped”.
+Se necesitan el log del fallo inicial, el del reintento y la versión de Harbor;
+si hace falta, su distribución corporativa. No se añadieron renombrados,
+borrados ni sobrescrituras automáticas para forzar una carga.
+
+### 9. Wait: edición de duración
+
+- El campo se puede vaciar mientras se edita, sin reintroducir un cero.
+- La unidad seleccionada —segundos, minutos u horas— no cambia al borrar o
+  modificar el número.
+- Se admiten decimales y los botones rápidos eligen duración y unidad coherentes.
+- Un cero explícito es válido; vacío, negativos y valores no finitos impiden
+  guardar o ejecutar hasta corregirlos.
+- Cancelar descarta el borrador y otro nodo no hereda la edición anterior.
+- Ejecutar desde el inspector utiliza la duración recién editada sin exigir
+  un guardado separado. Internamente se conserva el contrato en segundos.
+
+### 10. Logs, variables y Python
+
+- Se corrigen pérdidas de contenido en líneas de log extensas: se dividen sin
+  descartar texto.
+- El cierre de la transmisión espera a entregar los lotes persistidos pendientes,
+  evitando terminar la vista en vivo antes de mostrar los últimos registros.
+- Se mejora la lectura y recuperación de registros en vivo y del historial,
+  manteniendo el aislamiento por nodo y ejecución.
+- Se corrige la resolución de las salidas TRUE/FALSE del Sensor en campos
+  parametrizados y en Run CDP Job. Se preservan listas cuando son un valor
+  completo y se renderizan adecuadamente cuando están dentro de texto.
+- Se refuerza la resolución de salidas de dependencias reutilizadas durante
+  ejecuciones parciales, frente a errores de referencias faltantes como
+  `output_path`. No se toma arbitrariamente una salida antigua de otra ejecución.
+- Los editores SQL, Python y JSON separan actualizaciones externas de la edición
+  manual y del historial de deshacer, evitando duplicación de contenido y
+  contaminación al cambiar de archivo o nodo.
+
+### 11. Atlas Generator: acceso a la interfaz de Atlas
+
+- Se puede abrir Atlas desde el nodo usando el entry point de la biblioteca.
+- La interfaz PyQt6 se inicia en un proceso separado, con aislamiento de rutas
+  Python/Qt para reducir conflictos con Dagflow empaquetado.
+- Se contemplan entry points de consola y de interfaz gráfica.
+- Dagflow detecta YAML guardados en el área supervisada y permite confirmar
+  si se desea usar esa ruta para configurar el nodo.
+- Se valida el YAML antes de sustituir la configuración vigente; uno inválido
+  no reemplaza la ruta anterior.
+- Se conserva el seguimiento de la sesión al cerrar y reabrir el inspector
+  dentro de la misma pestaña, separado por flujo y nodo.
+- Se corrigen parámetros que podían revertirse y se informa la terminación
+  anormal del proceso. Una lectura lenta de archivos no bloquea otras sesiones.
+
+### 12. Zona horaria, rendimiento y estabilidad
+
+- Se unifica la zona de presentación y calendarización en **Bogotá, UTC−5**,
+  para evitar depender de UTC o de la zona configurada en el navegador.
+- Se ajustan también relojes del canvas, vistas del Sensor y fechas de reportes.
+  Esto no requiere reinterpretar los timestamps históricos como hora local.
+- Se optimiza la carga inicial de las vistas de flujos mediante respuestas
+  consolidadas y se reutilizan consultas de inspección ETL de corta duración.
+- Se limita la inspección de esquemas a las fuentes necesarias de la selección,
+  reduciendo trabajo ajeno y recuperando columnas requeridas por Join y otros
+  constructores.
+- Se corrigen colisiones de archivos temporales en comprobaciones concurrentes
+  del caché y se protege su raíz frente a limpiezas demasiado amplias.
+- Una respuesta parcial del orquestador ya no debe romper toda su vista por
+  ausencia de información opcional de recuperación.
+
+No se publica un porcentaje de aceleración: no existe una medición comparable
+antes/después en el PC Windows empresarial. Las mejoras de carga no eliminan
+la latencia de la red, el almacenamiento o los motores externos.
+
+### 13. Interfaz: temas claro y oscuro
+
+- Refinamiento de superficies, contraste, bordes y jerarquía visual en ambos temas.
+- Tema claro con fondos neutros y textos secundarios más legibles; tema oscuro
+  conserva la identidad azul profundo/cobre con menos ruido visual.
+- Reducción de sombras y brillos, controles del canvas más legibles y progreso
+  completado más discreto sin ocultar su información.
+- Inspector más claro, con información técnica secundaria menos prominente.
+- Fuente de los nombres de nodos ajustada y espacio para tres líneas completas,
+  separado de la barra de progreso, sin cambiar las conexiones del canvas.
+- Mejoras de foco, acceso por teclado, nombres accesibles y adaptación a pantallas
+  pequeñas. No se declara una certificación integral de accesibilidad.
+
+### 14. Manual, distribución y trazabilidad de la entrega
+
+- Manual integrado ampliado con cobertura de los **41 nodos de la biblioteca**,
+  requisitos, configuración, ejemplos, recetas operativas y diagnóstico de problemas.
+- Incluye adjuntos, correos por resultado, aprobación humana, ingestas, Atlas,
+  paralelismo, reutilización, recuperación y actualización de la aplicación.
+- Búsqueda con varios términos y tildes, enlaces directos, progreso de lectura e
+  impresión completa. El manual no depende de recursos remotos.
+- Se prepara una carpeta de proyecto para compartir por GitHub con las mismas
+  exclusiones de distribución utilizadas por Kadabra, sin generar ese archivo.
+- El frontend compilado se incluye y se comprueba su integridad; el receptor no
+  necesita Node.js para utilizarlo. Compartir esta aplicación no publica los
+  flujos personales, la bóveda o las credenciales del usuario.
+- Versión **1.0.2** alineada en Python, backend, metadatos del frontend y
+  empaquetador; fecha de producción actualizada en la ventana Windows y el manual.
+- La carpeta preparada no equivale a haber publicado en GitHub ni a haber
+  construido o certificado un EXE de Windows desde macOS.
+
+### Calidad y alcance de la validación
+
+La última regresión funcional previa al cambio de número de versión aprobó
+**830 pruebas de backend, 193 unitarias de frontend y 26 escenarios de navegador**
+centrados en Harbor, Wait y reutilización. También se cuenta con las revisiones
+documentadas de temas, manual, correo, Atlas, logs, estados y concurrencia.
+Los conteos de distintas rondas no deben sumarse como si fueran casos únicos.
+
+Las pruebas se realizaron en macOS con perfiles de QA y datos ficticios;
+las integraciones corporativas se simularon. Quedan por validar en el entorno
+empresarial el EXE y las políticas Windows, ODBC/Impala/CDP, los transportes de
+correo y la ventana nativa de la versión corporativa de Atlas/PyQt6. Estas pruebas
+no equivalen a una auditoría de seguridad ni certifican todas las instalaciones.
+
+### Recomendaciones de actualización
+
+1. Dejar terminar o detener de forma controlada las ejecuciones y pausar las
+   calendarizaciones antes de reemplazar la aplicación.
+2. Respaldar la operación y los archivos de negocio según la política interna.
+   No sobrescribir la carpeta de datos personales al instalar la nueva aplicación.
+3. Reiniciar Dagflow para cargar el backend nuevo y recargar el navegador.
+4. Verificar un flujo pequeño, conexiones, fechas y notificaciones antes de
+   reactivar la operación habitual.
+5. Las ejecuciones históricas no se reescriben. Si un Harbor quedó exitoso por
+   la interpretación anterior de `partial`/`skipped`, revisar primero el destino
+   y reiniciar su resultado antes de intentar procesarlo otra vez.
+
+### Texto breve para comunicar la entrega
+
+> Dagflow 1.0.2, con fecha de producción 18 de septiembre de 2026, mejora el
+> control de los flujos, las notificaciones y la experiencia diaria. Incorpora
+> Flow Control, Ingestion Status y Human Approval; permite adjuntos locales y
+> correos diferentes para éxito y fallo; mejora ambos temas, los logs, la
+> estabilidad del guardado y la visualización de resultados reutilizados.
+> Incluye un manual completo y verificaciones de ejecución paralela. El caso
+> de reintentos Harbor que devuelve skipped sobre una tabla existente continúa
+> en diagnóstico y no se incluye como resuelto.
+
+### Resumen corporativo — presentación de cinco minutos
+
+**Dagflow 1.0.2 · Fecha de producción: 18 de septiembre de 2026**
+
+**Apertura:** esta entrega se enfoca en tres objetivos: mayor control de los
+procesos, mejor visibilidad de los resultados y una operación más sencilla
+para los usuarios.
+
+1. **Control de los flujos.** Nuevos nodos para dividir y unir tareas, además
+   de aprobar o rechazar procesos desde la aplicación.
+2. **Actualidad de las tablas.** Ingestion Status consolida las últimas
+   ingestas y su rezago, facilitando revisar los datos antes de procesarlos.
+3. **Adjuntos y seguridad.** Los correos admiten archivos locales de uso
+   habitual, manteniendo controles contra ejecutables, scripts y otros archivos de riesgo.
+4. **Notificaciones por resultado.** Un mismo nodo permite mensajes y
+   destinatarios diferentes para éxito y fallo, dirigidos al equipo correspondiente.
+5. **Trabajo en paralelo.** Se verifica la independencia de las ramas y la
+   capacidad configurada de hasta ocho nodos, sin interferencias visuales entre ejecuciones.
+6. **Resultados más transparentes.** Los nodos conservan su estado y duración
+   al volver al flujo; la reutilización se identifica durante la ejecución.
+7. **Configuración más confiable.** Se corrigen conflictos de guardado y se
+   invalida el resultado previo al cambiar la configuración de ejecución.
+8. **Harbor sin falsos éxitos.** Las cargas parciales u omitidas se reportan
+   como fallo y se protege la conservación de su configuración.
+9. **Wait más flexible.** Se puede editar libremente la duración sin ceros
+   impuestos ni cambios inesperados de unidad.
+10. **Mejor diagnóstico.** Se corrigen pérdidas de logs y problemas de
+    resolución de variables para facilitar el seguimiento y la revisión de fallos.
+11. **Atlas integrado al trabajo diario.** Se puede abrir su interfaz desde
+    Dagflow y adoptar el YAML guardado mediante confirmación.
+12. **Horarios y carga de pantallas.** Se unifican horarios en Bogotá y se
+    optimizan consultas y cargas de vistas, sin atribuir porcentajes no medidos.
+13. **Interfaz más clara.** Ambos temas mejoran su legibilidad; los nombres,
+    estados y tiempos de los nodos se presentan con mayor claridad.
+14. **Autonomía y entrega.** Manual completo para los 41 nodos y proyecto
+    preparado para compartir por GitHub, con versión y documentación alineadas.
+
+**Cierre:** la versión busca reducir fricción operativa y hacer más visible
+qué ocurrió en cada proceso. Cuenta con pruebas automatizadas locales; aún
+requiere validación de las integraciones en el entorno empresarial. El
+reintento de Harbor que devuelve `skipped` sobre la misma tabla sigue en
+diagnóstico y no se presenta como resuelto.
+
+**Distribución sugerida del tiempo:** apertura, 30 segundos; los 14 puntos,
+3 minutos y medio; cierre y alcance, 1 minuto.

@@ -10,6 +10,7 @@ import type {
   AdminAuditLog,
   AdminBulkUserCreateResult,
   AdminRequest,
+  AtlasDesktopSession,
   AtlasYamlInspect,
   AtlasYamlPickFile,
   AtlasYamlRender,
@@ -34,6 +35,7 @@ import type {
   EtlPreview,
   EnterpriseReadiness,
   NodeXCom,
+  NodeExecution,
   SystemDiagnostics,
   SystemInfo,
   ExecutionPool,
@@ -102,6 +104,7 @@ import type {
 } from "./types";
 import { clearAuth, setStoredUser, setToken, type AuthUser } from "./auth";
 import { isTunneledAccess } from "./networkProfile";
+import { queueWorkflowGraphSave } from "./workflowSaveQueue";
 
 const tunneledAccess = isTunneledAccess();
 const API_TIMEOUT_MS = tunneledAccess ? 16_000 : 45_000;
@@ -776,6 +779,13 @@ export const AtlasYamlApi = {
         timeout: 310_000,
       })
       .then((r) => r.data),
+  launchDesktop: (data: {
+    python_executable?: string | null;
+    yaml_path?: string | null;
+    workspace_directory?: string | null;
+  }) => api.post<AtlasDesktopSession>("/atlas-yaml/desktop/launch", data).then((r) => r.data),
+  desktopStatus: (sessionId: string) =>
+    api.get<AtlasDesktopSession>(`/atlas-yaml/desktop/${encodeURIComponent(sessionId)}`).then((r) => r.data),
 };
 
 // ---------- Projects ----------
@@ -1060,6 +1070,8 @@ export const WorkflowsApi = {
         writeWorkflowEditorBootstrapSnapshot(response.data);
         return response.data;
       }),
+  nodeRuntime: (id: number, signal?: AbortSignal) =>
+    apiGet<NodeExecution[]>(`/ui/workflows/${id}/node-runtime`, { signal }, 0),
   recoveryPolicy: (id: number) =>
     apiGet<WorkflowRecoveryPolicy>(`/workflows/${id}/recovery-policy`, undefined, LIVE_GET_CACHE_MS),
   updateRecoveryPolicy: (id: number, data: WorkflowRecoveryPolicy) =>
@@ -1078,10 +1090,12 @@ export const WorkflowsApi = {
         data: { ids },
       })
       .then((r) => r.data),
-  saveGraph: (id: number, payload: { nodes: NodeIn[]; edges: EdgeIn[]; canvas_notes?: CanvasNoteIn[] }) =>
-    api
-      .put<WorkflowDetail>(`/workflows/${id}/graph`, payload)
-      .then((r) => r.data),
+  saveGraph: (id: number, payload: { nodes: NodeIn[]; edges: EdgeIn[]; canvas_notes?: CanvasNoteIn[] }) => {
+    const snapshot = JSON.parse(JSON.stringify(payload)) as typeof payload;
+    return queueWorkflowGraphSave(id, () =>
+      api.put<WorkflowDetail>(`/workflows/${id}/graph`, snapshot).then((r) => r.data),
+    );
+  },
   saveCanvasNotes: (id: number, payload: { canvas_notes: CanvasNoteIn[]; comment?: string | null }) =>
     api
       .put<WorkflowDetail>(`/workflows/${id}/canvas-notes`, payload)
@@ -1497,6 +1511,29 @@ export const SchedulesApi = {
 };
 
 // ---------- Executions ----------
+async function getAllExecutionLogs(
+  id: number,
+  nodeKey?: string,
+  signal?: AbortSignal,
+): Promise<ExecutionLog[]> {
+  const pageSize = 5_000;
+  const rows: ExecutionLog[] = [];
+  let afterId = 0;
+  while (true) {
+    const page = await apiGet<ExecutionLog[]>(
+      `/executions/${id}/logs`,
+      { params: { after_id: afterId, limit: pageSize, ...(nodeKey ? { node_key: nodeKey } : {}) }, signal },
+      0,
+    );
+    if (page.length === 0) break;
+    rows.push(...page);
+    const nextAfterId = Math.max(...page.map((row) => Number(row.id) || 0));
+    if (page.length < pageSize || nextAfterId <= afterId) break;
+    afterId = nextAfterId;
+  }
+  return rows;
+}
+
 export const ExecutionsApi = {
   list: (workflowId?: number, limit = 100, signal?: AbortSignal) =>
     apiGet<Execution[]>(
@@ -1521,6 +1558,8 @@ export const ExecutionsApi = {
       { params: { after_id, limit, ...(nodeKey ? { node_key: nodeKey } : {}) }, signal },
       0,
     ),
+  allLogs: (id: number, nodeKey?: string, signal?: AbortSignal) =>
+    getAllExecutionLogs(id, nodeKey, signal),
   xcoms: (id: number, nodeKey?: string) =>
     apiGet<NodeXCom[]>(
       `/executions/${id}/xcoms`,

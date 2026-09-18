@@ -39,6 +39,10 @@ export interface SfNodeData extends Record<string, unknown> {
   flow_loop_label?: string | null;
   flow_loop_active?: boolean;
   flow_execution_duration_ms?: number | null;
+  flow_execution_cache_reused?: boolean;
+  flow_execution_show_reused?: boolean;
+  flow_execution_reused_duration_ms?: number | null;
+  flow_execution_reused_from_execution_id?: number | null;
   flow_execution_started_at?: string | null;
   flow_execution_finished_at?: string | null;
   flow_execution_clock?: number | null;

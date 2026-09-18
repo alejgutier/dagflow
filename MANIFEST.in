@@ -1,5 +1,6 @@
 # Root-level project metadata
 include README.md
+include CHANGELOG.md
 include MANIFEST.in
 include setup.py
 include setup.cfg

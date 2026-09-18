@@ -1,5 +1,10 @@
 # Dagflow
 
+**Versión 1.0.2 · Fecha de producción: 18 de septiembre de 2026.**
+
+Consulta el [changelog completo de esta entrega](CHANGELOG.md) para conocer
+las novedades, correcciones, recomendaciones de actualización y pendientes conocidos.
+
 Dagflow es una libreria local de Python para construir y ejecutar flujos de datos
 desde una interfaz visual en `localhost`. Esta edición corre en una sola
 máquina y resuelve rutas, procesos y runtimes directamente desde el motor
@@ -90,6 +95,10 @@ python -m pip install sparky-bc==2.11.7
   que contengan Sparky.
 - `harbor-transporter` y `atlas-generator>=1.1.6` quedan disponibles desde la
   instalacion inicial de Dagflow, incluido un proyecto restaurado con Kadabra.
+- El nodo Atlas Generator puede abrir la interfaz PyQt6 de `atlas` en un
+  proceso separado y proponer automaticamente el YAML nuevo o modificado.
+  El entry point `atlas` debe estar instalado en el Python externo usado por
+  el nodo; PyQt6 no se carga dentro del proceso de Dagflow.
 - CDP Job usa el API HTTP `/api/v2` de CML y una API key resuelta por entorno.
 - Si un nodo selecciona explicitamente otro ejecutable de Python, ese ambiente
   debe poder instalar o importar la dependencia corporativa correspondiente.
@@ -136,6 +145,17 @@ puedes abrir el HTML directamente en:
 ```text
 http://localhost:8000/manual-usuario.html
 ```
+
+La revisión del **17 de septiembre de 2026** cubre los 41 nodos de la biblioteca,
+con pasos de configuración, ejemplos, comprobaciones y diagnóstico de errores.
+Incluye Ingestion Status, Human Approval, Atlas de escritorio, correo por
+resultado con destinatarios independientes, adjuntos locales, horarios Bogotá,
+recuperación y transferencia operativa. Tiene búsqueda sin distinción de tildes,
+índice por nodo y una versión imprimible completa en ambos temas.
+
+La fuente es `frontend/public/manual-usuario.html`. Después de modificarla,
+reconstruye el frontend para actualizar también el manual incluido en la
+distribución; no edites por separado las copias de `static`.
 
 ## Desarrollo
 

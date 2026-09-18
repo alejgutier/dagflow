@@ -49,6 +49,8 @@ from ..schemas.workflow import (
 from ..services.local_resource_policy import can_use_server_local_resources
 from ..services.workflow_preflight import build_workflow_preflight, workflow_execution_contexts
 from ..services.xcom import latest_sensor_output_snapshots
+from ..services.workflow_node_runtime import latest_workflow_node_runtime
+from ..schemas.execution import NodeExecutionRead
 from ..services.secret_crypto import CURRENT_ENCRYPTION_VERSION, is_vault_configured, vault_key_count
 
 router = APIRouter(prefix="/api/ui", tags=["ui"])
@@ -283,6 +285,7 @@ def workflow_editor_bootstrap(
     latest_execution: ExecutionDetailRead | None = (
         project_execution_detail(db, executions[0]) if executions else None
     )
+    node_executions = latest_workflow_node_runtime(db, workflow)
     schedules = crud_schedules.list_schedules(
         db,
         workflow_id=workflow_id,
@@ -328,6 +331,7 @@ def workflow_editor_bootstrap(
         "workflow": workflow_read.model_dump(mode="json"),
         "executions": [item.model_dump(mode="json") for item in execution_reads],
         "latest_execution": latest_execution.model_dump(mode="json") if latest_execution else None,
+        "node_executions": [node.model_dump(mode="json") for node in node_executions],
         "schedules": [item.model_dump(mode="json") for item in schedule_reads],
         "sensor_summary": sensor_summary.model_dump(mode="json") if sensor_summary else None,
         "sensor_outputs": [item.model_dump(mode="json") for item in sensor_outputs],
@@ -339,12 +343,28 @@ def workflow_editor_bootstrap(
         workflow=workflow_read,
         executions=execution_reads,
         latest_execution=latest_execution,
+        node_executions=node_executions,
         schedules=schedule_reads,
         sensor_summary=sensor_summary,
         sensor_outputs=sensor_outputs,
         etl_state=etl_state,
         sections=sections,
     )
+
+
+@router.get("/workflows/{workflow_id}/node-runtime", response_model=list[NodeExecutionRead])
+def workflow_node_runtime(
+    workflow_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    workflow = crud_workflows.get_workflow(
+        db, workflow_id,
+        owner_id=None if user.is_superuser else user.id, min_permission="view",
+    )
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return latest_workflow_node_runtime(db, workflow)
 
 
 @router.get("/bootstrap")

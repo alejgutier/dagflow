@@ -610,9 +610,9 @@ export function ProjectOrchestratorWorkspace({
             <button
               type="button"
               className="btn-primary"
-              disabled={!analysis.data?.recovery_readiness.starter_snippet}
+              disabled={!analysis.data?.recovery_readiness?.starter_snippet}
               onClick={async () => {
-                const snippet = analysis.data?.recovery_readiness.starter_snippet;
+                const snippet = analysis.data?.recovery_readiness?.starter_snippet;
                 if (!snippet) return;
                 await navigator.clipboard.writeText(snippet);
                 setRecoverySnippetCopied(true);
@@ -624,7 +624,7 @@ export function ProjectOrchestratorWorkspace({
           </>
         )}
       >
-        {analysis.data ? (
+        {analysis.data?.recovery_readiness ? (
           <div className="space-y-4">
             <div className={`rounded-lg border px-4 py-3 ${
               analysis.data.recovery_readiness.status === "catalogued"

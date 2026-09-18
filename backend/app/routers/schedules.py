@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -76,7 +76,12 @@ def _accessible_workflow_filter(user_id: int):
 
 
 def _ensure_tz(value: datetime, tz: ZoneInfo) -> datetime:
-    return value if value.tzinfo else value.replace(tzinfo=tz)
+    return value.astimezone(tz) if value.tzinfo else value.replace(tzinfo=tz)
+
+
+def _utc_timestamp_as_local(value: datetime, tz: ZoneInfo) -> datetime:
+    aware_utc = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return aware_utc.astimezone(tz)
 
 
 def _validate_condition_config_access(
@@ -110,6 +115,12 @@ def calendar_events(
     tz = ZoneInfo(settings.timezone)
     start_tz = start if start.tzinfo else start.replace(tzinfo=tz)
     end_tz = end if end.tzinfo else end.replace(tzinfo=tz)
+    start_tz = start_tz.astimezone(tz)
+    end_tz = end_tz.astimezone(tz)
+    local_start = start_tz.replace(tzinfo=None)
+    local_end = end_tz.replace(tzinfo=None)
+    utc_start = start_tz.astimezone(timezone.utc).replace(tzinfo=None)
+    utc_end = end_tz.astimezone(timezone.utc).replace(tzinfo=None)
     now_tz = datetime.now(tz)
     window_start = max(start_tz, now_tz)
     events: list[ScheduleCalendarEvent] = []
@@ -165,13 +176,13 @@ def calendar_events(
             or_(
                 and_(
                     Execution.logical_date.is_not(None),
-                    Execution.logical_date >= start,
-                    Execution.logical_date <= end,
+                    Execution.logical_date >= local_start,
+                    Execution.logical_date <= local_end,
                 ),
                 and_(
                     Execution.logical_date.is_(None),
-                    Execution.created_at >= start,
-                    Execution.created_at <= end,
+                    Execution.created_at >= utc_start,
+                    Execution.created_at <= utc_end,
                 ),
             )
         )
@@ -182,9 +193,10 @@ def calendar_events(
         workflow = workflows_by_id.get(execution.workflow_id)
         if not workflow:
             continue
-        starts_at = _ensure_tz(
-            execution.logical_date or execution.started_at or execution.created_at,
-            tz,
+        starts_at = (
+            _ensure_tz(execution.logical_date, tz)
+            if execution.logical_date is not None
+            else _utc_timestamp_as_local(execution.started_at or execution.created_at, tz)
         )
         events.append(
             ScheduleCalendarEvent(

@@ -609,6 +609,28 @@ export interface AtlasYamlPickFile {
   error: string | null;
 }
 
+export interface AtlasDesktopYamlCandidate {
+  path: string;
+  modified_at: string;
+  bytes: number;
+  created: boolean;
+}
+
+export interface AtlasDesktopSession {
+  session_id: string;
+  pid: number;
+  running: boolean;
+  return_code: number | null;
+  error?: string | null;
+  started_at: string;
+  watch_directory: string;
+  yaml_candidates: AtlasDesktopYamlCandidate[];
+  log_path: string | null;
+  atlas_version?: string | null;
+  qt_version?: string | null;
+  pyqt_version?: string | null;
+}
+
 export type NodeType =
   | "python_project"
   | "python_script"
@@ -1283,6 +1305,8 @@ export interface NodeExecution {
   deadline_missed: boolean;
   cache_reused?: boolean;
   reused_from_node_execution_id?: number | null;
+  reused_duration_ms?: number | null;
+  reused_from_execution_id?: number | null;
 }
 
 export interface ExecutionDetail extends Execution {
@@ -1823,6 +1847,7 @@ export interface WorkflowEditorBootstrap {
   workflow: WorkflowDetail;
   executions: Execution[];
   latest_execution: ExecutionDetail | null;
+  node_executions?: NodeExecution[];
   schedules: Schedule[];
   sensor_summary: WorkflowSensorSummary | null;
   sensor_outputs: WorkflowSensorOutput[];

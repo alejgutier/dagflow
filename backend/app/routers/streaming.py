@@ -33,6 +33,7 @@ from ..models.execution import (
 from ..models.workflow import Workflow
 from ..models.workflow_permission import WorkflowPermission
 from ..engine.live_handoff import mark_execution_stream_observer_ready
+from ..services.node_reuse import project_reused_node_timings
 
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
@@ -294,6 +295,7 @@ def _serialize_node(
     sensor_xcom_at: Optional[datetime] = None,
     cache_xcom_at: Optional[datetime] = None,
     loop_state: Optional[dict[str, Any]] = None,
+    reused_timing: Optional[dict[str, Any]] = None,
 ) -> dict:
     elapsed_ms, live_elapsed_ms = _node_elapsed_ms(row)
     event_timestamp = _node_event_timestamp(
@@ -344,6 +346,9 @@ def _serialize_node(
         "sla_missed": row.sla_missed,
         "deadline_missed": row.deadline_missed,
         "cache_reused": cache_reused,
+        "reused_from_node_execution_id": row.reused_from_node_execution_id,
+        "reused_duration_ms": (reused_timing or {}).get("reused_duration_ms"),
+        "reused_from_execution_id": (reused_timing or {}).get("reused_from_execution_id"),
     }
 
 
@@ -450,9 +455,11 @@ async def _event_generator(
             cache_reused, cache_updated_at, sensor_xcom_states, loop_xcom_states = _runtime_xcom_state(
                 db, execution_id
             )
-            for node_exec in db.scalars(
+            node_rows = db.scalars(
                 select(NodeExecution).where(NodeExecution.execution_id == execution_id)
-            ).all():
+            ).all()
+            reused_timings = project_reused_node_timings(db, execution, node_rows, cache_reused)
+            for node_exec in node_rows:
                 sensor_state, sensor_event_at, sensor_xcom_at = None, None, None
                 if node_exec.node_key in sensor_log_states:
                     sensor_state, sensor_event_at = sensor_log_states[node_exec.node_key]
@@ -467,6 +474,7 @@ async def _event_generator(
                     sensor_xcom_at=sensor_xcom_at,
                     cache_xcom_at=cache_updated_at.get(node_exec.node_key),
                     loop_state=loop_xcom_states.get(node_exec.node_key),
+                    reused_timing=reused_timings.get(node_exec.id),
                 )
                 node_sig_str = json.dumps(node_sig, sort_keys=True)
                 if last_node_signature.get(node_exec.id) != node_sig_str:
@@ -494,13 +502,18 @@ async def _event_generator(
         finally:
             db.close()
 
-        if terminal:
+        if terminal and not new_logs:
             now = asyncio.get_event_loop().time()
             if grace_until is None:
                 grace_until = now + grace_after_terminal
             elif now >= grace_until:
                 yield {"event": "end", "data": "{}"}
                 return
+        elif new_logs:
+            # A terminal execution may still have an arbitrarily large log
+            # backlog. Start the grace window only after that backlog is fully
+            # drained; otherwise the stream used to stop after a few batches.
+            grace_until = None
 
         await asyncio.sleep(poll_interval)
 

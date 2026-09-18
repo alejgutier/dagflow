@@ -11,6 +11,7 @@ interface NodeConfigFooterProps {
   onRunFromNode?: () => void;
   onRunFromNodeLabel?: string;
   onRunFromNodeTitle?: string;
+  configurationError?: string;
   setDeleteConfirmOpen: (open: boolean) => void;
   sendEmailAttachmentLimitExceeded: boolean;
   sendEmailExternalAttachmentBlocked: boolean;
@@ -29,6 +30,7 @@ export function NodeConfigFooter({
   onRunFromNode,
   onRunFromNodeLabel,
   onRunFromNodeTitle,
+  configurationError,
   setDeleteConfirmOpen,
   sendEmailAttachmentLimitExceeded,
   sendEmailExternalAttachmentBlocked,
@@ -57,17 +59,17 @@ export function NodeConfigFooter({
         <button
           type="button"
           className="btn-secondary"
-          disabled={sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked}
+          disabled={Boolean(configurationError) || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked}
           onClick={() => {
-            if (sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked) return;
+            if (configurationError || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked) return;
             onRunFromNode();
           }}
           title={
-            sendEmailAttachmentLimitExceeded
+            configurationError ?? (sendEmailAttachmentLimitExceeded
               ? tr("No se puede ejecutar: los adjuntos superan 20 MB.", "Cannot run: attachments exceed 20 MB.")
               : sendEmailExternalAttachmentBlocked
                 ? tr("No se puede ejecutar con adjuntos hacia dominios externos.", "Cannot run with attachments to external domains.")
-                : onRunFromNodeTitle ?? tr("Ejecuta este nodo con el alcance correcto.", "Run this node with the right scope.")
+                : onRunFromNodeTitle ?? tr("Ejecuta este nodo con el alcance correcto.", "Run this node with the right scope."))
           }
         >
           <Play className="h-4 w-4" />
@@ -81,12 +83,14 @@ export function NodeConfigFooter({
         type="button"
         className="btn-primary"
         disabled={
+          Boolean(configurationError) ||
           createProjectPending ||
           savePythonScriptFilePending ||
           loadCdpScriptPending ||
           saveCdpScriptPending
         }
         onClick={onSave}
+        title={configurationError}
       >
         {createProjectPending
           ? tr("Creando proyecto...", "Creating project...")

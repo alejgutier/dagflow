@@ -1,5 +1,7 @@
 import type { NodeType } from "../../../../lib/types";
 import { pythonScriptHubItems } from "./pythonConfig";
+import { enabledEmailConfigs } from "./emailMessages";
+import { isValidWaitSeconds } from "./waitDuration";
 
 export function guideHasText(value: unknown) {
   return value != null && String(value).trim().length > 0;
@@ -124,13 +126,15 @@ export function guideRequiredItems(
     case "sub_workflow":
       return [item("Workflow destino", "Target workflow", Boolean(config.workflow_id))];
     case "wait":
-      return [item("Duración", "Duration", Number(config.seconds ?? 0) > 0)];
-    case "send_email":
+      return [item("Duración", "Duration", isValidWaitSeconds(config.seconds ?? 0))];
+    case "send_email": {
+      const messages = enabledEmailConfigs(config);
       return [
-        item("Destinatarios", "Recipients", guideHasText(config.to)),
-        item("Asunto", "Subject", guideHasText(config.subject)),
-        item("Mensaje", "Message", guideHasText(config.body)),
+        item("Destinatarios de cada mensaje habilitado", "Recipients of each enabled message", messages.length > 0 && messages.every((message) => guideHasText(message.to))),
+        item("Asunto de cada mensaje habilitado", "Subject of each enabled message", messages.length > 0 && messages.every((message) => guideHasText(message.subject))),
+        item("Contenido de cada mensaje habilitado", "Content of each enabled message", messages.length > 0 && messages.every((message) => guideHasText(message.body) || guideHasList(message.body_table_node_keys))),
       ];
+    }
     case "http_request":
       return [item("URL", "URL", guideHasText(config.url))];
     case "shell_command":
@@ -370,8 +374,8 @@ export function guideCopy(
     case "atlas_generator_yaml":
       return {
         purpose: tr("Genera o valida definiciones Atlas desde YAML.", "Generates or validates Atlas definitions from YAML."),
-        firstStep: tr("Selecciona archivo YAML o pega contenido temporal.", "Select a YAML file or paste temporary content."),
-        nextStep: tr("Ejecuta y revisa los artefactos generados.", "Run and review generated artifacts."),
+        firstStep: tr("Abre Atlas o selecciona un archivo YAML existente.", "Open Atlas or select an existing YAML file."),
+        nextStep: tr("Acepta la ruta propuesta, configura y ejecuta.", "Accept the suggested path, configure, and run."),
       };
     case "etl_read_csv":
       return {

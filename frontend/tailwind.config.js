@@ -4,6 +4,11 @@ export default {
   darkMode: "class",
   theme: {
     extend: {
+      // rem-based spacing stays compact; reading text has a laptop-safe floor.
+      fontSize: {
+        xs: ["max(0.75rem, 11px)", { lineHeight: "1.5" }],
+        sm: ["max(0.875rem, 12px)", { lineHeight: "1.5" }],
+      },
       colors: {
         // Surfaces (resolved from CSS variables — switch with .dark on <html>)
         bg: {

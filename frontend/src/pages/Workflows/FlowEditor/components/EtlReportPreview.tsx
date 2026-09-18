@@ -1,4 +1,5 @@
 import { T, useTr } from "../../../../lib/i18n";
+import { APP_TIME_ZONE } from "../../../../lib/workflowParameters";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -1213,6 +1214,7 @@ export function buildBacktestingHtmlReport(
   options: { reportName?: string } = {},
 ) {
   const generatedAt = new Date().toLocaleString("es-CO", {
+    timeZone: APP_TIME_ZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -2423,6 +2425,7 @@ function downloadBacktestingHtmlReport(report: Record<string, unknown>, reportNa
 
 function buildPsiHtmlReport(report: Record<string, unknown>) {
   const generatedAt = new Date().toLocaleString("es-CO", {
+    timeZone: APP_TIME_ZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -2903,6 +2906,7 @@ type EtlInsightReportKind = "quality" | "missing" | "duplicates";
 
 function buildEtlInsightHtmlReport(report: Record<string, unknown>, kind: EtlInsightReportKind) {
   const generatedAt = new Date().toLocaleString("es-CO", {
+    timeZone: APP_TIME_ZONE,
     dateStyle: "medium",
     timeStyle: "short",
   });

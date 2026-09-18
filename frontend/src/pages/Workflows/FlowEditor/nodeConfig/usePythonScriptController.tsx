@@ -789,12 +789,11 @@ export function usePythonScriptController({
         const byId = new Map<number, ExecutionLog>();
         for (const log of current) byId.set(log.id, log);
         for (const log of incoming) byId.set(log.id, log);
-        const ordered = [...byId.values()].sort((a, b) => a.id - b.id);
-        return ordered.length > 3_000 ? ordered.slice(-3_000) : ordered;
+        return [...byId.values()].sort((a, b) => a.id - b.id);
       });
     };
 
-    ExecutionsApi.logs(pythonRunExecutionId, 0, 1000)
+    ExecutionsApi.allLogs(pythonRunExecutionId)
       .then((logs) => {
         if (!cancelled) mergeLogs(logs);
       })

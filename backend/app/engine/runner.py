@@ -50,6 +50,7 @@ from ..models.workflow_trigger import WorkflowTrigger, WorkflowTriggerStatus
 from ..models.workflow_version import WorkflowVersion
 from ..services.workflow_preflight import assert_workflow_can_run
 from ..services import odbc_runner
+from ..services.node_reuse import ReusedNodeTiming
 from ..services.runtime_locks import (
     RuntimeLockConflict,
     acquire_workflow_node_instance_lock,
@@ -83,6 +84,7 @@ from ..services.xcom import (
     contains_xcom_reference,
     parse_xcom_stdout_line,
     referenced_xcom_node_keys,
+    referenced_xcom_refs,
     resolve_xcom_references,
     upsert_node_xcom,
 )
@@ -116,7 +118,8 @@ from .execution_state import (
     transition_node_execution,
     update_node_execution_progress,
 )
-from .graph import parents_of, should_node_run, topological_order
+from .graph import email_result_for_node, parents_of, should_node_run, topological_order
+from .email_messages import email_dependency_config, uses_result_messages
 from .live_handoff import (
     await_execution_stream_handoff,
     yield_first_transition_to_live_observer,
@@ -203,9 +206,18 @@ def _normalize_log_line(line: Any) -> str:
     else:
         text = str(line)
     text = text.replace("\x00", "")
+    return text
+
+
+def _normalized_log_chunks(line: Any) -> List[str]:
+    """Bound each database row without discarding any process output."""
+    text = _normalize_log_line(line)
     if len(text) <= _MAX_LOG_LINE_LENGTH:
-        return text
-    return text[:_MAX_LOG_LINE_LENGTH] + "\n[dagflow] log line truncated"
+        return [text]
+    return [
+        text[offset:offset + _MAX_LOG_LINE_LENGTH]
+        for offset in range(0, len(text), _MAX_LOG_LINE_LENGTH)
+    ]
 
 
 def _write_execution_log_safe(
@@ -218,17 +230,22 @@ def _write_execution_log_safe(
 ) -> None:
     """Persist a log line without poisoning the caller's SQLAlchemy session."""
     normalized_stream = _normalize_log_stream(stream)
-    normalized_line = sanitize_log_line(_normalize_log_line(line))
+    normalized_lines = _normalized_log_chunks(
+        sanitize_log_line(_normalize_log_line(line))
+    )
     for attempt in range(max(1, attempts)):
         log_db = SessionLocal()
         try:
-            log_db.add(
-                ExecutionLog(
-                    execution_id=execution_id,
-                    node_key=node_key,
-                    stream=normalized_stream,
-                    line=normalized_line,
-                )
+            log_db.add_all(
+                [
+                    ExecutionLog(
+                        execution_id=execution_id,
+                        node_key=node_key,
+                        stream=normalized_stream,
+                        line=normalized_line,
+                    )
+                    for normalized_line in normalized_lines
+                ]
             )
             log_db.commit()
             return
@@ -652,6 +669,7 @@ def _latest_successful_node_xcoms(
     execution_id: int,
     node_key: str,
     require_existing_output: bool = True,
+    required_keys: Optional[Set[str]] = None,
 ) -> Optional[Tuple[List[NodeXCom], NodeExecution]]:
     candidate_rows = db.scalars(
         select(NodeExecution)
@@ -670,11 +688,24 @@ def _latest_successful_node_xcoms(
             .where(NodeXCom.node_key == node_key)
         ).all()
         xcoms_by_key = {row.key: row.value for row in xcoms}
+        if required_keys and not required_keys.issubset(xcoms_by_key):
+            continue
         has_path_output = bool(xcoms_by_key.get("output_path") or xcoms_by_key.get("report_path"))
         if require_existing_output and has_path_output and not _reusable_output_exists(xcoms_by_key):
             continue
         return list(xcoms), source_node_execution
     return None
+
+
+def _record_reused_node_timing(db: Session, node_execution: NodeExecution, source: NodeExecution) -> None:
+    source_execution = db.get(Execution, source.execution_id)
+    if source_execution is None:
+        return
+    timing = ReusedNodeTiming(db, source_execution.workflow_id).resolve(source)
+    node_execution.reused_from_node_execution_id = source.id
+    for key, value in timing.items():
+        upsert_node_xcom(db, execution_id=node_execution.execution_id,
+                        node_key=node_execution.node_key, key=key, value=value)
 
 
 def _freeze_successful_upstream_node(
@@ -684,6 +715,7 @@ def _freeze_successful_upstream_node(
     execution_id: int,
     node: Any,
     source_execution_id: Optional[int] = None,
+    required_xcom_keys: Optional[Set[str]] = None,
 ) -> Optional[int]:
     workflow_id = int(getattr(workflow, "id"))
     node_key = str(getattr(node, "node_key"))
@@ -713,6 +745,10 @@ def _freeze_successful_upstream_node(
                 .where(NodeXCom.node_key == node_key)
             ).all()
         )
+        if required_xcom_keys and not required_xcom_keys.issubset(
+            {str(row.key) for row in xcoms}
+        ):
+            return None
         if effective_type in ETL_NODE_TYPES:
             resolved_config = _resolved_etl_config_for_cache(
                 db,
@@ -765,11 +801,14 @@ def _freeze_successful_upstream_node(
             execution_id=execution_id,
             node_key=node_key,
             require_existing_output=True,
+            required_keys=required_xcom_keys,
         )
         if reusable is None:
             return None
         xcoms, source_node_execution = reusable
     source_xcoms_by_key = {str(xcom.key): xcom.value for xcom in xcoms}
+    if required_xcom_keys and not required_xcom_keys.issubset(source_xcoms_by_key):
+        return None
     prepared_xcoms: List[Tuple[str, Any]] = []
     for xcom in xcoms:
         if str(xcom.key).startswith("frozen_source_"):
@@ -827,6 +866,7 @@ def _freeze_successful_upstream_node(
         deadline_missed=False,
         reused_from_node_execution_id=int(source_node_execution.id),
     )
+    _record_reused_node_timing(db, node_execution, source_node_execution)
     db.add(node_execution)
     return int(source_node_execution.execution_id)
 
@@ -891,6 +931,7 @@ def _reuse_successful_node_if_available(
     node_execution.progress_percent = 100
     node_execution.sla_missed = False
     node_execution.deadline_missed = False
+    _record_reused_node_timing(db, node_execution, source_node_execution)
     db.add(
         ExecutionLog(
             execution_id=execution_id,
@@ -940,6 +981,13 @@ def _reuse_etl_cache_if_available(
         return False
 
     xcoms, source_execution_id = reusable
+    source_node_execution = db.scalar(select(NodeExecution).where(
+        NodeExecution.execution_id == source_execution_id,
+        NodeExecution.node_key == node.node_key,
+        NodeExecution.status == ExecutionStatus.SUCCESS,
+    ).order_by(NodeExecution.id.desc()).limit(1))
+    if source_node_execution is None:
+        return False
     for xcom in xcoms:
         upsert_node_xcom(
             db,
@@ -1006,6 +1054,7 @@ def _reuse_etl_cache_if_available(
             ),
         )
     )
+    _record_reused_node_timing(db, node_execution, source_node_execution)
     db.commit()
     return True
 
@@ -1491,7 +1540,10 @@ def _super_node_external_xcom_dependencies(node: Any, canvas_node_keys: Set[str]
     for child in internal_nodes:
         if not isinstance(child, Mapping):
             continue
-        for dependency_key in referenced_xcom_node_keys(child.get("config") or {}):
+        dependency_config = child.get("config") or {}
+        if coerce_node_type(child.get("type")) == NodeType.SEND_EMAIL:
+            dependency_config = email_dependency_config(dependency_config)
+        for dependency_key in referenced_xcom_node_keys(dependency_config):
             if (
                 dependency_key in canvas_node_keys
                 and dependency_key not in internal_keys
@@ -1499,6 +1551,19 @@ def _super_node_external_xcom_dependencies(node: Any, canvas_node_keys: Set[str]
             ):
                 dependencies.add(dependency_key)
     return dependencies
+
+
+def _canvas_xcom_dependencies(node: Any, canvas_node_keys: Set[str]) -> Set[str]:
+    if coerce_node_type(getattr(node, "type", None)) == NodeType.SUPER_NODE:
+        return _super_node_external_xcom_dependencies(node, canvas_node_keys)
+    dependency_config = getattr(node, "config", None) or {}
+    if coerce_node_type(getattr(node, "type", None)) == NodeType.SEND_EMAIL:
+        dependency_config = email_dependency_config(dependency_config)
+    return {
+        dependency_key
+        for dependency_key in referenced_xcom_node_keys(dependency_config)
+        if dependency_key in canvas_node_keys and dependency_key != getattr(node, "node_key", None)
+    }
 
 
 def _graph_edges_with_xcom_dependencies(nodes: Sequence[Any], edges: Sequence[Any]) -> List[Any]:
@@ -1510,7 +1575,7 @@ def _graph_edges_with_xcom_dependencies(nodes: Sequence[Any], edges: Sequence[An
     }
     for node in nodes:
         target_key = str(node.node_key)
-        for dependency_key in sorted(_super_node_external_xcom_dependencies(node, canvas_node_keys)):
+        for dependency_key in sorted(_canvas_xcom_dependencies(node, canvas_node_keys)):
             pair = (dependency_key, target_key)
             if pair in existing_pairs:
                 continue
@@ -1532,7 +1597,7 @@ def _expand_scope_with_xcom_dependencies(nodes: Sequence[Any], selected_keys: Se
     while changed:
         changed = False
         for key in list(expanded):
-            for dependency_key in _super_node_external_xcom_dependencies(node_by_key[key], set(node_by_key)):
+            for dependency_key in _canvas_xcom_dependencies(node_by_key[key], set(node_by_key)):
                 if dependency_key not in expanded:
                     expanded.add(dependency_key)
                     changed = True
@@ -2499,6 +2564,10 @@ def _run_loop_region(
                 for body_node in body_order
             }
             body_pending = set(body_by_key)
+            has_result_email = any(
+                coerce_node_type(item.type) == NodeType.SEND_EMAIL and uses_result_messages(item.config or {})
+                for item in body_order
+            )
             body_futures: Dict[Future, Node] = {}
             body_max_workers = max(
                 1,
@@ -2531,12 +2600,23 @@ def _run_loop_region(
 
                     made_progress = False
                     capacity = body_max_workers - len(body_futures)
-                    if capacity > 0 and not cancel_event.is_set() and not (fail_fast and iteration_failed):
+                    if capacity > 0 and not cancel_event.is_set() and (not (fail_fast and iteration_failed) or has_result_email):
                         for key in sorted(list(body_pending), key=lambda item: body_order_index[item]):
                             if capacity <= 0:
                                 break
                             body_node = body_by_key[key]
+                            result_email = coerce_node_type(body_node.type) == NodeType.SEND_EMAIL and uses_result_messages(body_node.config or {})
+                            # Even during fail-fast, do not finalize a skipped
+                            # dependency while its parent is still running:
+                            # a result email needs that parent's final outcome.
                             if not body_parent_keys[key].issubset(iteration_status):
+                                continue
+                            if fail_fast and iteration_failed and not result_email:
+                                body_pending.remove(key)
+                                iteration_status[key] = ExecutionStatus.SKIPPED
+                                iteration_return_codes[key] = 0
+                                _mark_node_execution(db, node_exec_by_key, key, ExecutionStatus.SKIPPED, return_code=0, progress_percent=100)
+                                made_progress = True
                                 continue
                             if not should_node_run(
                                 key,
@@ -2590,6 +2670,12 @@ def _run_loop_region(
                                 continue
 
                             body_pending.remove(key)
+                            email_kwargs = {}
+                            if result_email:
+                                email_kwargs["email_outcome"] = email_result_for_node(
+                                    key, body_edges, iteration_status, iteration_return_codes,
+                                    iteration_node_types, iteration_node_configs,
+                                )
                             body_futures[
                                 body_pool.submit(
                                     _execute_node_in_worker,
@@ -2598,6 +2684,7 @@ def _run_loop_region(
                                     _runtime_node_payload(body_node),
                                     override_args,
                                     cancel_event,
+                                    **email_kwargs,
                                 )
                             ] = body_node
                             capacity -= 1
@@ -2803,13 +2890,18 @@ def _run_loop_region_in_worker(
     workflow = _load_workflow_runtime_info(db, workflow_id)
 
     def loop_log(line: Any, node_key: Optional[str] = None) -> None:
-        db.add(
-            ExecutionLog(
-                execution_id=execution_id,
-                node_key=node_key,
-                stream="system",
-                line=sanitize_log_line(_normalize_log_line(line)),
-            )
+        db.add_all(
+            [
+                ExecutionLog(
+                    execution_id=execution_id,
+                    node_key=node_key,
+                    stream="system",
+                    line=chunk,
+                )
+                for chunk in _normalized_log_chunks(
+                    sanitize_log_line(_normalize_log_line(line))
+                )
+            ]
         )
         db.commit()
 
@@ -3731,6 +3823,7 @@ def _execute_node_in_worker(
     node_payload: Mapping[str, Any],
     override_args: Optional[str],
     cancel_event,
+    email_outcome: str | None = None,
 ) -> Tuple[str, ExecutionStatus, Optional[str]]:
     """Run a single node from a worker thread.
 
@@ -3930,6 +4023,7 @@ def _execute_node_in_worker(
             log=log,
             cancel_event=cancel_event,
             override_args=override_args,
+            email_outcome=email_outcome,
         )
 
         # ``NodeExecution.attempt`` is a durable, monotonic revision across
@@ -4359,6 +4453,7 @@ def _run_execution(
         disable_etl_cache_reuse = True
         sys_log("[dagflow] Fresh full run: all nodes start pending and historical cache reuse is disabled.")
     frozen_upstream_node_keys: Set[str] = set()
+    required_artifact_rerun_node_keys: Set[str] = set()
     graph_node_by_key = {node.node_key: node for node in nodes}
     node_by_key = graph_node_by_key
     node_keys = {node.node_key for node in nodes}
@@ -4452,6 +4547,14 @@ def _run_execution(
         allowed = planned_rerun_node_keys | required_reuse_node_keys
         freeze_candidate_node_keys = set(required_reuse_node_keys)
 
+    required_xcom_keys_by_node: Dict[str, Set[str]] = {}
+    for consumer in nodes:
+        if consumer.node_key not in allowed:
+            continue
+        for producer_key, xcom_key in referenced_xcom_refs(consumer.config or {}):
+            if producer_key in node_keys and producer_key != consumer.node_key:
+                required_xcom_keys_by_node.setdefault(producer_key, set()).add(xcom_key)
+
     force_rerun_successful = fresh_full_run or _config_bool(
         run_config.get("dagflow_force_rerun_successful"),
         False,
@@ -4502,10 +4605,17 @@ def _run_execution(
                 execution_id=execution_id,
                 node=node,
                 source_execution_id=recovery_source_execution_id if source_pinned_recovery else None,
+                required_xcom_keys=required_xcom_keys_by_node.get(node_key),
             )
             if source_execution_id is not None:
                 frozen_upstream_node_keys.add(node_key)
                 frozen_sources[node_key] = source_execution_id
+            elif required_xcom_keys_by_node.get(node_key) and not source_pinned_recovery:
+                # A selected downstream node needs an output that the previous
+                # successful run did not retain. Re-run the producer instead
+                # of starting the consumer with a guaranteed missing XCom.
+                allowed.add(node_key)
+                required_artifact_rerun_node_keys.add(node_key)
         if frozen_upstream_node_keys:
             db.commit()
             # Frozen nodes are historical inputs, not work owned by this
@@ -4715,7 +4825,10 @@ def _run_execution(
         for node_key, row in current_node_executions.items()
         if node_key in scheduler_node_by_key
     ) if resuming_human_approval else False
-    forced_node_keys = _forced_node_keys_for_run_config(execution.run_config or {})
+    forced_node_keys = (
+        _forced_node_keys_for_run_config(execution.run_config or {})
+        | required_artifact_rerun_node_keys
+    )
     node_concurrency_limit = _configured_max_concurrent_nodes()
     max_workers = max(1, min(len(scheduler_nodes) or 1, node_concurrency_limit))
     sys_log(
@@ -5130,7 +5243,13 @@ def _run_execution(
                         node_run_id=int(ne.id) if ne else None,
                         progress_percent=0,
                     )
-                    fut = pool.submit(_execute_node_in_worker, *args)
+                    email_kwargs = {}
+                    if coerce_node_type(node.type) == NodeType.SEND_EMAIL and uses_result_messages(node.config or {}):
+                        email_kwargs["email_outcome"] = email_result_for_node(
+                            node.node_key, edges, parent_status, parent_return_codes,
+                            parent_node_types, parent_node_configs,
+                        )
+                    fut = pool.submit(_execute_node_in_worker, *args, **email_kwargs)
                     futures[fut] = node
                     capacity -= 1
                     submitted_or_skipped = True

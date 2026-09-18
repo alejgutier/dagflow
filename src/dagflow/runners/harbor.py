@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from importlib import metadata
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -106,8 +107,10 @@ def _failed(value: Any) -> bool:
     if isinstance(value, list):
         return any(_failed(item) for item in value)
     if isinstance(value, Mapping):
-        status = str(value.get("status") or value.get("state") or value.get("result") or "").lower()
-        if status in {"failed", "failure", "error", "fail", "ko"}:
+        # Keep aligned with the desktop executor's embedded Harbor runner.
+        # Partial or skipped work must fail even when the library did not raise.
+        status = str(value.get("status") or value.get("state") or value.get("result") or "").strip().lower()
+        if status in {"failed", "failure", "error", "fail", "ko", "partial", "skipped"}:
             return True
         if value.get("success") is False or value.get("ok") is False:
             return True
@@ -115,6 +118,14 @@ def _failed(value: Any) -> bool:
         if exit_code not in (None, 0, "0"):
             return True
     return False
+
+
+def _has_skipped(value: Any) -> bool:
+    if isinstance(value, list):
+        return any(_has_skipped(item) for item in value)
+    return isinstance(value, Mapping) and str(
+        value.get("status") or value.get("state") or value.get("result") or ""
+    ).strip().lower() == "skipped"
 
 
 def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -196,8 +207,17 @@ def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
 
     function_name = HARBOR_OPERATIONS[operation]
     funcs = _import_harbor_functions()
+    try:
+        version = metadata.version("harbor-transporter")
+    except metadata.PackageNotFoundError:
+        version = "no disponible"
+    print(f"[dagflow] harbor-transporter version: {version}", flush=True)
     print(f"[dagflow] Harbor runner: {operation} usando {function_name}", flush=True)
     result = funcs[function_name](**kwargs)
+    if _has_skipped(result):
+        print("[dagflow] Harbor devolvió skipped. Revise el motivo del reporte y el estado del destino "
+              "antes de reintentar sobre la misma tabla. Dagflow no renombró ni eliminó el destino "
+              "y no cambió la configuración para forzar la carga.", file=sys.stderr, flush=True)
     if _failed(result):
         raise RuntimeError(f"Harbor finalizo con estado fallido: {result}")
     return {
@@ -215,4 +235,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

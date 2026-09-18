@@ -60,3 +60,31 @@ class AtlasYamlPickFileResponse(BaseModel):
     path: Optional[str] = None
     cancelled: bool = False
     error: Optional[str] = None
+
+
+class AtlasDesktopLaunchRequest(BaseModel):
+    python_executable: Optional[str] = None
+    yaml_path: Optional[str] = None
+    workspace_directory: Optional[str] = None
+
+
+class AtlasDesktopYamlCandidate(BaseModel):
+    path: str
+    modified_at: str
+    bytes: int = 0
+    created: bool = False
+
+
+class AtlasDesktopSessionResponse(BaseModel):
+    session_id: str
+    pid: int
+    running: bool
+    return_code: Optional[int] = None
+    error: Optional[str] = None
+    started_at: str
+    watch_directory: str
+    yaml_candidates: List[AtlasDesktopYamlCandidate] = Field(default_factory=list)
+    log_path: Optional[str] = None
+    atlas_version: Optional[str] = None
+    qt_version: Optional[str] = None
+    pyqt_version: Optional[str] = None

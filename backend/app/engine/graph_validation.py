@@ -21,6 +21,7 @@ from ..services.table_ingestion_stats import normalize_table_list
 from ..services.schedule_conditions import validate_stats_expression
 from ..services.xcom import referenced_xcom_node_keys
 from .execution_policy import validate_query_lz_executable_sql
+from .email_messages import email_dependency_config, enabled_email_configs
 
 GraphIssueSeverity = Literal["error", "warning"]
 
@@ -191,8 +192,10 @@ def _has_single_etl_input(config: dict) -> bool:
     )
 
 
-def _xcom_reference_config_for_node(node: NodeIn) -> dict:
+def _xcom_reference_config_for_node(node: NodeIn) -> dict | list:
     config = dict(node.config or {})
+    if node.type == NodeType.SEND_EMAIL:
+        return email_dependency_config(config)
     if node_type_value(node.type) != NodeType.SUPER_NODE.value:
         return config
     return {
@@ -294,7 +297,11 @@ def validate_graph_payload(
             issues.append(
                 GraphIssue(
                     severity="error",
-                    code="conditional_node_invalid_output_condition",
+                    code=(
+                        "sensor_invalid_output_condition"
+                        if node_type_value(source_node.type) == NodeType.SENSOR.value
+                        else "conditional_node_invalid_output_condition"
+                    ),
                     edge_key=edge_key,
                     node_key=edge.source_node_key,
                     message=(
@@ -452,81 +459,86 @@ def validate_graph_payload(
                 )
             )
         elif node.type == NodeType.SEND_EMAIL:
-            missing = [key for key in ("to", "subject") if not str(config.get(key) or "").strip()]
-            if not str(config.get("body") or "").strip() and not _has_list_value(config.get("body_table_node_keys")):
-                missing.append("body")
-            if missing:
-                issues.append(
-                    GraphIssue(
-                        severity="error",
-                        code="send_email_incomplete",
-                        node_key=node.node_key,
-                        message=f"El nodo '{node.name}' necesita: {', '.join(missing)}.",
-                    )
-                )
-            recipient_fields = (
-                ("to", "destinatarios"),
-                ("cc", "CC"),
-                ("hidden_recipients", "BCC"),
-                ("bcc", "BCC"),
-            )
-            parsed_recipients: list[str] = []
-            for key, label in recipient_fields:
-                value = config.get(key)
-                if not value:
-                    continue
-                try:
-                    parsed_recipients.extend(parse_email_recipients(value))
-                except CorporateIdentityError as exc:
+            message_configs = enabled_email_configs(config)
+            if not message_configs:
+                issues.append(GraphIssue(severity="error", code="send_email_incomplete", node_key=node.node_key,
+                                         message=f"El nodo '{node.name}' necesita al menos un mensaje habilitado: éxito o fallo."))
+            for config in message_configs:
+                missing = [key for key in ("to", "subject") if not str(config.get(key) or "").strip()]
+                if not str(config.get("body") or "").strip() and not _has_list_value(config.get("body_table_node_keys")):
+                    missing.append("body")
+                if missing:
                     issues.append(
                         GraphIssue(
                             severity="error",
-                            code="send_email_invalid_recipient",
+                            code="send_email_incomplete",
                             node_key=node.node_key,
-                            message=f"El nodo '{node.name}' tiene {label} inválido: {exc}",
+                            message=f"El nodo '{node.name}' necesita: {', '.join(missing)}.",
                         )
                     )
-            configured_attachments = any(
-                bool(config.get(key))
-                for key in (
-                    "attachments",
-                    "attachment_node_keys",
-                    "html_attachment_node_keys",
-                    "auto_attach_upstream_html",
-                    "auto_attach_flow_html",
+                recipient_fields = (
+                    ("to", "destinatarios"),
+                    ("cc", "CC"),
+                    ("hidden_recipients", "BCC"),
+                    ("bcc", "BCC"),
                 )
-            )
-            blocked_recipients = email_recipients_outside_attachment_safe_domains(parsed_recipients)
-            if configured_attachments and blocked_recipients:
-                safe_domains = ", ".join(f"@{domain}" for domain in sorted(ATTACHMENT_SAFE_EMAIL_DOMAINS))
-                issues.append(
-                    GraphIssue(
-                        severity="error",
-                        code="send_email_external_attachments",
-                        node_key=node.node_key,
-                        message=(
-                            f"El nodo '{node.name}' tiene adjuntos y destinatarios fuera de {safe_domains}. "
-                            "Por seguridad, quita los adjuntos o envia sin dominios externos."
-                        ),
+                parsed_recipients: list[str] = []
+                for key, label in recipient_fields:
+                    value = config.get(key)
+                    if not value:
+                        continue
+                    try:
+                        parsed_recipients.extend(parse_email_recipients(value))
+                    except CorporateIdentityError as exc:
+                        issues.append(
+                            GraphIssue(
+                                severity="error",
+                                code="send_email_invalid_recipient",
+                                node_key=node.node_key,
+                                message=f"El nodo '{node.name}' tiene {label} inválido: {exc}",
+                            )
+                        )
+                configured_attachments = any(
+                    bool(config.get(key))
+                    for key in (
+                        "attachments",
+                        "attachment_node_keys",
+                        "html_attachment_node_keys",
+                        "auto_attach_upstream_html",
+                        "auto_attach_flow_html",
                     )
                 )
-            local_attachments = config.get("attachments") or []
-            if isinstance(local_attachments, str):
-                local_attachments = [item.strip() for item in local_attachments.split(",") if item.strip()]
-            if isinstance(local_attachments, (list, tuple, set)):
-                blocked_paths = [str(path) for path in local_attachments if email_attachment_name_is_blocked(str(path))]
-                if blocked_paths:
+                blocked_recipients = email_recipients_outside_attachment_safe_domains(parsed_recipients)
+                if configured_attachments and blocked_recipients:
+                    safe_domains = ", ".join(f"@{domain}" for domain in sorted(ATTACHMENT_SAFE_EMAIL_DOMAINS))
                     issues.append(
                         GraphIssue(
                             severity="error",
-                            code="send_email_unsafe_attachment",
+                            code="send_email_external_attachments",
                             node_key=node.node_key,
                             message=(
-                                f"El nodo '{node.name}' contiene adjuntos bloqueados por seguridad: "
-                                + ", ".join(blocked_paths)
+                                f"El nodo '{node.name}' tiene adjuntos y destinatarios fuera de {safe_domains}. "
+                                "Por seguridad, quita los adjuntos o envia sin dominios externos."
                             ),
                         )
                     )
+                local_attachments = config.get("attachments") or []
+                if isinstance(local_attachments, str):
+                    local_attachments = [item.strip() for item in local_attachments.split(",") if item.strip()]
+                if isinstance(local_attachments, (list, tuple, set)):
+                    blocked_paths = [str(path) for path in local_attachments if email_attachment_name_is_blocked(str(path))]
+                    if blocked_paths:
+                        issues.append(
+                            GraphIssue(
+                                severity="error",
+                                code="send_email_unsafe_attachment",
+                                node_key=node.node_key,
+                                message=(
+                                    f"El nodo '{node.name}' contiene adjuntos bloqueados por seguridad: "
+                                    + ", ".join(blocked_paths)
+                                ),
+                            )
+                        )
         elif node.type == NodeType.SUB_WORKFLOW:
             target = config.get("workflow_id")
             if not target:

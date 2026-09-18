@@ -1,5 +1,6 @@
 import type { Node } from "@xyflow/react";
 import type { LucideIcon } from "lucide-react";
+import { APP_TIME_ZONE } from "../../../lib/workflowParameters";
 
 import type {
   Execution,
@@ -285,6 +286,7 @@ export function sensorPreviewDate(value?: string | null) {
   const parsed = timestampMs(value);
   if (parsed === null) return value;
   return new Date(parsed).toLocaleString("es-CO", {
+    timeZone: APP_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

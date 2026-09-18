@@ -62,6 +62,7 @@ import {
   EtlNodeGuidePanel,
 } from "./components/EtlSupportPanels";
 import { WaitNodeConfig } from "./components/WaitNodeConfig";
+import { isValidWaitSeconds } from "./nodeConfig/waitDuration";
 import { TableIngestionStatsConfig } from "./components/TableIngestionStatsConfig";
 import { isEtlNodeType } from "./nodeContracts";
 import type { EtlNodeConfigContext } from "./components/etl/EtlTransformContext";
@@ -265,7 +266,7 @@ export function NodeConfigModal({
 }) {
   const qc = useQueryClient();
   const { language, t } = useLanguage();
-  const tr = (es: string, en: string) => (language === "en" ? en : es);
+  const tr = useTr();
   const nodeTypeLabel = t(NODE_META[type].labelKey);
   const [state, setState] = useState<NodeFormState>(initial);
   const [showCreateProject, setShowCreateProject] = useState(false);
@@ -407,16 +408,6 @@ export function NodeConfigModal({
     rootRef: nodeConfigRootRef,
     variablesLoaded,
   });
-
-  useEffect(() => {
-    if (!open || type !== "harbor" || state.config.source_connection_id || impalaConnections.length === 0) {
-      return;
-    }
-    setState((current) => ({
-      ...current,
-      config: { ...current.config, source_connection_id: impalaConnections[0].id },
-    }));
-  }, [open, type, state.config.source_connection_id, impalaConnections]);
 
   const createProject = useMutation({
     mutationFn: (payload: InlineProjectForm) =>
@@ -1282,7 +1273,12 @@ export function NodeConfigModal({
     return <EtlNodeGuidePanel language={language} tr={tr} type={type} />;
   };
 
+  const waitConfigurationError = type === "wait" && !isValidWaitSeconds(state.config.seconds ?? 0)
+    ? tr("Ingresa una duración válida de 0 o más.", "Enter a valid duration of 0 or more.")
+    : undefined;
+
   const handleSave = async () => {
+    if (waitConfigurationError) return;
     if (type === "python_script") {
       const nextItems = await saveDirtyPythonScriptFiles();
       if (!nextItems) return;
@@ -1531,29 +1527,9 @@ export function NodeConfigModal({
           <div className="mt-0.5 truncate text-[15px] font-semibold tracking-tight text-ink-primary">
             {state.name || tr("Configurar nodo", "Configure node")}
           </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span className="rounded-md border border-brand-400/45 bg-brand-500/10 px-1.5 py-0.5 text-[10px] font-bold text-brand-700 dark:text-brand-200">
-                  {nodeTypeLabel}
-                </span>
-            {isEtlNode(type) ? (
-              <>
-                <span className="rounded-md border border-line bg-bg-input px-1.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
-                  ETL
-                </span>
-                <span className="rounded-md border border-line bg-bg-input px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                  <T es={"Datos locales"} en={"Local data"} />
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="rounded-md border border-line bg-bg-input px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
-                  {type}
-                </span>
-                <span className="rounded-md border border-line bg-bg-input px-1.5 py-0.5 text-[10px] font-semibold text-ink-secondary">
-                  {tr("Config", "Config")}
-                </span>
-              </>
-            )}
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+            <span className="font-medium text-ink-secondary">{nodeTypeLabel}</span>
+            {isEtlNode(type) && <span>· ETL · {tr("Datos locales", "Local data")}</span>}
           </div>
         </div>
         <button
@@ -1579,31 +1555,23 @@ export function NodeConfigModal({
           />
           {!pythonScriptIsFullscreen && (
             <>
-        <div className="rounded-xl border border-line bg-bg-panel p-4 shadow-sm">
+        <div className="px-1 py-1">
           <div>
-            <label className="label">{tr("Nombre", "Name")}</label>
+            <label className="label" htmlFor="node-config-name">{tr("Nombre", "Name")}</label>
 	            <input
+	              id="node-config-name"
 	              className="input mt-1"
 	              value={state.name}
 	              onChange={(e) => setState({ ...state, name: e.target.value })}
 	            />
-		            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-		              <span>{tr("Tipo de nodo", "Node type")}</span>
-		              <span className="rounded-md border border-line bg-bg-input px-2 py-0.5 font-semibold text-ink-secondary">
-		                {nodeTypeLabel}
-		              </span>
-		              <span className="rounded-md border border-sky-300/40 bg-sky-500/10 px-2 py-0.5 font-mono font-semibold text-sky-700 dark:text-sky-200">
-		                <T es={"IDENTIFICACIÓN:"} en={"ID:"} /> {nodeDatabaseId ?? tr("pendiente", "pending")}
-		              </span>
-		              {nodeKey && (
-		                <span
-		                  className="max-w-full truncate rounded-md border border-line bg-bg-input px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
-		                  title={nodeKey}
-		                >
-		                  <T es={"llave:"} en={"key:"} /> {nodeKey}
-		                </span>
-		              )}
-		            </div>
+                <details className="node-technical-details">
+                  <summary>{tr("Detalles técnicos", "Technical details")}</summary>
+                  <dl>
+                    <dt>{tr("Tipo de nodo", "Node type")}</dt><dd>{type}</dd>
+                    <dt>ID</dt><dd>{nodeDatabaseId ?? tr("pendiente", "pending")}</dd>
+                    {nodeKey && <><dt>{tr("Clave", "Key")}</dt><dd>{nodeKey}</dd></>}
+                  </dl>
+                </details>
 		          </div>
 		        </div>
 
@@ -1623,7 +1591,7 @@ export function NodeConfigModal({
 	                      className={
 	                        "rounded-full border px-2 py-0.5 font-mono " +
 	                        (used
-	                          ? "border-brand-400/50 bg-brand-500/15 text-brand-300"
+                          ? "border-brand-400/50 bg-brand-500/15 text-brand-700 dark:text-brand-300"
 	                          : "border-line bg-bg-input text-ink-muted")
 	                      }
 	                      title={`$${key} = ${displayValue}`}
@@ -1845,7 +1813,6 @@ export function NodeConfigModal({
             state={state}
             impalaConnections={impalaConnections}
             activeSecrets={activeSecrets}
-            setState={setState}
             setCfg={setCfg}
             tr={tr}
           />
@@ -1853,6 +1820,8 @@ export function NodeConfigModal({
 
         {type === "atlas_generator_yaml" && (
           <AtlasConfig
+            key={`${workflowId}:${nodeKey}`}
+            sessionKey={`${workflowId}:${nodeKey}`}
             config={state.config}
             setCfg={setCfg}
             workflowParameters={workflowParameters}
@@ -1948,6 +1917,7 @@ export function NodeConfigModal({
 
         {type === "wait" && (
           <WaitNodeConfig
+            key={`${workflowId}:${nodeKey}`}
             config={state.config}
             tr={tr}
             onConfigChange={setCfg}
@@ -2014,7 +1984,13 @@ export function NodeConfigModal({
 
         {type === "send_email" && (
           <SendEmailConfig
-            config={state.config}
+            config={sendEmail.config}
+            messageConfig={state.config}
+            activeOutcome={sendEmail.activeOutcome}
+            onSelectOutcome={sendEmail.setActiveOutcome}
+            onMessageModeChange={sendEmail.setMessageMode}
+            onOutcomeEnabledChange={sendEmail.setOutcomeEnabled}
+            onRecipientSharingChange={sendEmail.setRecipientSharing}
             attachmentNodeKeys={sendEmail.attachmentNodeKeys}
             flowAttachmentOptions={sendEmail.flowAttachmentOptions}
             selectedAttachmentOptions={sendEmail.selectedAttachmentOptions}
@@ -2031,7 +2007,7 @@ export function NodeConfigModal({
             localAttachmentPaths={sendEmail.localAttachmentPaths}
             pickingLocalAttachment={sendEmail.pickLocalAttachment.isPending}
             previewingAttachmentPath={sendEmail.previewingAttachmentPath}
-            setCfg={setCfg}
+            setCfg={sendEmail.setCfg}
             onOpenBodyPreview={sendEmail.openBodyPreview}
             onPickLocalAttachment={() => sendEmail.pickLocalAttachment.mutate()}
             onRemoveLocalAttachment={sendEmail.removeLocalAttachment}
@@ -2042,6 +2018,7 @@ export function NodeConfigModal({
 
         {type === "query_lz" && (
           <QueryLzConfig
+            key={`${workflowId}:${nodeKey}`}
             state={state}
             setCfg={setCfg}
             tr={tr}
@@ -2079,12 +2056,20 @@ export function NodeConfigModal({
         type={type}
         onClose={onClose}
         onDelete={onDelete}
-        onRunFromNode={onRunFromNode}
+        configurationError={waitConfigurationError}
+        onRunFromNode={onRunFromNode ? () => {
+          if (waitConfigurationError) return;
+          if (type === "wait") {
+            onRunFromNode({ stateOverride: normalizeNodeStateForSave(state, type) });
+          } else {
+            onRunFromNode();
+          }
+        } : undefined}
         onRunFromNodeLabel={onRunFromNodeLabel}
         onRunFromNodeTitle={onRunFromNodeTitle}
         setDeleteConfirmOpen={setDeleteConfirmOpen}
-        sendEmailAttachmentLimitExceeded={sendEmail.attachmentLimitExceeded}
-        sendEmailExternalAttachmentBlocked={sendEmail.externalAttachmentBlocked}
+            sendEmailAttachmentLimitExceeded={sendEmail.anyAttachmentLimitExceeded}
+            sendEmailExternalAttachmentBlocked={sendEmail.anyExternalAttachmentBlocked}
         createProjectPending={createProject.isPending}
         savePythonScriptFilePending={savePythonScriptFilePending}
         loadCdpScriptPending={cdpJob.loadCmlScript.isPending}
@@ -2123,7 +2108,7 @@ export function NodeConfigModal({
         <SendEmailPreviewPortals
           attachmentHtmlPreview={sendEmail.attachmentHtmlPreview}
           bodyPreviewOpen={sendEmail.emailBodyPreviewOpen}
-          config={state.config}
+          config={sendEmail.config}
           onCloseAttachmentPreview={sendEmail.closeAttachmentPreview}
           onCloseBodyPreview={sendEmail.closeBodyPreview}
           tr={tr}

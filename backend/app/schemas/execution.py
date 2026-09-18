@@ -87,6 +87,8 @@ class NodeExecutionRead(BaseModel):
     deadline_missed: bool = False
     cache_reused: bool = False
     reused_from_node_execution_id: Optional[int] = None
+    reused_duration_ms: Optional[int] = None
+    reused_from_execution_id: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 

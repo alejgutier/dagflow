@@ -2624,7 +2624,7 @@ export function WorkflowsList() {
           {viewMode === "cards" ? (
           <section
             className="grid items-stretch justify-start gap-4"
-            style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 390px))" }}
+            style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 1fr))" }}
           >
             {workflowList.map((w) => {
               const parameterCount = Object.keys(w.parameters ?? {}).length;

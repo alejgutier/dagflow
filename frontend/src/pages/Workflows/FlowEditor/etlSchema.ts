@@ -16,6 +16,39 @@ export interface EtlNodeSchema {
   executionId?: number | null;
 }
 
+// Inspect only the files needed by the current selection, including its
+// upstream datasets. Selecting a Join must not discard its input schemas.
+export function etlSourcesForSelection(nodes: Node[], edges: Edge[], focusedNodeId?: string | null) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const parents = new Map<string, string[]>();
+  for (const edge of edges) {
+    parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
+  }
+  const pending = nodes.filter((node) => node.selected || node.id === focusedNodeId).map((node) => node.id);
+  const visited = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    pending.push(...(parents.get(id) ?? []));
+    const config = (byId.get(id)?.data as EtlNodeDataLike | undefined)?.config ?? {};
+    for (const [key, value] of Object.entries(config)) {
+      if (key.endsWith("_node_key") && typeof value === "string" && byId.has(value)) pending.push(value);
+      for (const candidate of Array.isArray(value) ? value : [value]) {
+        if (typeof candidate !== "string") continue;
+        const source = xcomNodeId(candidate);
+        if (source && byId.has(source)) pending.push(source);
+      }
+    }
+  }
+  return nodes.flatMap((node) => {
+    const data = node.data as EtlNodeDataLike;
+    if (!visited.has(node.id) || !["etl_read_csv", "etl_read_excel", "etl_read_parquet"].includes(data.type)) return [];
+    if (!String(data.config?.path ?? "").trim()) return [];
+    return [{ nodeId: node.id, type: data.type, config: data.config ?? {} }];
+  });
+}
+
 function stringList(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item ?? "").trim()).filter(Boolean);
   if (typeof value === "string") {

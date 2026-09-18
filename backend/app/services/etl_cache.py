@@ -68,11 +68,14 @@ def _remove_empty_parents(path: Path, stop_at: Path) -> None:
 def delete_managed_path(path: Path, *, root: Path) -> EtlCacheCleanupResult:
     result = EtlCacheCleanupResult()
     try:
+        root = root.expanduser().resolve()
         resolved = path.expanduser().resolve()
         resolved.relative_to(root)
     except (OSError, ValueError):
         return result
-    if not resolved.exists():
+    # A malformed output_path must never turn a node reset into deletion of
+    # the complete cache (and unrelated workflows).
+    if resolved == root or not resolved.exists():
         return result
     try:
         if resolved.is_file():

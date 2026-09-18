@@ -597,6 +597,7 @@ export function ProjectStructureExplorer({
             <div className="min-h-0 flex-1 overflow-hidden p-3">
               <Suspense fallback={<EditorLoadingFallback />}>
                 <StructureEditor
+                  key={`${projectId}:${source.data.path}`}
                   language={source.data.language}
                   value={editorValue}
                   onChange={(next) => {

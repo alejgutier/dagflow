@@ -27,13 +27,13 @@ from datetime import datetime, time as datetime_time, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Optional
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..models.edge import Edge
-from ..config import settings
+from ..config import APP_TIME_ZONE, settings
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus, NodeExecution, NodeXCom
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..models.node import Node, NodeType, coerce_node_type, node_type_value
@@ -129,7 +129,8 @@ from .execution_policy import (
     split_sql_statements,
     validate_query_lz_executable_sql,
 )
-from .graph import should_node_run, topological_order
+from .graph import email_result_for_node, should_node_run, topological_order
+from .email_messages import email_dependency_config, message_enabled, select_email_message, uses_result_messages
 from .microsoft_graph import MicrosoftGraphClient, MicrosoftGraphError
 from .process_runner import run_subprocess
 from .sensor_contract import (
@@ -166,6 +167,7 @@ class ExecutionContext:
     log: LogFn                    # writes to ExecutionLog
     cancel_event: object          # threading.Event
     override_args: Optional[str] = None
+    email_outcome: str | None = None
 
 
 def _workflow_runtime_context(ctx: ExecutionContext) -> SimpleNamespace | None:
@@ -255,6 +257,23 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
     if runtime_config_override:
         raw_config = {**dict(raw_config or {}), **runtime_config_override}
     raw_config_hash = _stable_config_hash(raw_config)
+    if effective_type == NodeType.SEND_EMAIL and uses_result_messages(raw_config):
+        outcome = getattr(ctx, "email_outcome", None) or "success"
+        if not message_enabled(raw_config, outcome):
+            raise RuntimeError(f"Send Email: el mensaje de {outcome} no está habilitado")
+        raw_config = select_email_message(raw_config, outcome)
+        ctx.log("system", f"[dagflow] Send Email: mensaje de {'éxito' if outcome == 'success' else 'fallo'} seleccionado.")
+    elif effective_type == NodeType.SEND_EMAIL:
+        raw_config = select_email_message(raw_config, "success")
+    # Children resolve their own variables after their outcome is known. In
+    # particular, an inactive email template must not be resolved by its parent.
+    deferred_children = {}
+    if effective_type == NodeType.SUPER_NODE:
+        deferred_children = {
+            key: value for key, value in raw_config.items()
+            if key in {"internal_nodes", "internal_edges", "internal_notes"}
+        }
+        raw_config = {key: value for key, value in raw_config.items() if key not in deferred_children}
     runtime_parameters = _runtime_workflow_parameters(ctx, workflow) if workflow else {}
     parameterized_config = (
         resolve_workflow_parameters(raw_config, runtime_parameters)
@@ -307,6 +326,8 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
                 execution_id=ctx.execution_id,
                 workflow_id=ctx.workflow_id,
             )
+    if deferred_children:
+        resolved_config = {**resolved_config, **deferred_children}
     if effective_type in ETL_NODE_TYPES:
         resolved_config = {**dict(resolved_config or {}), ETL_CONFIG_HASH_KEY: raw_config_hash}
     resolved_node = SimpleNamespace(
@@ -454,11 +475,9 @@ def _sensor_control_upstream_sensor_keys(ctx: ExecutionContext, node: Node) -> s
 
 
 def _sensor_control_timezone(config: Mapping[str, Any]) -> ZoneInfo:
-    timezone_name = str(config.get("timezone") or settings.timezone or "America/Bogota").strip()
-    try:
-        return ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError:
-        return ZoneInfo("America/Bogota")
+    # Sensor reactivation follows the same immutable scheduling contract as
+    # the rest of Dagflow, regardless of stale node config or host timezone.
+    return ZoneInfo(APP_TIME_ZONE)
 
 
 def _sensor_control_resume_at(config: Mapping[str, Any]) -> tuple[str | None, str]:
@@ -1679,7 +1698,10 @@ def _super_node_edges_with_xcom_dependencies(
     existing = {(edge.source_node_key, edge.target_node_key) for edge in edges}
     next_edges = list(edges)
     for child in children:
-        for dependency_key in sorted(referenced_xcom_node_keys(getattr(child, "config", None))):
+        dependency_config = child.config or {}
+        if coerce_node_type(child.type) == NodeType.SEND_EMAIL:
+            dependency_config = email_dependency_config(dependency_config)
+        for dependency_key in sorted(referenced_xcom_node_keys(dependency_config)):
             if dependency_key not in known_keys or dependency_key == child.node_key:
                 continue
             edge_key = (dependency_key, child.node_key)
@@ -1935,7 +1957,7 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
         f"[dagflow] Super nodo '{node.name}': paralelismo interno max_workers={max_workers}.",
     )
 
-    def run_child(child: SimpleNamespace) -> tuple[str, ExecutionStatus, int, str | None, dict[str, Any]]:
+    def run_child(child: SimpleNamespace, email_outcome: str | None = None) -> tuple[str, ExecutionStatus, int, str | None, dict[str, Any]]:
         worker_db = child_session_factory() if child_session_factory is not None else parent_db
         owns_db = child_session_factory is not None
         local_xcom: dict[str, Any] = {}
@@ -1963,6 +1985,7 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 ),
                 cancel_event=ctx.cancel_event,
                 override_args=ctx.override_args,
+                email_outcome=email_outcome,
             )
             # Avoid recursively re-entering the child DB logger if that
             # session fails while persisting a log line.
@@ -2071,7 +2094,12 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                         "system",
                         f"[dagflow] Super nodo '{node.name}' >>> {child.name} ({node_type_value(child.type)})",
                     )
-                    futures[pool.submit(run_child, child)] = child
+                    email_outcome = None
+                    if coerce_node_type(child.type) == NodeType.SEND_EMAIL and uses_result_messages(child.config or {}):
+                        email_outcome = email_result_for_node(
+                            key, edges, parent_status, parent_return_codes, parent_node_types, parent_node_configs,
+                        )
+                    futures[pool.submit(run_child, child, email_outcome)] = child
                     capacity -= 1
                     made_progress = True
 
@@ -4331,6 +4359,7 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "import json\n"
             "import os\n"
             "import sys\n\n"
+            "from importlib import metadata\n"
             "from harbor_transporter import (\n"
             "    download_table,\n"
             "    download_table_from_cdp,\n"
@@ -4366,8 +4395,9 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "    if isinstance(value, list):\n"
             "        return any(_failed(item) for item in value)\n"
             "    if isinstance(value, dict):\n"
-            "        status = str(value.get('status') or value.get('state') or value.get('result') or '').lower()\n"
-            "        if status in {'failed', 'failure', 'error', 'fail', 'ko'}:\n"
+            "        # Keep aligned with dagflow.runners.harbor._failed: incomplete work is not success.\n"
+            "        status = str(value.get('status') or value.get('state') or value.get('result') or '').strip().lower()\n"
+            "        if status in {'failed', 'failure', 'error', 'fail', 'ko', 'partial', 'skipped'}:\n"
             "            return True\n"
             "        if value.get('success') is False or value.get('ok') is False:\n"
             "            return True\n"
@@ -4375,11 +4405,20 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "        if exit_code not in (None, 0, '0'):\n"
             "            return True\n"
             "    return False\n\n"
+            "def _has_skipped(value):\n"
+            "    if isinstance(value, list):\n"
+            "        return any(_has_skipped(item) for item in value)\n"
+            "    return isinstance(value, dict) and str(value.get('status') or value.get('state') or value.get('result') or '').strip().lower() == 'skipped'\n\n"
             "payload = json.loads(os.environ['DAGFLOW_HARBOR_PAYLOAD'])\n"
             "kwargs = payload['kwargs']\n"
             "if payload.get('partition_kind') == 'range' and isinstance(kwargs.get('partitions'), list) and len(kwargs['partitions']) == 2:\n"
             "    kwargs['partitions'] = tuple(kwargs['partitions'])\n"
             "func = FUNCTIONS[payload['function_name']]\n"
+            "try:\n"
+            "    version = metadata.version('harbor-transporter')\n"
+            "except metadata.PackageNotFoundError:\n"
+            "    version = 'no disponible'\n"
+            "print(f'[dagflow] harbor-transporter version: {version}', flush=True)\n"
             "try:\n"
             "    result = func(**kwargs)\n"
             "except Exception as exc:\n"
@@ -4392,7 +4431,12 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "        print(json.dumps(result, ensure_ascii=False, default=str, indent=2))\n"
             "except Exception:\n"
             "    print(json.dumps(result, ensure_ascii=False, default=str, indent=2))\n"
-            "sys.exit(1 if _failed(result) else 0)\n",
+            "failed = _failed(result)\n"
+            "if _has_skipped(result):\n"
+            "    print('[dagflow] Harbor devolvió skipped. Revise el motivo del reporte y el estado del destino antes de reintentar sobre la misma tabla. Dagflow no renombró ni eliminó el destino y no cambió la configuración para forzar la carga.', file=sys.stderr)\n"
+            "if failed:\n"
+            "    print('[dagflow] Harbor no completó todas las operaciones solicitadas; el nodo se marca como fallido. Revise el reporte anterior.', file=sys.stderr)\n"
+            "sys.exit(1 if failed else 0)\n",
             encoding="utf-8",
         )
         env["DAGFLOW_HARBOR_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
