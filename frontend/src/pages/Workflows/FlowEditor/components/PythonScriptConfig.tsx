@@ -614,6 +614,7 @@ export function PythonScriptConfig(props: PythonScriptConfigProps) {
                         renderPythonPackagesPanel("min-h-[540px]")
                       ) : pythonScriptPane === "editor" ? (
                         <PythonCodeEditor
+                          key={activePythonScript.id}
                           value={activePythonScriptEditor?.content ?? ""}
                           disabled={Boolean(activePythonScriptEditor?.loading)}
                           minHeightClass="min-h-[540px]"
@@ -833,6 +834,7 @@ export function PythonScriptFullscreen(props: PythonScriptFullscreenProps) {
               <div className="grid min-h-0 flex-1 gap-3 xl:grid-cols-[minmax(0,1.18fr)_minmax(360px,0.82fr)]">
                 <div className="min-h-0">
                   <PythonCodeEditor
+                    key={activePythonScript.id}
                     value={activePythonScriptEditor?.content ?? ""}
                     disabled={Boolean(activePythonScriptEditor?.loading)}
                     minHeightClass="h-full min-h-0"
@@ -855,6 +857,7 @@ export function PythonScriptFullscreen(props: PythonScriptFullscreenProps) {
             ) : pythonScriptPane === "editor" ? (
               <div className="min-h-0 flex-1">
                 <PythonCodeEditor
+                  key={activePythonScript.id}
                   value={activePythonScriptEditor?.content ?? ""}
                   disabled={Boolean(activePythonScriptEditor?.loading)}
                   minHeightClass="h-full min-h-0"

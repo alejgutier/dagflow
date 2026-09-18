@@ -1,4 +1,3 @@
-import type { Dispatch, SetStateAction } from "react";
 import { KeyRound, Ship } from "lucide-react";
 
 import type { IntegrationConnection, Secret } from "../../../../lib/types";
@@ -11,7 +10,6 @@ interface HarborConfigProps {
   state: NodeFormState;
   impalaConnections: IntegrationConnection[];
   activeSecrets: Secret[];
-  setState: Dispatch<SetStateAction<NodeFormState>>;
   setCfg: (key: string, value: unknown) => void;
   tr: Translate;
 }
@@ -20,7 +18,6 @@ export function HarborConfig({
   state,
   impalaConnections,
   activeSecrets,
-  setState,
   setCfg,
   tr,
 }: HarborConfigProps) {
@@ -69,26 +66,7 @@ export function HarborConfig({
                     ? "border-cyan-500 bg-cyan-500/10 text-ink-primary"
                     : "border-line bg-bg-hover/20 text-ink-secondary hover:border-cyan-500/50"
                 }`}
-                onClick={() => {
-                  const next = operation.value;
-                  setState((current) => ({
-                    ...current,
-                    config: {
-                      ...current.config,
-                      operation: next,
-                      target_connection_id:
-                        next === "migrate_to_cdp" || next === "migrate_to_onprem"
-                          ? current.config.target_connection_id
-                          : null,
-                      target_table:
-                        next === "migrate_to_cdp" || next === "migrate_to_onprem"
-                          ? current.config.target_table
-                          : "",
-                      onprem_password_secret_id:
-                        next === "download_cdp" ? null : current.config.onprem_password_secret_id,
-                    },
-                  }));
-                }}
+                onClick={() => setCfg("operation", operation.value)}
               >
                 <div className="text-sm font-semibold">{tr(operation.labelEs, operation.labelEn)}</div>
                 <div className="mt-1 text-xs text-ink-muted">
@@ -108,6 +86,7 @@ export function HarborConfig({
           <label className="label">{tr(`DSN origen ${harborSourceEnv}`, `${harborSourceEnv} source DSN`)}</label>
           <select
             className="input mt-1"
+            aria-label={tr(`DSN origen ${harborSourceEnv}`, `${harborSourceEnv} source DSN`)}
             value={(state.config.source_connection_id as number | null) ?? ""}
             onChange={(event) => setCfg("source_connection_id", event.target.value ? Number(event.target.value) : null)}
           >
@@ -124,6 +103,7 @@ export function HarborConfig({
             <label className="label">{tr(`DSN destino ${harborTargetEnv}`, `${harborTargetEnv} target DSN`)}</label>
             <select
               className="input mt-1"
+              aria-label={tr(`DSN destino ${harborTargetEnv}`, `${harborTargetEnv} target DSN`)}
               value={(state.config.target_connection_id as number | null) ?? ""}
               onChange={(event) => setCfg("target_connection_id", event.target.value ? Number(event.target.value) : null)}
             >
@@ -160,6 +140,7 @@ export function HarborConfig({
           <label className="label">{tr(`Tabla(s) origen ${harborSourceEnv}`, `${harborSourceEnv} source table(s)`)}</label>
           <textarea
             className="input-mono mt-1 min-h-[90px]"
+            aria-label={tr(`Tabla(s) origen ${harborSourceEnv}`, `${harborSourceEnv} source table(s)`)}
             value={(state.config.source_table as string) ?? ""}
             onChange={(event) => setCfg("source_table", event.target.value)}
             placeholder={"proceso.tabla_origen\nproceso.otra_tabla"}
@@ -173,6 +154,7 @@ export function HarborConfig({
             <label className="label">{tr("Tabla(s) destino", "Target table(s)")}</label>
             <textarea
               className="input-mono mt-1 min-h-[90px]"
+              aria-label={tr("Tabla(s) destino", "Target table(s)")}
               value={(state.config.target_table as string) ?? ""}
               onChange={(event) => setCfg("target_table", event.target.value)}
               placeholder={"proceso.tabla_destino\nproceso.otra_tabla_destino"}
@@ -194,6 +176,7 @@ export function HarborConfig({
               <label className="label">{tr("Zona de proceso", "Process zone")}</label>
               <input
                 className="input mt-1"
+                aria-label={tr("Zona de proceso", "Process zone")}
                 value={(state.config.process_zone as string) ?? "proceso"}
                 onChange={(event) => setCfg("process_zone", event.target.value)}
                 placeholder="proceso"
@@ -208,6 +191,7 @@ export function HarborConfig({
               </label>
               <select
                 className="input mt-1"
+                aria-label={tr("Password OnPrem desde Bóveda", "OnPrem password from Vault")}
                 value={(state.config.onprem_password_secret_id as number | null) ?? ""}
                 onChange={(event) =>
                   setCfg("onprem_password_secret_id", event.target.value ? Number(event.target.value) : null)

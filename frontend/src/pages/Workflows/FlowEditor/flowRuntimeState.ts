@@ -54,6 +54,10 @@ export interface FlowRuntimeNodeData extends Record<string, unknown> {
   flow_execution_visual_status?: NodeVisualStatus | string | null;
   flow_execution_sensor_state?: string | null;
   flow_execution_duration_ms?: number | null;
+  flow_execution_cache_reused?: boolean;
+  flow_execution_show_reused?: boolean;
+  flow_execution_reused_duration_ms?: number | null;
+  flow_execution_reused_from_execution_id?: number | null;
   flow_execution_started_at?: string | null;
   flow_execution_finished_at?: string | null;
   flow_execution_clock?: number | null;
@@ -174,6 +178,10 @@ export function clearCanvasNodeRuntimeData<T extends FlowRuntimeNodeData>(data: 
     flow_execution_visual_status: undefined,
     flow_execution_sensor_state: null,
     flow_execution_duration_ms: undefined,
+    flow_execution_cache_reused: false,
+    flow_execution_show_reused: false,
+    flow_execution_reused_duration_ms: null,
+    flow_execution_reused_from_execution_id: null,
     flow_execution_started_at: undefined,
     flow_execution_finished_at: undefined,
     flow_execution_clock: undefined,

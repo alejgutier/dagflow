@@ -1,4 +1,6 @@
 import { T, useTr } from "../../../lib/i18n";
+import { APP_TIME_ZONE } from "../../../lib/workflowParameters";
+import { formatNodeDurationMs as formatDurationMs } from "../../../lib/nodeReuse";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
@@ -121,6 +123,10 @@ interface DagflowNodeData extends Record<string, unknown> {
   flow_loop_label?: string | null;
   flow_loop_active?: boolean;
   flow_execution_duration_ms?: number | null;
+  flow_execution_cache_reused?: boolean;
+  flow_execution_show_reused?: boolean;
+  flow_execution_reused_duration_ms?: number | null;
+  flow_execution_reused_from_execution_id?: number | null;
   flow_execution_started_at?: string | null;
   flow_execution_finished_at?: string | null;
   flow_execution_clock?: number | null;
@@ -268,16 +274,6 @@ function compactNumber(value?: number | null): string {
   return `${(value / 1_000_000).toFixed(value < 10_000_000 ? 1 : 0)}M`;
 }
 
-function formatDurationMs(value?: number | null): string {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return "";
-  if (value < 1000) return `${Math.round(value)}ms`;
-  if (value < 60_000) {
-    const seconds = (value / 1000).toFixed(value < 10_000 ? 1 : 0).replace(/\.0$/, "");
-    return `${seconds}s`;
-  }
-  return `${Math.floor(value / 60_000)}m ${Math.round((value % 60_000) / 1000)}s`;
-}
-
 function parseTimestampMs(value?: string | null): number | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -295,12 +291,13 @@ function formatClockTime(value?: string | null): string {
   if (ms === null) return "";
   try {
     return new Intl.DateTimeFormat(undefined, {
+      timeZone: APP_TIME_ZONE,
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
     }).format(new Date(ms));
   } catch {
-    return new Date(ms).toLocaleTimeString();
+    return new Date(ms).toLocaleTimeString("es-CO", { timeZone: APP_TIME_ZONE });
   }
 }
 
@@ -354,8 +351,10 @@ function flowExecutionDurationMs(
       ? Math.max(0, Math.round(explicit))
       : null;
   if (!isRunning) {
-    if (bounded !== null) return bounded;
+    // The backend measures before ISO timestamps lose microseconds in Date.parse.
+    // Keep its persisted duration stable when restoring a completed node.
     if (explicitMs !== null) return explicitMs;
+    if (bounded !== null) return bounded;
   }
   if (isRunning) {
     const start = parseTimestampMs(d.flow_execution_started_at) ?? fallbackStartedAtMs ?? nowMs;
@@ -830,6 +829,9 @@ function summarize(
     case "http_request":
       return `${(config.method as string) || "GET"} ${(config.url as string) || ""}`;
     case "send_email": {
+      if (config.message_mode === "by_result" && config.share_recipients === false) {
+        return t("node.emailRecipientsByResult");
+      }
       const to = config.to as string | string[] | undefined;
       const toStr = Array.isArray(to) ? to.join(", ") : to ?? "";
       return toStr ? `Tulki Outlook → ${toStr}` : t("node.configure");
@@ -1045,7 +1047,9 @@ function DagflowNode({ id, data, selected }: NodeProps) {
       ? d.flow_execution_clock
       : runtimeClockMs,
   );
-  const displayFlowDurationMs = runtimeResetActive ? null : flowDurationMs;
+  const hasReusedResult = !runtimeResetActive && !isNodeRunning && d.flow_execution_cache_reused === true;
+  const isReused = hasReusedResult && d.flow_execution_show_reused === true;
+  const displayFlowDurationMs = runtimeResetActive ? null : hasReusedResult ? d.flow_execution_reused_duration_ms ?? null : flowDurationMs;
   const meta = NODE_META[d.type];
   if (!meta) return null;
   const Icon = meta.icon;
@@ -1304,9 +1308,14 @@ function DagflowNode({ id, data, selected }: NodeProps) {
     etlColumnCount > 0
       ? etlStateLabel
       : nodeProgressValueLabel;
-  const flowDurationLabel = formatDurationMs(displayFlowDurationMs);
+  const originalDurationLabel = formatDurationMs(displayFlowDurationMs);
+  const flowDurationLabel = isReused
+    ? `${tr("Reutilizado", "Reused")} · ${originalDurationLabel || "—"}`
+    : originalDurationLabel;
   const flowDurationTitle = flowDurationLabel
-    ? `${tr("Tiempo de ejecución", "Execution time")}: ${flowDurationLabel}${isNodeRunning ? tr(" (en vivo)", " (live)") : ""}`
+    ? isReused
+      ? `${tr("Resultado reutilizado", "Reused result")}${d.flow_execution_reused_from_execution_id ? ` · #${d.flow_execution_reused_from_execution_id}` : ""}. ${tr("Duración original", "Original duration")}: ${originalDurationLabel || tr("no disponible", "unavailable")}. ${tr("No se volvió a ejecutar en esta corrida.", "Not executed again in this run.")}`
+      : `${tr("Tiempo de ejecución", "Execution time")}: ${flowDurationLabel}${isNodeRunning ? tr(" (en vivo)", " (live)") : ""}`
     : undefined;
   const sensorNextCheckLabel = d.type === "sensor" ? formatClockTime(d.sensor_next_check_at) : "";
   const sensorFooterStatus =
@@ -1816,6 +1825,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
               background: compactPresentation.softColor,
             }}
             title={statusTitle}
+            aria-label={statusTitle}
           >
             <StatusIcon className={runtimeHydrating ? "animate-spin" : undefined} />
             {runtimeHydrating ? tr("Sincronizando", "Syncing") : t(compactPresentation.labelKey)}
@@ -1830,8 +1840,10 @@ function DagflowNode({ id, data, selected }: NodeProps) {
           onCommit={d.on_node_rename}
         />
         <div
-          className={"node-progress-compact" + (flowDurationLabel ? " has-duration" : "")}
-          title={`${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
+          className={"node-progress-compact" + (flowDurationLabel ? " has-duration" : "") +
+            (isReused ? " is-reused" : "") +
+            (compactPresentation.state === "success" && !isNodePreparing ? " is-complete" : "")}
+          title={isReused ? flowDurationTitle : `${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
         >
           {humanApprovalControls ?? <div className="node-progress-track flex-1">
             <div
@@ -1845,16 +1857,16 @@ function DagflowNode({ id, data, selected }: NodeProps) {
               }}
             />
             <span className="node-progress-value node-progress-value-empty">
-              <Zap aria-hidden="true" />
-              {compactProgressText}
+              {!isReused && <Zap aria-hidden="true" />}
+              {isReused ? <><span className="node-reuse-label">{tr("Reutilizado", "Reused")}</span><span className="node-reuse-duration">{originalDurationLabel || "—"}</span></> : compactProgressText}
             </span>
             <span
               className="node-progress-value node-progress-value-filled"
               style={{ clipPath: `inset(0 ${100 - nodeProgressFillWidth}% 0 0)` }}
               aria-hidden="true"
             >
-              <Zap aria-hidden="true" />
-              {compactProgressText}
+              {!isReused && <Zap aria-hidden="true" />}
+              {isReused ? <><span className="node-reuse-label">{tr("Reutilizado", "Reused")}</span><span className="node-reuse-duration">{originalDurationLabel || "—"}</span></> : compactProgressText}
             </span>
           </div>}
         </div>

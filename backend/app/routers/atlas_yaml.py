@@ -11,6 +11,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from ..auth import get_current_user
 from ..models.user import User
 from ..schemas.atlas_yaml import (
+    AtlasDesktopLaunchRequest,
+    AtlasDesktopSessionResponse,
     AtlasYamlInspectRequest,
     AtlasYamlInspectResponse,
     AtlasYamlOverwriteRequest,
@@ -19,7 +21,8 @@ from ..schemas.atlas_yaml import (
     AtlasYamlRenderRequest,
     AtlasYamlRenderResponse,
 )
-from ..services import atlas_yaml
+from ..services import atlas_desktop, atlas_yaml
+from ..services.atlas_desktop import AtlasDesktopError
 from ..services.atlas_yaml import AtlasYamlError
 from ..services.local_resource_policy import assert_server_local_resource_allowed
 from ..services.native_dialog import (
@@ -32,6 +35,46 @@ from ..services.native_dialog import (
 )
 
 router = APIRouter(prefix="/api/atlas-yaml", tags=["atlas-yaml"])
+
+
+@router.post("/desktop/launch", response_model=AtlasDesktopSessionResponse)
+def launch_atlas_desktop(
+    payload: AtlasDesktopLaunchRequest,
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    """Launch Atlas in its own external Python/PyQt6 process."""
+    assert_server_local_resource_allowed(
+        user,
+        request,
+        action="abrir la interfaz local de Atlas Generator",
+    )
+    try:
+        return atlas_desktop.launch_atlas_desktop(
+            owner_id=user.id,
+            python_executable=payload.python_executable,
+            yaml_path=payload.yaml_path,
+            workspace_directory=payload.workspace_directory,
+        )
+    except AtlasDesktopError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/desktop/{session_id}", response_model=AtlasDesktopSessionResponse)
+def get_atlas_desktop_status(
+    session_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(
+        user,
+        request,
+        action="consultar la interfaz local de Atlas Generator",
+    )
+    try:
+        return atlas_desktop.atlas_desktop_status(session_id, owner_id=user.id)
+    except AtlasDesktopError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/inspect", response_model=AtlasYamlInspectResponse)

@@ -327,20 +327,23 @@ export function mergeFlowExecutionNodeByKey({
   currentExecutionScopeNodeKeys,
   runtimeResetFloorByNodeKey,
   terminalNodeExecutionsByKey,
+  historicalNodeExecutions = [],
 }: {
   activeFlowExecutionNodeByKey: Map<string, NodeExecution>;
   currentExecutionScopeNodeKeys: Set<string>;
   runtimeResetFloorByNodeKey: Record<string, number>;
   terminalNodeExecutionsByKey: Record<string, NodeExecution>;
+  historicalNodeExecutions?: NodeExecution[];
 }) {
   const merged = new Map<string, NodeExecution>();
-  Object.entries(terminalNodeExecutionsByKey).forEach(([nodeKey, nodeExecution]) => {
+  [...historicalNodeExecutions, ...Object.values(terminalNodeExecutionsByKey)].forEach((nodeExecution) => {
+    const nodeKey = nodeExecution.node_key;
     const resetFloor = runtimeResetFloorByNodeKey[nodeKey];
     if (resetFloor !== undefined && Number(nodeExecution.execution_id ?? 0) <= resetFloor) return;
-    merged.set(nodeKey, nodeExecution);
+    merged.set(nodeKey, preferNewestNodeExecution(merged.get(nodeKey), nodeExecution));
   });
   activeFlowExecutionNodeByKey.forEach((nodeExecution, nodeKey) => {
-    merged.set(nodeKey, nodeExecution);
+    merged.set(nodeKey, preferNewestNodeExecution(merged.get(nodeKey), nodeExecution));
   });
   currentExecutionScopeNodeKeys.forEach((nodeKey) => {
     if (!activeFlowExecutionNodeByKey.has(nodeKey)) merged.delete(nodeKey);

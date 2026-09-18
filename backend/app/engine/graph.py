@@ -14,6 +14,76 @@ from .sensor_contract import (
     SENSOR_WAITING_RETURN_CODE,
     normalize_sensor_output_mode,
 )
+from .email_messages import message_enabled, uses_result_messages
+
+
+def email_result_for_node(
+    node_key: str,
+    edges: Iterable[Edge],
+    statuses: Mapping[str, ExecutionStatus],
+    return_codes: Mapping[str, int | None] | None = None,
+    node_types: Mapping[str, Any] | None = None,
+    node_configs: Mapping[str, Mapping[str, Any]] | None = None,
+) -> str | None:
+    """Result of the connected inputs, not the workflow's unrelated branches.
+
+    Ordinary task errors override OK edges for this opt-in notification policy.
+    Control decisions still gate their selected output; skipped paths alone do
+    not become failures. Follow skipped dependencies only to find a real error.
+    """
+    edges = list(edges)
+    return_codes, node_types, node_configs = return_codes or {}, node_types or {}, node_configs or {}
+    incoming: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    decision_edges = {}
+    for edge in edges:
+        incoming[edge.target_node_key].append((edge.source_node_key, edge.condition))
+        decision_edges[(edge.source_node_key, edge.condition)] = edge
+    resolved: dict[tuple[str, str], str | None] = {}
+
+    def result(key: str, condition: str, visiting: frozenset[str]) -> str | None:
+        if key in visiting:
+            return None
+        lookup = (key, condition)
+        if lookup not in resolved:
+            resolved[lookup] = evaluate(key, condition, visiting)
+        return resolved[lookup]
+
+    def evaluate(key: str, condition: str, visiting: frozenset[str]) -> str | None:
+        status = statuses.get(key)
+        kind = coerce_node_type(node_types[key]) if key in node_types else None
+        code = return_codes.get(key)
+        is_decision = (kind == NodeType.BRANCH and code in {0, 1}) or (
+            kind == NodeType.SENSOR and status != ExecutionStatus.FAILED
+        )
+        if is_decision:
+            edge = decision_edges.get((key, condition))
+            if edge is None:
+                return None
+            # Reuse the existing TRUE/FALSE contract without notifying an
+            # unselected route (FALSE is a valid decision, not a task error).
+            matched = should_node_run(
+                edge.target_node_key, [edge], dict(statuses),
+                parent_return_codes=return_codes,
+                parent_node_types=node_types,
+                parent_node_configs=node_configs,
+            )
+            return "success" if matched else None
+        if status == ExecutionStatus.FAILED:
+            return "failure"
+        if status == ExecutionStatus.SUCCESS:
+            return "success"
+        if status == ExecutionStatus.SKIPPED:
+            ancestors = [result(parent, cond, visiting | {key}) for parent, cond in incoming[key]]
+            return "failure" if "failure" in ancestors else None
+        return None
+
+    parents = incoming[node_key]
+    if not parents:
+        return "success"
+    outcomes = [result(key, condition, frozenset()) for key, condition in parents]
+    if "failure" in outcomes:
+        return "failure"
+    return "success" if "success" in outcomes else None
 
 
 def _build_indegree(
@@ -117,6 +187,16 @@ def should_node_run(
     75). Infrastructure or configuration failures must remain failures and
     must not be presented to downstream nodes as a valid FALSE decision.
     """
+    edges = list(edges)
+    if (
+        node_type is not None
+        and coerce_node_type(node_type) == NodeType.SEND_EMAIL
+        and uses_result_messages(node_config or {})
+    ):
+        outcome = email_result_for_node(
+            node_key, edges, parent_status, parent_return_codes, parent_node_types, parent_node_configs,
+        )
+        return message_enabled(node_config or {}, outcome)
     parents = parents_of(node_key, edges)
     if not parents:
         return True

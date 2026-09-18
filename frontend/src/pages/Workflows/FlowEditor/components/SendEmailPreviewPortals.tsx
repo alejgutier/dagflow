@@ -3,6 +3,8 @@ import { Eye, Mail, X } from "lucide-react";
 
 import { resolveWorkflowParameterTokensInText } from "../nodeConfig/parameters";
 import { emailBodyPreviewDocument } from "../nodeConfig/email";
+import { parseEmailRecipients } from "../../../../lib/corporateEmail";
+import { emailRecipientFields } from "../nodeConfig/emailMessages";
 
 type Translate = (es: string, en: string) => string;
 
@@ -65,6 +67,18 @@ export function SendEmailPreviewPortals({
                   <X className="h-4 w-4" />
                 </button>
               </div>
+              <dl className="max-h-28 shrink-0 overflow-auto border-b border-line px-4 py-2 text-xs text-ink-secondary" aria-label={tr("Destinatarios del correo", "Email recipients")}>
+                {Object.entries(emailRecipientFields(config)).map(([field, value]) => {
+                  const raw = resolveWorkflowParameterTokensInText(Array.isArray(value) ? value.join(", ") : String(value ?? ""), workflowParameters);
+                  if (!raw.trim()) return null;
+                  const parsed = parseEmailRecipients(raw);
+                  const label = field === "to" ? tr("Para", "To") : field === "cc" ? "CC" : "BCC";
+                  return <div key={field} className="flex gap-2 py-0.5">
+                    <dt className="w-8 shrink-0 font-semibold">{label}</dt>
+                    <dd className="min-w-0 break-words">{parsed.errors.length ? raw : parsed.emails.join(", ")}</dd>
+                  </div>;
+                })}
+              </dl>
               <iframe
                 title={tr("Previsualizar correo", "Preview email")}
                 srcDoc={emailBodyPreviewDocument(

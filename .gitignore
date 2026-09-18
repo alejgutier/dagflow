@@ -1,0 +1,53 @@
+.DS_Store
+.env
+.env.local
+*.log
+*.py[cod]
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage/
+
+# Python build/runtime artifacts
+build/
+dist/
+*.egg-info/
+*.whl
+*.tar.gz
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.bootstrap.lock
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+backups/
+logs/
+sample_data/
+workspaces/
+
+# Backend
+backend/.venv/
+backend/__pycache__/
+backend/*.db
+backend/*.db-journal
+backend/backups/
+backend/logs/
+backend/sample_data/
+backend/workspaces/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/coverage/
+frontend/test-results/
+
+# Prepared distribution trees (initialize Git inside the generated folder)
+exports/github/
+exports/kadabra/

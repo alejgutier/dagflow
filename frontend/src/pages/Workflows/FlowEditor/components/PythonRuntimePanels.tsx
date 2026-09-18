@@ -78,8 +78,7 @@ export function PythonTerminalPanel({
   scrollRef,
   tr,
 }: PythonTerminalPanelProps) {
-  const visibleLines = lines.length > 800 ? lines.slice(-800) : lines;
-  const omittedLines = lines.length - visibleLines.length;
+  const visibleLines = lines;
   return (
     <div className={`${className} overflow-hidden rounded-lg border border-slate-800 bg-slate-950 shadow-inner`}>
       <div className="flex min-h-12 items-center justify-between gap-3 border-b border-slate-800 bg-slate-900/95 px-3 py-2">
@@ -122,14 +121,6 @@ export function PythonTerminalPanel({
             )}
           </div>
         </div>
-        {omittedLines > 0 && (
-          <div className="mb-2 text-slate-500">
-            {tr(
-              `${omittedLines} líneas anteriores omitidas para mantener la consola fluida.`,
-              `${omittedLines} earlier lines hidden to keep the console responsive.`,
-            )}
-          </div>
-        )}
         {visibleLines.map((line) => (
           <div
             key={line.id}

@@ -81,7 +81,7 @@ def static_version() -> str:
         init_file.read_text(encoding="utf-8"),
         flags=re.MULTILINE,
     )
-    return match.group(1) if match else "1.0.1"
+    return match.group(1) if match else "1.0.2"
 
 
 def package_version() -> str:

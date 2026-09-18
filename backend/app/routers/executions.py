@@ -41,6 +41,7 @@ from ..schemas.execution import (
     ApprovalRequestRead,
     NodeXComRead,
     ExecutionRead,
+    NodeExecutionRead,
 )
 from ..services.human_approval import (
     decide_approval_request,
@@ -62,6 +63,7 @@ from ..services.failed_execution_recovery import (
     workflow_recovery_policy,
 )
 from ..services.python_operation_recovery import build_python_operation_map
+from ..services.node_reuse import project_reused_node_timings
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
 
@@ -219,7 +221,7 @@ def get_recent_node_execution(
     )
     if not execution:
         raise HTTPException(status_code=404, detail="Node execution not found")
-    return ExecutionDetailRead.model_validate(execution)
+    return project_execution_detail(db, execution)
 
 
 @router.get("/{execution_id}", response_model=ExecutionDetailRead)
@@ -234,8 +236,8 @@ def get_execution(
     return project_execution_detail(db, execution)
 
 
-def project_execution_detail(db: Session, execution: Execution) -> ExecutionDetailRead:
-    """Project an execution with the exact live fields consumed by the canvas."""
+def project_execution_nodes(db: Session, execution: Execution, node_rows: list[NodeExecution]) -> list[NodeExecutionRead]:
+    """Project selected node rows with the same timing and state as REST/SSE."""
     execution_id = int(execution.id)
     runtime_xcom_rows = db.scalars(
         select(NodeXCom)
@@ -262,10 +264,14 @@ def project_execution_detail(db: Session, execution: Execution) -> ExecutionDeta
                 _LOOP_XCOM_KEY_MAP[row.key]
             ] = row.value
     sensor_log_states = _latest_sensor_log_states(db, execution_id)
-    detail = ExecutionDetailRead.model_validate(execution)
-    for node_execution in detail.node_executions:
+    node_reads = [NodeExecutionRead.model_validate(row) for row in node_rows]
+    reused_timings = project_reused_node_timings(db, execution, node_rows, reused_node_keys)
+    for node_execution in node_reads:
         node_execution.node_run_id = node_execution.id
         node_execution.cache_reused = node_execution.node_key in reused_node_keys
+        timing = reused_timings.get(node_execution.id, {})
+        node_execution.reused_duration_ms = timing.get("reused_duration_ms")
+        node_execution.reused_from_execution_id = timing.get("reused_from_execution_id")
         sensor_state, sensor_event_at, sensor_xcom_at = None, None, None
         if node_execution.node_key in sensor_log_states:
             sensor_state, sensor_event_at = sensor_log_states[node_execution.node_key]
@@ -304,6 +310,13 @@ def project_execution_detail(db: Session, execution: Execution) -> ExecutionDeta
             node_execution.status,
             node_execution.progress_percent,
         )
+    return node_reads
+
+
+def project_execution_detail(db: Session, execution: Execution) -> ExecutionDetailRead:
+    """Project an execution with the exact live fields consumed by the canvas."""
+    detail = ExecutionDetailRead.model_validate(execution)
+    detail.node_executions = project_execution_nodes(db, execution, execution.node_executions)
     return detail
 
 

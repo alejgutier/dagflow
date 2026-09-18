@@ -66,6 +66,7 @@ import { StatusBadge } from "../../components/StatusBadge";
 import { PythonOperationMap } from "./PythonOperationMap";
 import { useToast } from "../../components/Toast";
 import { formatDate, formatDuration, parseApiDate } from "../../lib/format";
+import { formatNodeDurationMs } from "../../lib/nodeReuse";
 import { useLanguage } from "../../lib/i18n";
 import { isTunneledAccess, pollInterval } from "../../lib/networkProfile";
 import { friendlyErrorMessage } from "../../lib/errors";
@@ -104,6 +105,12 @@ function shortDuration(start?: string | null, end?: string | null) {
   const minutes = Math.floor(seconds / 60);
   const rest = Math.round(seconds % 60);
   return `${minutes}m ${rest}s`;
+}
+
+function nodeDuration(node: NodeExecution) {
+  return node.cache_reused && node.status === "success"
+    ? formatNodeDurationMs(node.reused_duration_ms) || "—"
+    : shortDuration(node.started_at, node.finished_at);
 }
 
 function formatXComValue(value: NodeXCom["value"]) {
@@ -554,7 +561,7 @@ function executionGraphToFlow({
         status,
         color,
         running,
-        durationLabel: executionNode ? shortDuration(executionNode.started_at, executionNode.finished_at) : "—",
+        durationLabel: executionNode ? nodeDuration(executionNode) : "—",
       },
       style: {
         width: EXECUTION_MAP_NODE_WIDTH,
@@ -768,6 +775,7 @@ function Kpi({
 
 function NodeTimelineRow({
   node,
+  executionIsActive,
   index,
   selected,
   logCount,
@@ -775,6 +783,7 @@ function NodeTimelineRow({
   onSelect,
 }: {
   node: NodeExecution;
+  executionIsActive: boolean;
   index: number;
   selected: boolean;
   logCount: number;
@@ -835,8 +844,9 @@ function NodeTimelineRow({
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-secondary">
           <span className="inline-flex items-center gap-1">
             <Clock3 className="h-3 w-3" />
-            {shortDuration(node.started_at, node.finished_at)}
+            {executionIsActive && node.cache_reused && <T es="Reutilizado ·" en="Reused ·" />} {nodeDuration(node)}
           </span>
+          {executionIsActive && node.cache_reused && node.reused_from_execution_id && <span><T es="Origen" en="Source" /> #{node.reused_from_execution_id}</span>}
           <span>{logCount} <T es={"registros"} en={"records"} /></span>
           {node.return_code !== null && <span>rc={node.return_code}</span>}
           {node.attempt > 1 && <span><T es={"intentar"} en={"attempt"} /> {node.attempt}</span>}
@@ -873,7 +883,7 @@ export function ExecutionDetail() {
   });
   const initialLogs = useQuery({
     queryKey: ["execution", execId, "logs"],
-    queryFn: () => ExecutionsApi.logs(execId, 0, tunneledAccess ? 700 : 2000),
+    queryFn: ({ signal }) => ExecutionsApi.allLogs(execId, undefined, signal),
     enabled: Boolean(execId),
     staleTime: tunneledAccess ? 30_000 : 0,
   });
@@ -985,9 +995,8 @@ export function ExecutionDetail() {
       for (const log of initialLogs.data) byId.set(log.id, log);
       for (const log of current) byId.set(log.id, log);
       const ordered = [...byId.values()].sort((a, b) => a.id - b.id);
-      const retained = ordered.length > 5_000 ? ordered.slice(-5_000) : ordered;
-      seenLogIds.current = new Set(retained.map((log) => log.id));
-      return retained;
+      seenLogIds.current = new Set(ordered.map((log) => log.id));
+      return ordered;
     });
   }, [initialLogs.data]);
 
@@ -998,9 +1007,8 @@ export function ExecutionDetail() {
         if (seenLogIds.current.has(log.id)) return;
         setLogs((prev) => {
           const next = [...prev, log];
-          const retained = next.length > 5_000 ? next.slice(-5_000) : next;
-          seenLogIds.current = new Set(retained.map((item) => item.id));
-          return retained;
+          seenLogIds.current.add(log.id);
+          return next;
         });
         requestAnimationFrame(() => {
           logsBoxRef.current?.scrollTo({ top: logsBoxRef.current.scrollHeight });
@@ -1243,10 +1251,7 @@ export function ExecutionDetail() {
     [logSearch, logs, selectedNode, showErrorLogsOnly, showOnlySelectedLogs],
   );
   const terminalLogs = useMemo(() => foldTerminalLogs(visibleLogs), [visibleLogs]);
-  const renderedTerminalLogs = useMemo(() => {
-    const limit = logsFullscreen ? 1_600 : 800;
-    return terminalLogs.length > limit ? terminalLogs.slice(-limit) : terminalLogs;
-  }, [logsFullscreen, terminalLogs]);
+  const renderedTerminalLogs = terminalLogs;
   const maxDurationMs = useMemo(
     () => Math.max(...orderedNodes.map((node) => msBetween(node.started_at, node.finished_at)), 0),
     [orderedNodes],
@@ -1400,15 +1405,6 @@ export function ExecutionDetail() {
             </div>
           ) : (
             <>
-              {renderedTerminalLogs.length < terminalLogs.length && (
-                <div className="px-1 py-1 text-slate-500">
-                  {terminalLogs.length - renderedTerminalLogs.length}{" "}
-                  {tr(
-                    "líneas anteriores omitidas en pantalla; siguen disponibles en la descarga.",
-                    "earlier lines hidden on screen; they remain available in the download.",
-                  )}
-                </div>
-              )}
               {renderedTerminalLogs.map((log) => (
               <button
                 type="button"
@@ -1534,8 +1530,8 @@ export function ExecutionDetail() {
                   <div className="mt-0.5 text-xs text-ink-secondary">
                     {approval.node_name}
                     {approval.expires_at
-                      ? ` · ${tr("vence", "expires")} ${formatDate(approval.expires_at, language)}`
-                      : ` · ${tr("sin vencimiento", "no timeout")}`}
+                      ? <> · {tr("vence", "expires")} {formatDate(approval.expires_at, language)}</>
+                      : <> · {tr("sin vencimiento", "no timeout")}</>}
                   </div>
                 </div>
               </div>
@@ -1838,6 +1834,7 @@ export function ExecutionDetail() {
                 <NodeTimelineRow
                   key={node.id}
                   node={node}
+                  executionIsActive={isLive}
                   index={index}
                   selected={selectedNode?.node_key === node.node_key}
                   logCount={logCountsByNode.get(node.node_key) ?? 0}

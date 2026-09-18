@@ -197,7 +197,7 @@ export function CanvasZoomControls({
   }, [presetsOpen]);
 
   return (
-    <Panel position="bottom-left" className="!m-4">
+    <Panel position="bottom-left" className="canvas-navigation-panel !m-4">
       <div
         ref={controlsRef}
         className="canvas-zoom-controls nodrag nopan nowheel"

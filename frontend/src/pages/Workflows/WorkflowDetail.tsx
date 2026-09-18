@@ -133,6 +133,9 @@ function hydrateWorkflowEditorBootstrap(
 ) {
   const workflowId = payload.workflow.id;
   qc.setQueryData(["workflow", workflowId], payload.workflow);
+  if (payload.node_executions) {
+    qc.setQueryData(["workflow-node-runtime", workflowId], payload.node_executions);
+  }
   qc.setQueryData<Execution[]>(["workflow-executions", workflowId], (current) => {
     if (!current?.length) return payload.executions;
     const currentById = new Map(current.map((execution) => [execution.id, execution]));
@@ -309,6 +312,7 @@ export function WorkflowDetail() {
         (current ?? []).filter((execution) => execution.id !== deleted.id),
       );
       qc.invalidateQueries({ queryKey: ["executions"] });
+      qc.invalidateQueries({ queryKey: ["workflow-node-runtime", wfId] });
       qc.invalidateQueries({ queryKey: ["workflow-sensor-outputs", wfId] });
       qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
       qc.invalidateQueries({ queryKey: ["recent-executions"] });

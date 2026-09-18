@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IntegrationConnectionsApi, SchedulesApi } from "../../lib/api";
 import { useToast } from "../../components/Toast";
 import { friendlyErrorMessage } from "../../lib/errors";
+import { BOGOTA_TIME_ZONE_LABEL } from "../../lib/bogotaTime";
 import type {
   IntegrationConnection,
   Schedule,
@@ -483,7 +484,9 @@ export function ScheduleForm({
       {form.frequency !== "once" && form.frequency !== "cron" && (
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="label"><T es={"Hora del día"} en={"time of day"} /></label>
+            <label className="label">
+              <T es={"Hora del día"} en={"Time of day"} /> · {BOGOTA_TIME_ZONE_LABEL}
+            </label>
             <input
               type="time"
               className="input mt-1"
@@ -531,7 +534,9 @@ export function ScheduleForm({
 
       {form.frequency === "once" && (
         <div>
-          <label className="label"><T es={"Fecha y hora"} en={"Date and time"} /></label>
+          <label className="label">
+            <T es={"Fecha y hora"} en={"Date and time"} /> · {BOGOTA_TIME_ZONE_LABEL}
+          </label>
           <input
             type="datetime-local"
             className="input mt-1"
@@ -545,7 +550,9 @@ export function ScheduleForm({
       {form.frequency === "cron" && (
         <div className="space-y-3 rounded-xl border border-line bg-bg-hover/30 p-3">
           <div>
-            <label className="label"><T es={"Recurrencia personalizada"} en={"Custom recurrence"} /></label>
+            <label className="label">
+              <T es={"Recurrencia personalizada"} en={"Custom recurrence"} /> · {BOGOTA_TIME_ZONE_LABEL}
+            </label>
             <select
               className="input mt-1"
               value={cron.mode}

@@ -226,6 +226,31 @@ def referenced_xcom_node_keys(value: Any) -> set[str]:
     return set()
 
 
+def referenced_xcom_refs(value: Any) -> set[tuple[str, str]]:
+    """Return concrete ``(node_key, key)`` references found in a config."""
+    if isinstance(value, str):
+        refs = {
+            (match.group(1), match.group(2) or "return_code")
+            for match in _XCOM_REF_PATTERN.finditer(value)
+        }
+        refs.update(
+            (match.group(1), _SENSOR_ALIAS_LIST_KEYS[match.group(2)])
+            for match in _SENSOR_ALIAS_REF_PATTERN.finditer(value)
+        )
+        return refs
+    if isinstance(value, (list, tuple)):
+        refs: set[tuple[str, str]] = set()
+        for item in value:
+            refs.update(referenced_xcom_refs(item))
+        return refs
+    if isinstance(value, dict):
+        refs: set[tuple[str, str]] = set()
+        for item in value.values():
+            refs.update(referenced_xcom_refs(item))
+        return refs
+    return set()
+
+
 def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None) -> dict[tuple[str, str], Any]:
     rows = db.scalars(
         select(NodeXCom).where(NodeXCom.execution_id == execution_id)
@@ -233,6 +258,17 @@ def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None
     values = {(row.node_key, row.key): row.value for row in rows}
     if workflow_id is None:
         return values
+
+    # Once a producer has a row in this execution, its current outputs are
+    # authoritative. Never fill a missing key with stale data from an older
+    # run (for example an old output_path after a Python Script stopped
+    # publishing a DataFrame).
+    current_node_keys = set(
+        db.scalars(
+            select(NodeExecution.node_key)
+            .where(NodeExecution.execution_id == execution_id)
+        ).all()
+    )
 
     historical_rows = db.execute(
         select(NodeXCom)
@@ -248,6 +284,8 @@ def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None
         .order_by(Execution.id.desc(), NodeXCom.created_at.desc())
     ).scalars().all()
     for row in historical_rows:
+        if row.node_key in current_node_keys:
+            continue
         values.setdefault((row.node_key, row.key), row.value)
     return values
 
@@ -267,6 +305,19 @@ def resolve_xcom_references(
         effective_key = key or "return_code"
         ref = (node_key, effective_key)
         if ref not in xcoms:
+            current_source = db.scalar(
+                select(NodeExecution)
+                .where(NodeExecution.execution_id == execution_id)
+                .where(NodeExecution.node_key == node_key)
+                .order_by(NodeExecution.id.desc())
+                .limit(1)
+            )
+            if current_source is not None and effective_key == "output_path":
+                raise XComResolutionError(
+                    f"Node '{node_key}' finished without publishing 'output_path' in execution "
+                    f"#{execution_id}. If it is a Python Script, call "
+                    "publish_dataframe(result) before using it as a DataFrame source."
+                )
             raise XComResolutionError(
                 f"XCom '{node_key}.{effective_key}' was not found in execution #{execution_id}"
             )

@@ -8,6 +8,7 @@ import type { EdgeIn, NodeType } from "../../../lib/types";
 import { isEtlNodeType, nodeProducesDataset } from "./nodeContracts";
 import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import { unsafeEmailAttachmentExtension } from "./nodeConfig/email";
+import { enabledEmailConfigs } from "./nodeConfig/emailMessages";
 
 interface SfNodeData {
   label: string;
@@ -67,8 +68,9 @@ function referencedXcomNodeKeys(value: unknown): Set<string> {
   return new Set();
 }
 
-function xcomReferenceConfigForNode(data: SfNodeData): Record<string, unknown> {
+function xcomReferenceConfigForNode(data: SfNodeData): unknown {
   const config = data.config ?? {};
+  if (data.type === "send_email") return enabledEmailConfigs(config);
   if (data.type !== "super_node") return config;
   return Object.fromEntries(
     Object.entries(config).filter(([key]) => !["internal_nodes", "internal_edges", "internal_notes"].includes(key)),
@@ -368,7 +370,9 @@ export function validateFlowGraph({
     ) {
       issues.push({
         severity: "error",
-        code: "conditional_node_invalid_output_condition",
+        code: sourceData?.type === "sensor"
+          ? "sensor_invalid_output_condition"
+          : "conditional_node_invalid_output_condition",
         edge_key: key,
         node_key: edge.source,
         message: `La conexión ${key} debe usar una salida explícita del nodo.`,
@@ -522,64 +526,69 @@ export function validateFlowGraph({
       });
     }
     if (data.type === "send_email") {
-      const missing = ["to", "subject"].filter((key) => isBlank(config[key]));
-      const hasBodyTable = Array.isArray(config.body_table_node_keys)
-        ? config.body_table_node_keys.length > 0
-        : !isBlank(config.body_table_node_keys);
-      if (isBlank(config.body) && !hasBodyTable) missing.push("body");
-      if (missing.length > 0) {
-        issues.push({
-          severity: "error",
-          code: "send_email_incomplete",
-          node_key: node.id,
-          message: `El nodo '${name}' necesita: ${missing.join(", ")}.`,
-        });
-      }
-      const recipientFields = [
-        ["to", "destinatarios"],
-        ["cc", "CC"],
-        ["hidden_recipients", "BCC"],
-        ["bcc", "BCC"],
-      ] as const;
-      const recipientValues: Array<string | string[] | null | undefined> = [];
-      for (const [key, label] of recipientFields) {
-        const value = config[key];
-        const normalizedValue = Array.isArray(value) ? value.map(String) : value == null ? undefined : String(value);
-        recipientValues.push(normalizedValue);
-        const parsed = parseEmailRecipients(normalizedValue);
-        for (const error of parsed.errors) {
+      const messages = enabledEmailConfigs(config);
+      if (!messages.length) issues.push({ severity: "error", code: "send_email_incomplete", node_key: node.id,
+        message: `El nodo '${name}' necesita al menos un mensaje habilitado: éxito o fallo.` });
+      for (const config of messages) {
+        const missing = ["to", "subject"].filter((key) => isBlank(config[key]));
+        const hasBodyTable = Array.isArray(config.body_table_node_keys)
+          ? config.body_table_node_keys.length > 0
+          : !isBlank(config.body_table_node_keys);
+        if (isBlank(config.body) && !hasBodyTable) missing.push("body");
+        if (missing.length > 0) {
           issues.push({
             severity: "error",
-            code: "send_email_invalid_recipient",
+            code: "send_email_incomplete",
             node_key: node.id,
-            message: `El nodo '${name}' tiene ${label} inválido: ${error}`,
+            message: `El nodo '${name}' necesita: ${missing.join(", ")}.`,
           });
         }
-      }
-      const localAttachments = Array.isArray(config.attachments)
-        ? config.attachments.map(String).map((item) => item.trim()).filter(Boolean)
-        : String(config.attachments ?? "").split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
-      const generatedAttachmentKeys = [config.attachment_node_keys, config.html_attachment_node_keys]
-        .some((value) => Array.isArray(value) ? value.length > 0 : !isBlank(value));
-      const configuredAttachments = localAttachments.length > 0 || generatedAttachmentKeys ||
-        config.auto_attach_upstream_html === true || config.auto_attach_flow_html === true;
-      const unsafeAttachment = localAttachments.find((path) => unsafeEmailAttachmentExtension(path));
-      if (unsafeAttachment) {
-        issues.push({
-          severity: "error",
-          code: "send_email_unsafe_attachment",
-          node_key: node.id,
-          message: `El nodo '${name}' contiene un adjunto local bloqueado por seguridad: ${unsafeAttachment}.`,
-        });
-      }
-      const blockedRecipients = emailsOutsideAttachmentSafeDomains(recipientValues);
-      if (configuredAttachments && blockedRecipients.length > 0) {
-        issues.push({
-          severity: "error",
-          code: "send_email_external_attachments",
-          node_key: node.id,
-          message: `El nodo '${name}' tiene adjuntos y destinatarios fuera de ${ATTACHMENT_SAFE_EMAIL_DOMAINS.map((domain) => `@${domain}`).join(", ")}. Por seguridad, quita los adjuntos o envia sin dominios externos.`,
-        });
+        const recipientFields = [
+          ["to", "destinatarios"],
+          ["cc", "CC"],
+          ["hidden_recipients", "BCC"],
+          ["bcc", "BCC"],
+        ] as const;
+        const recipientValues: Array<string | string[] | null | undefined> = [];
+        for (const [key, label] of recipientFields) {
+          const value = config[key];
+          const normalizedValue = Array.isArray(value) ? value.map(String) : value == null ? undefined : String(value);
+          recipientValues.push(normalizedValue);
+          const parsed = parseEmailRecipients(normalizedValue);
+          for (const error of parsed.errors) {
+            issues.push({
+              severity: "error",
+              code: "send_email_invalid_recipient",
+              node_key: node.id,
+              message: `El nodo '${name}' tiene ${label} inválido: ${error}`,
+            });
+          }
+        }
+        const localAttachments = Array.isArray(config.attachments)
+          ? config.attachments.map(String).map((item) => item.trim()).filter(Boolean)
+          : String(config.attachments ?? "").split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
+        const generatedAttachmentKeys = [config.attachment_node_keys, config.html_attachment_node_keys]
+          .some((value) => Array.isArray(value) ? value.length > 0 : !isBlank(value));
+        const configuredAttachments = localAttachments.length > 0 || generatedAttachmentKeys ||
+          config.auto_attach_upstream_html === true || config.auto_attach_flow_html === true;
+        const unsafeAttachment = localAttachments.find((path) => unsafeEmailAttachmentExtension(path));
+        if (unsafeAttachment) {
+          issues.push({
+            severity: "error",
+            code: "send_email_unsafe_attachment",
+            node_key: node.id,
+            message: `El nodo '${name}' contiene un adjunto local bloqueado por seguridad: ${unsafeAttachment}.`,
+          });
+        }
+        const blockedRecipients = emailsOutsideAttachmentSafeDomains(recipientValues);
+        if (configuredAttachments && blockedRecipients.length > 0) {
+          issues.push({
+            severity: "error",
+            code: "send_email_external_attachments",
+            node_key: node.id,
+            message: `El nodo '${name}' tiene adjuntos y destinatarios fuera de ${ATTACHMENT_SAFE_EMAIL_DOMAINS.map((domain) => `@${domain}`).join(", ")}. Por seguridad, quita los adjuntos o envia sin dominios externos.`,
+          });
+        }
       }
     }
     if (data.type === "sub_workflow") {

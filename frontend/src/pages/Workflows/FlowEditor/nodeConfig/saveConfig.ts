@@ -6,6 +6,7 @@ import { normalizeSensorIngestionMode, normalizeSensorOutputMode } from "./senso
 import { SENSOR_STATS_DATE_CONFIG_VERSION } from "../flowNodeConfig";
 import { normalizeNodeOrchestratorStepSnapshots } from "../../../../lib/nodeOrchestratorPlan";
 import { normalizedQueryLzTimeoutConfig } from "./queryLzTimeout";
+import { emailResultMessage, normalizeEmailMessage } from "./emailMessages";
 
 export const SENSOR_CONTROL_RESUME_POLICIES = new Set([
   "manual",
@@ -126,6 +127,7 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
       config: {
         ...cleaned.config,
         operation: cleaned.config.operation ?? "migrate_to_cdp",
+        process_zone: cleaned.config.process_zone ?? "proceso",
         partition_mode: cleaned.config.partition_mode ?? "none",
         fmt: cleaned.config.fmt ?? "parquet",
         strategy: cleaned.config.strategy ?? "multiple",
@@ -282,6 +284,14 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
       attachment_node_keys: attachmentNodeKeys,
       body_table_node_keys: [...new Set(bodyTableNodeKeys)],
       auto_attach_upstream_html: false,
+      ...(cleaned.config.result_messages || cleaned.config.message_mode === "by_result" ? {
+        message_mode: cleaned.config.message_mode === "by_result" ? "by_result" : "single",
+        share_recipients: cleaned.config.share_recipients !== false,
+        result_messages: Object.fromEntries((["success", "failure"] as const).map((outcome) => {
+          const message = emailResultMessage(cleaned.config, outcome);
+          return [outcome, { ...normalizeEmailMessage(message), enabled: message.enabled === true }];
+        })),
+      } : {}),
     },
   };
 }

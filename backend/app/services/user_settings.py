@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -120,9 +121,11 @@ def effective_settings_for_owner(db: Session | None, owner_id: int | None) -> di
 def _cache_root_is_writable(root: Path) -> bool:
     try:
         root.mkdir(parents=True, exist_ok=True)
-        probe = root / ".dagflow_cache_probe.tmp"
-        probe.write_bytes(b"ok")
-        probe.unlink(missing_ok=True)
+        # Independent workers must not remove each other's write probe and
+        # incorrectly fall back to a different cache directory.
+        with tempfile.NamedTemporaryFile(prefix=".dagflow_cache_probe-", suffix=".tmp", dir=root) as probe:
+            probe.write(b"ok")
+            probe.flush()
         return True
     except OSError:
         return False

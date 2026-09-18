@@ -530,7 +530,7 @@ export function useQueryLzController({
     };
 
     setQueryLzRunStreamError(null);
-    ExecutionsApi.logs(queryLzRunExecutionId, 0, 1000)
+    ExecutionsApi.allLogs(queryLzRunExecutionId)
       .then((logs) => {
         if (cancelled) return;
         logs.forEach(applyLog);

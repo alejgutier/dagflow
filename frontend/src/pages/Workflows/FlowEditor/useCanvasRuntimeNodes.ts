@@ -23,6 +23,7 @@ import {
   sensorVisualStatusFromSummary,
 } from "./executionState";
 import type { SfNodeData } from "./flowEditorTypes";
+import { canvasNodeReuseData } from "../../../lib/nodeReuse";
 
 interface FlowNodeTimingInput {
   nodeId: string;
@@ -47,6 +48,7 @@ interface UseCanvasRuntimeNodesParams {
   superNodeNodes: Node[];
   graphIssues: GraphIssue[];
   flowExecutionNodeByKey: Map<string, NodeExecution>;
+  activeReuseExecutionIds: ReadonlySet<number>;
   etlRuntimeStateByNode: Map<string, EtlNodeRuntimeState>;
   runtimeResetFloorByNodeKey: Record<string, number>;
   localRuntimeResetNodeKeys: Set<string>;
@@ -127,6 +129,7 @@ export function useCanvasRuntimeNodes({
   superNodeNodes,
   graphIssues,
   flowExecutionNodeByKey,
+  activeReuseExecutionIds,
   etlRuntimeStateByNode,
   runtimeResetFloorByNodeKey,
   localRuntimeResetNodeKeys,
@@ -269,6 +272,7 @@ export function useCanvasRuntimeNodes({
         data: {
           ...visualBaseData,
           compact: true,
+          ...canvasNodeReuseData(activeRunPendingForNode ? undefined : nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
           runtime_hydrating: runtimeHydrating || undefined,
           runtime_reset_active: localRuntimeResetActive ? true : undefined,
           ...(nodeData.type === "sensor"
@@ -369,6 +373,7 @@ export function useCanvasRuntimeNodes({
     previousNodesByIdRef.current = new Map(sharedNodes.map((node) => [node.id, node]));
     return sharedNodes;
   }, [
+    activeReuseExecutionIds,
     currentExecutionPendingNodeKeys,
     etlRuntimeStateByNode,
     etlSchemaByNodeId,
@@ -436,6 +441,7 @@ export function useCanvasRuntimeNodes({
           data: {
             ...visualBaseData,
             compact: true,
+            ...canvasNodeReuseData(nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
             runtime_reset_active: localRuntimeResetActive ? true : undefined,
             validation_status: "valid",
             validation_message: nodeExecutionErrorMessage ?? undefined,
@@ -494,7 +500,7 @@ export function useCanvasRuntimeNodes({
       );
       return sharedNodes;
     },
-    [executionClockTick, flowExecutionNodeByKey, resolveFlowNodeTiming, superNodeNodes],
+    [activeReuseExecutionIds, executionClockTick, flowExecutionNodeByKey, resolveFlowNodeTiming, runtimeResetFloorByNodeKey, superNodeNodes],
   );
 
   return { nodesWithValidation, superNodeNodesWithValidation };

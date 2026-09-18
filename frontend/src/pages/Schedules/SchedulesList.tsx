@@ -26,7 +26,15 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
 import { PageLoading } from "../../components/PageLoading";
 import { ScheduleForm } from "./ScheduleForm";
-import { describeFrequency, formatDate } from "../../lib/format";
+import { describeFrequency } from "../../lib/format";
+import {
+  BOGOTA_TIME_ZONE_LABEL,
+  bogotaDayKey,
+  bogotaTimeLabel,
+  bogotaTodayCivilDate,
+  civilDateTimeFromBogotaNow,
+  formatBogotaDate,
+} from "../../lib/bogotaTime";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { isTunneledAccess } from "../../lib/networkProfile";
 import { useToast } from "../../components/Toast";
@@ -53,24 +61,24 @@ const MONTHS_ES = [
 const WEEKDAYS_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 
 function startOfMonth(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
 }
 
 function endOfMonth(date: Date) {
-  return new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59, 999);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0, 23, 59, 59, 999));
 }
 
 function addMonths(date: Date, amount: number) {
-  return new Date(date.getFullYear(), date.getMonth() + amount, 1);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + amount, 1));
 }
 
 function toApiDate(date: Date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  const ss = String(date.getSeconds()).padStart(2, "0");
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(date.getUTCDate()).padStart(2, "0");
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mm = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
   return `${y}-${m}-${d}T${hh}:${mm}:${ss}`;
 }
 
@@ -108,10 +116,10 @@ function slugify(name: string): string {
 }
 
 function defaultBackfillWindow() {
-  const end = new Date();
-  end.setSeconds(0, 0);
+  const end = civilDateTimeFromBogotaNow();
+  end.setUTCSeconds(0, 0);
   const start = new Date(end);
-  start.setDate(start.getDate() - 7);
+  start.setUTCDate(start.getUTCDate() - 7);
   return {
     start: toLocalInputValue(start),
     end: toLocalInputValue(end),
@@ -119,24 +127,24 @@ function defaultBackfillWindow() {
 }
 
 function dayKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
 }
 
 function monthGridDays(month: Date) {
   const first = startOfMonth(month);
   const last = endOfMonth(month);
-  const startOffset = (first.getDay() + 6) % 7;
+  const startOffset = (first.getUTCDay() + 6) % 7;
   const gridStart = new Date(first);
-  gridStart.setDate(first.getDate() - startOffset);
-  const endOffset = 6 - ((last.getDay() + 6) % 7);
+  gridStart.setUTCDate(first.getUTCDate() - startOffset);
+  const endOffset = 6 - ((last.getUTCDay() + 6) % 7);
   const gridEnd = new Date(last);
-  gridEnd.setDate(last.getDate() + endOffset);
+  gridEnd.setUTCDate(last.getUTCDate() + endOffset);
 
   const days: Date[] = [];
   const cursor = new Date(gridStart);
   while (cursor <= gridEnd) {
     days.push(new Date(cursor));
-    cursor.setDate(cursor.getDate() + 1);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return days;
 }
@@ -172,10 +180,7 @@ function eventKindLabel(kind: ScheduleCalendarEvent["kind"]) {
 }
 
 function eventTime(value: string) {
-  return new Date(value).toLocaleTimeString("es-CO", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return bogotaTimeLabel(value);
 }
 
 function groupDayEvents(events: ScheduleCalendarEvent[]) {
@@ -190,7 +195,7 @@ function groupDayEvents(events: ScheduleCalendarEvent[]) {
         .reverse()
         .find((event) => event.execution_id !== null);
       return {
-        id: `${dayKey(new Date(sorted[0].starts_at))}-${workflowId}`,
+        id: `${bogotaDayKey(sorted[0].starts_at)}-${workflowId}`,
         workflow_id: workflowId,
         workflow_name: sorted[0].workflow_name,
         starts_at: sorted[0].starts_at,
@@ -411,11 +416,11 @@ function VisualCalendar({
 }) {
   const tr = useTr();
   const days = monthGridDays(month);
-  const currentMonth = month.getMonth();
-  const todayKey = dayKey(new Date());
+  const currentMonth = month.getUTCMonth();
+  const todayKey = dayKey(bogotaTodayCivilDate());
   const eventsByDay = new Map<string, ScheduleCalendarEvent[]>();
   for (const event of events) {
-    const key = dayKey(new Date(event.starts_at));
+    const key = bogotaDayKey(event.starts_at);
     eventsByDay.set(key, [...(eventsByDay.get(key) ?? []), event]);
   }
 
@@ -426,10 +431,13 @@ function VisualCalendar({
           <div className="flex items-center gap-2">
             <CalendarDays className="h-4 w-4 text-brand-400" />
             <h2 className="text-sm font-semibold text-ink-primary">
-              {MONTHS_ES[month.getMonth()]} {month.getFullYear()}
+              {MONTHS_ES[month.getUTCMonth()]} {month.getUTCFullYear()}
             </h2>
           </div>
           <CalendarLegend />
+          <span className="rounded-full border border-line bg-bg-hover px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
+            {BOGOTA_TIME_ZONE_LABEL}
+          </span>
         </div>
         <div className="flex items-center gap-1">
           <button className="btn-ghost" onClick={onPrev} title={tr("Mes anterior", "Previous month")}>
@@ -457,7 +465,7 @@ function VisualCalendar({
             a.starts_at.localeCompare(b.starts_at),
           );
           const workflowGroups = groupDayEvents(dayEvents);
-          const isMuted = day.getMonth() !== currentMonth;
+          const isMuted = day.getUTCMonth() !== currentMonth;
           const isToday = key === todayKey;
           return (
             <div
@@ -478,7 +486,7 @@ function VisualCalendar({
                         : "text-ink-secondary")
                   }
                 >
-                  {day.getDate()}
+                  {day.getUTCDate()}
                 </span>
                 {workflowGroups.length > 3 && (
                   <span className="text-[10px] text-ink-muted">
@@ -508,7 +516,7 @@ export function SchedulesList() {
   const qc = useQueryClient();
   const toast = useToast();
   const tunneledAccess = isTunneledAccess();
-  const [month, setMonth] = useState(startOfMonth(new Date()));
+  const [month, setMonth] = useState(startOfMonth(bogotaTodayCivilDate()));
   const [view, setView] = useState<"calendar" | "list">(() =>
     tunneledAccess ? "list" : "calendar",
   );
@@ -785,7 +793,7 @@ export function SchedulesList() {
             events={calendarEvents.data ?? []}
             onPrev={() => setMonth((value) => addMonths(value, -1))}
             onNext={() => setMonth((value) => addMonths(value, 1))}
-            onToday={() => setMonth(startOfMonth(new Date()))}
+            onToday={() => setMonth(startOfMonth(bogotaTodayCivilDate()))}
             onSelectGroup={setSelectedGroup}
           />
         </div>
@@ -843,8 +851,8 @@ export function SchedulesList() {
                   </td>
                   <td className="table-td">{wfsById[s.workflow_id]?.name ?? tr(`flujo ${s.workflow_id}`, `${s.workflow_id} flow`)}</td>
                   <td className="table-td text-ink-secondary">{describeFrequency(s)}</td>
-                  <td className="table-td text-ink-secondary">{formatDate(s.last_run_at)}</td>
-                  <td className="table-td text-ink-secondary">{formatDate(s.next_run_at)}</td>
+                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.last_run_at)}</td>
+                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.next_run_at)}</td>
                   <td className="table-td text-right">
                     <button
                       className="btn-ghost text-emerald-600 hover:bg-emerald-500/10"

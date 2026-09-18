@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  AppWindow,
+  Check,
   ChevronDown,
   ChevronRight,
   CheckCircle2,
@@ -17,15 +19,23 @@ import {
   SlidersHorizontal,
   type LucideIcon,
   Trash2,
+  X,
 } from "lucide-react";
 
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { AtlasYamlApi } from "../../../lib/api";
-import type { AtlasYamlFeature, AtlasYamlInspect, AtlasYamlModule } from "../../../lib/types";
+import type {
+  AtlasDesktopSession,
+  AtlasDesktopYamlCandidate,
+  AtlasYamlFeature,
+  AtlasYamlInspect,
+  AtlasYamlModule,
+} from "../../../lib/types";
 
 type Tr = (es: string, en: string) => string;
 
 interface AtlasYamlConfigProps {
+  sessionKey: string;
   config: Record<string, unknown>;
   setCfg: (key: string, value: unknown) => void;
   workflowParameters: Record<string, unknown>;
@@ -114,6 +124,10 @@ function downloadYaml(fileName: string, yamlText: string) {
 
 function formatAtlasCount(value: number) {
   return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(value);
+}
+
+function atlasCandidateKey(candidate: AtlasDesktopYamlCandidate) {
+  return `${candidate.path}:${candidate.modified_at}:${candidate.bytes}`;
 }
 
 function atlasFeatureEnabled(
@@ -420,10 +434,12 @@ function ConfigObjectEditor({
 }
 
 export function AtlasYamlConfig({
+  sessionKey,
   config,
   setCfg,
   tr,
 }: AtlasYamlConfigProps) {
+  const desktopTr = useTr();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [yamlData, setYamlData] = useState<AtlasYamlInspect | null>(null);
   const [loading, setLoading] = useState(false);
@@ -436,6 +452,24 @@ export function AtlasYamlConfig({
   const [featureDraftError, setFeatureDraftError] = useState<string | null>(null);
   const [structureSearch, setStructureSearch] = useState("");
   const [overwriteConfirmOpen, setOverwriteConfirmOpen] = useState(false);
+  const [launchingAtlas, setLaunchingAtlas] = useState(false);
+  const [atlasSession, setAtlasSession] = useState<AtlasDesktopSession | null>(() => {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(`dagflow:atlas:${sessionKey}`) || "null");
+      return saved?.session_id && Array.isArray(saved.yaml_candidates) ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [atlasDesktopError, setAtlasDesktopError] = useState<string | null>(atlasSession?.error || null);
+  const [dismissedCandidates, setDismissedCandidates] = useState<Set<string>>(() => {
+    try {
+      const saved = JSON.parse(window.sessionStorage.getItem(`dagflow:atlas:${sessionKey}:dismissed`) || "[]");
+      return new Set(Array.isArray(saved) ? saved.filter((value) => typeof value === "string") : []);
+    } catch {
+      return new Set();
+    }
+  });
   const lastInspectedKey = useRef("");
 
   const yamlPath = String(config.yaml_path ?? "");
@@ -448,9 +482,9 @@ export function AtlasYamlConfig({
   const configureAutoJoin =
     config.configure_auto_join === true ||
     (config.configure_auto_join === undefined && hasText(autoJoin.output_table ?? config.auto_join_output_table));
-  const selectedModules = asStringArray(config.selected_modules);
-  const selectedFeatures = asSelectedFeatures(config.selected_features);
-  const featureOverrides = asFeatureOverrides(config.feature_overrides);
+  const selectedModules = useMemo(() => asStringArray(config.selected_modules), [config.selected_modules]);
+  const selectedFeatures = useMemo(() => asSelectedFeatures(config.selected_features), [config.selected_features]);
+  const featureOverrides = useMemo(() => asFeatureOverrides(config.feature_overrides), [config.feature_overrides]);
   const moduleNames = useMemo(() => yamlData?.modules.map((module) => module.name) ?? [], [yamlData]);
   const changedFeatureCount = Object.values(featureOverrides).reduce(
     (count, features) => count + Object.keys(features).length,
@@ -462,6 +496,10 @@ export function AtlasYamlConfig({
     changedFeatureCount > 0;
 
   const selectedFeatureData = findFeature(yamlData, selectedModule, selectedFeature);
+  const pendingAtlasYaml = useMemo(
+    () => atlasSession?.yaml_candidates.find((candidate) => !dismissedCandidates.has(atlasCandidateKey(candidate))) ?? null,
+    [atlasSession, dismissedCandidates],
+  );
 
   useEffect(() => {
     if (!yamlData || selectedModule) return;
@@ -513,9 +551,11 @@ export function AtlasYamlConfig({
           `YAML loaded: ${data.module_count} module(s), ${data.feature_count} feature(s).`,
         ),
       );
+      return data;
     } catch (err: any) {
       setYamlData(null);
       setError(err?.response?.data?.detail ?? err?.message ?? tr("No se pudo leer el YAML.", "Could not read the YAML."));
+      return null;
     } finally {
       setLoading(false);
     }
@@ -543,8 +583,101 @@ export function AtlasYamlConfig({
     return () => window.clearTimeout(timer);
   }, [inspect, yamlPath, yamlTextOverride]);
 
-  const pickYaml = () => {
+  useEffect(() => {
+    try {
+      const key = `dagflow:atlas:${sessionKey}`;
+      if (atlasSession) window.sessionStorage.setItem(key, JSON.stringify(atlasSession));
+      else window.sessionStorage.removeItem(key);
+      window.sessionStorage.setItem(`${key}:dismissed`, JSON.stringify([...dismissedCandidates]));
+    } catch {
+      // Storage is optional; an open inspector still tracks the session.
+    }
+  }, [atlasSession, dismissedCandidates, sessionKey]);
+
+  useEffect(() => {
+    const sessionId = atlasSession?.session_id;
+    if (!sessionId || !atlasSession.running) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const next = await AtlasYamlApi.desktopStatus(sessionId);
+        if (cancelled) return;
+        setAtlasSession(next);
+        setAtlasDesktopError(next.error || null);
+        if (next.running) timer = window.setTimeout(poll, 1_250);
+      } catch (err: any) {
+        if (cancelled) return;
+        if (err?.response?.status === 404) {
+          setAtlasSession(null);
+          setAtlasDesktopError(desktopTr("La sesión de Atlas terminó. Puedes volver a abrirla.", "The Atlas session ended. You can open it again."));
+          return;
+        }
+        setAtlasDesktopError(
+          err?.response?.data?.detail ??
+            err?.message ??
+            desktopTr("No se pudo consultar el estado de Atlas.", "Could not check Atlas status."),
+        );
+        timer = window.setTimeout(poll, 3_000);
+      }
+    };
+    timer = window.setTimeout(poll, 800);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [atlasSession?.running, atlasSession?.session_id, desktopTr]);
+
+  const pickYaml = async () => {
+    setAtlasDesktopError(null);
+    try {
+      const selected = await AtlasYamlApi.pickFile(yamlPath || atlasSession?.watch_directory || null);
+      if (selected.path) {
+        await useAtlasYaml({ path: selected.path, modified_at: "", bytes: 0, created: false });
+        return;
+      }
+      if (selected.cancelled) return;
+    } catch {
+      // A browser connected to a remote Dagflow server cannot open a server-side
+      // native picker. Fall back to the browser upload in that case.
+    }
     fileInputRef.current?.click();
+  };
+
+  const launchAtlas = async () => {
+    setLaunchingAtlas(true);
+    setAtlasDesktopError(null);
+    setDismissedCandidates(new Set());
+    try {
+      const session = await AtlasYamlApi.launchDesktop({
+        python_executable: String(config.python_executable ?? "").trim() || null,
+        yaml_path: yamlTextOverride ? null : yamlPath.trim() || null,
+        workspace_directory: String(config.atlas_workspace_directory ?? "").trim() || null,
+      });
+      setAtlasSession(session);
+      setAtlasDesktopError(session.error || null);
+    } catch (err: any) {
+      setAtlasDesktopError(
+        err?.response?.data?.detail ??
+          err?.message ??
+          tr("No se pudo abrir la interfaz de Atlas.", "Could not open the Atlas interface."),
+      );
+    } finally {
+      setLaunchingAtlas(false);
+    }
+  };
+
+  const useAtlasYaml = async (candidate: AtlasDesktopYamlCandidate) => {
+    const inspected = await inspect(candidate.path);
+    if (!inspected) return;
+    setCfg("yaml_path", candidate.path);
+    setCfg("yaml_text_override", "");
+    // Selections and overrides belong to the old document. Applying them to
+    // a freshly saved YAML could silently run an outdated feature definition.
+    setCfg("selected_modules", []);
+    setCfg("selected_features", {});
+    setCfg("feature_overrides", {});
+    setDismissedCandidates((current) => new Set(current).add(atlasCandidateKey(candidate)));
   };
 
   const handleLocalYamlFile = async (file: File | undefined) => {
@@ -558,9 +691,13 @@ export function AtlasYamlConfig({
     setMessage(null);
     try {
       const text = await file.text();
+      const inspected = await inspect(file.name, text);
+      if (!inspected) return;
       setCfg("yaml_path", file.name);
       setCfg("yaml_text_override", text);
-      await inspect(file.name, text);
+      setCfg("selected_modules", []);
+      setCfg("selected_features", {});
+      setCfg("feature_overrides", {});
     } catch (err: any) {
       setError(err?.message ?? tr("No se pudo leer el archivo seleccionado.", "Could not read the selected file."));
     } finally {
@@ -737,21 +874,95 @@ export function AtlasYamlConfig({
   return (
     <div className="space-y-4">
       <div className="rounded-xl border border-orange-500/25 bg-orange-500/10 p-3">
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-orange-500/14 p-2 text-orange-300">
-            <SlidersHorizontal className="h-4 w-4" />
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <div className="rounded-lg bg-orange-500/14 p-2 text-orange-300">
+              <SlidersHorizontal className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-ink-primary"><T es={"Atlas Generator"} en={"Atlas Generator"} /></div>
+              <p className="mt-1 text-xs text-ink-secondary">
+                {tr(
+                  "Abre Atlas para crear el YAML o configura aquí sus módulos y features.",
+                  "Open Atlas to create the YAML or configure its modules and features here.",
+                )}
+              </p>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold text-ink-primary"><T es={"Generador de atlas"} en={"Atlas generator"} /></div>
-            <p className="mt-1 text-xs text-ink-secondary">
-              {tr(
-                "Lee módulos y features del YAML, permite overrides en memoria y ejecuta atlas-generator sin alterar el archivo original.",
-                "Read YAML modules and features, apply in-memory overrides, and execute atlas-generator without changing the source file.",
-              )}
-            </p>
-          </div>
+          <button
+            type="button"
+            className="btn-primary shrink-0"
+            onClick={() => void launchAtlas()}
+            disabled={launchingAtlas || atlasSession?.running === true}
+          >
+            {launchingAtlas ? <RefreshCw className="h-4 w-4 animate-spin" /> : <AppWindow className="h-4 w-4" />}
+            {launchingAtlas
+              ? tr("Abriendo...", "Opening...")
+              : atlasSession?.running
+                ? tr("Atlas abierto", "Atlas open")
+                : tr("Abrir Atlas", "Open Atlas")}
+          </button>
         </div>
       </div>
+
+      {pendingAtlasYaml && (
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
+          <div className="flex items-start gap-3">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-200">
+              <FileCode2 className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-ink-primary">
+                {tr("Atlas guardó un YAML", "Atlas saved a YAML")}
+              </div>
+              <p className="mt-1 text-xs text-ink-secondary">
+                {tr(
+                  "¿Quieres usar esta ruta para configurar el nodo automáticamente?",
+                  "Would you like to use this path to configure the node automatically?",
+                )}
+              </p>
+              <div className="mt-2 truncate rounded-md border border-line bg-bg-base/70 px-2 py-1.5 font-mono text-xs text-ink-secondary" title={pendingAtlasYaml.path}>
+                {pendingAtlasYaml.path}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" className="btn-primary" disabled={loading} onClick={() => void useAtlasYaml(pendingAtlasYaml)}>
+                  <Check className="h-4 w-4" />
+                  {tr("Usar este YAML", "Use this YAML")}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setDismissedCandidates((current) => new Set(current).add(atlasCandidateKey(pendingAtlasYaml)))}
+                >
+                  <X className="h-4 w-4" />
+                  {tr("Ahora no", "Not now")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {atlasSession && !atlasSession.running && !atlasDesktopError && !pendingAtlasYaml && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-bg-panel px-3 py-2">
+          <span className="text-xs text-ink-secondary">
+            {tr(
+              "Atlas se cerró. Si guardaste el YAML en otra carpeta, selecciónalo para configurar el nodo.",
+              "Atlas closed. If you saved the YAML in another folder, select it to configure the node.",
+            )}
+          </span>
+          <button type="button" className="btn-secondary shrink-0" onClick={() => void pickYaml()}>
+            <FolderOpen className="h-4 w-4" />
+            {tr("Seleccionar YAML guardado", "Select saved YAML")}
+          </button>
+        </div>
+      )}
+
+      {atlasDesktopError && (
+        <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-200">
+          {atlasDesktopError}
+        </div>
+      )}
 
       <div>
         <label className="label">{tr("Ruta del YAML", "YAML path")}</label>
@@ -776,7 +987,7 @@ export function AtlasYamlConfig({
             }}
             placeholder="/ruta/feature_store/atlas_pco.yaml"
           />
-          <button type="button" className="btn-secondary" onClick={pickYaml} disabled={loading}>
+          <button type="button" className="btn-secondary" onClick={() => void pickYaml()} disabled={loading}>
             <FolderOpen className="h-4 w-4" />
             {tr("Explorar", "Browse")}
           </button>

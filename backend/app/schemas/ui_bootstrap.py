@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .execution import ExecutionDetailRead, ExecutionRead
+from .execution import ExecutionDetailRead, ExecutionRead, NodeExecutionRead
 from .operations import WorkflowPreflightRead
 from .schedule import ScheduleRead
 from .workflow import (
@@ -56,6 +56,7 @@ class WorkflowEditorBootstrapRead(BaseModel):
     workflow: WorkflowDetailRead
     executions: list[ExecutionRead] = Field(default_factory=list)
     latest_execution: ExecutionDetailRead | None = None
+    node_executions: list[NodeExecutionRead] = Field(default_factory=list)
     schedules: list[ScheduleRead] = Field(default_factory=list)
     sensor_summary: WorkflowSensorSummaryRead | None = None
     sensor_outputs: list[WorkflowSensorOutputRead] = Field(default_factory=list)

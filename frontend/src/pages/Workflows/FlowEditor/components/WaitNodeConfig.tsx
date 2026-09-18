@@ -1,4 +1,6 @@
 import { Clock } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { waitDurationDraft, waitDurationSeconds, type WaitDurationUnit } from "../nodeConfig/waitDuration";
 
 type Translate = (es: string, en: string) => string;
 
@@ -9,11 +11,11 @@ interface WaitNodeConfigProps {
 }
 
 function durationSummary(seconds: number): string {
-  const safeSeconds = Math.max(0, Math.round(Number(seconds) || 0));
+  const safeSeconds = Math.max(0, seconds);
   if (safeSeconds === 0) return "0s";
   const hours = Math.floor(safeSeconds / 3600);
   const minutes = Math.floor((safeSeconds % 3600) / 60);
-  const restSeconds = safeSeconds % 60;
+  const restSeconds = Number((safeSeconds % 60).toPrecision(12));
   return [
     hours ? `${hours}h` : "",
     minutes ? `${minutes}m` : "",
@@ -22,12 +24,25 @@ function durationSummary(seconds: number): string {
 }
 
 export function WaitNodeConfig({ config, tr, onConfigChange }: WaitNodeConfigProps) {
-  const seconds = Math.max(0, Number(config.seconds ?? 0) || 0);
-  const unit = seconds >= 3600 && seconds % 3600 === 0 ? 3600 : seconds >= 60 && seconds % 60 === 0 ? 60 : 1;
-  const value = Math.max(0, Math.round(seconds / unit));
+  const [draft, setDraft] = useState(() => waitDurationDraft(config.seconds ?? 0));
+  const lastSeconds = useRef(config.seconds);
+  const fieldId = useId();
+  const { value, unit } = draft;
+  const seconds = waitDurationSeconds(value, unit);
+  // Only an external configuration change resets the editor. Our own updates
+  // must preserve the typed text and unit, including an empty draft or zero.
+  useEffect(() => {
+    if (Object.is(lastSeconds.current, config.seconds)) return;
+    lastSeconds.current = config.seconds;
+    setDraft(waitDurationDraft(config.seconds ?? 0));
+  }, [config.seconds]);
   const presets = [30, 60, 300, 900, 3600];
-  const setDuration = (nextValue: number, nextUnit = unit) => {
-    onConfigChange("seconds", Math.max(0, Math.round(Number(nextValue) || 0)) * nextUnit);
+  const setDuration = (nextValue: string, nextUnit: WaitDurationUnit = unit) => {
+    setDraft({ value: nextValue, unit: nextUnit });
+    const nextSeconds = waitDurationSeconds(nextValue, nextUnit);
+    // An incomplete/invalid draft is not an implicit zero-second wait.
+    lastSeconds.current = nextSeconds ?? "";
+    onConfigChange("seconds", lastSeconds.current);
   };
 
   return (
@@ -51,7 +66,7 @@ export function WaitNodeConfig({ config, tr, onConfigChange }: WaitNodeConfigPro
             </div>
           </div>
           <span className="rounded-md border border-line bg-bg-input px-2 py-1 font-mono text-xs font-bold text-ink-secondary">
-            {durationSummary(seconds)}
+            {seconds === null ? "—" : durationSummary(seconds)}
           </span>
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
@@ -65,7 +80,10 @@ export function WaitNodeConfig({ config, tr, onConfigChange }: WaitNodeConfigPro
                   ? "border-brand-400/60 bg-brand-500/10 text-brand-700 dark:text-brand-100"
                   : "border-line bg-bg-input text-ink-secondary hover:bg-bg-hover")
               }
-              onClick={() => onConfigChange("seconds", preset)}
+              onClick={() => {
+                const next = waitDurationDraft(preset);
+                setDuration(next.value, next.unit);
+              }}
             >
               {durationSummary(preset)}
             </button>
@@ -74,21 +92,32 @@ export function WaitNodeConfig({ config, tr, onConfigChange }: WaitNodeConfigPro
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_160px]">
         <div>
-          <label className="label">{tr("Duración", "Duration")}</label>
+          <label className="label" htmlFor={`${fieldId}-duration`}>{tr("Duración", "Duration")}</label>
           <input
+            id={`${fieldId}-duration`}
             type="number"
             min={0}
+            step="any"
+            required
             className="input mt-1"
             value={value}
-            onChange={(event) => setDuration(Number(event.target.value), unit)}
+            aria-invalid={seconds === null}
+            aria-describedby={seconds === null ? `${fieldId}-error` : undefined}
+            onChange={(event) => setDuration(event.target.value, unit)}
           />
+          {seconds === null && (
+            <p id={`${fieldId}-error`} className="mt-1 text-xs text-ink-secondary" role="status">
+              {tr("Ingresa una duración válida de 0 o más para guardar o ejecutar.", "Enter a valid duration of 0 or more to save or run.")}
+            </p>
+          )}
         </div>
         <div>
-          <label className="label">{tr("Unidad", "Unit")}</label>
+          <label className="label" htmlFor={`${fieldId}-unit`}>{tr("Unidad", "Unit")}</label>
           <select
+            id={`${fieldId}-unit`}
             className="input mt-1"
             value={unit}
-            onChange={(event) => setDuration(value, Number(event.target.value))}
+            onChange={(event) => setDuration(value, Number(event.target.value) as WaitDurationUnit)}
           >
             <option value={1}>{tr("segundos", "seconds")}</option>
             <option value={60}>{tr("minutos", "minutes")}</option>

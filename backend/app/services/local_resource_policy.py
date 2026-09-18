@@ -7,6 +7,7 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..engine.email_messages import enabled_email_configs
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..models.node import NodeType
 from ..models.project import Project, ProjectSource
@@ -129,6 +130,19 @@ def _connection_ids_for_node(node) -> list[object]:
     return []
 
 
+def _email_uses_local_attachments(node_type, config: dict) -> bool:
+    if node_type == NodeType.SEND_EMAIL:
+        return any(message.get("attachments") for message in enabled_email_configs(config))
+    if node_type == NodeType.SUPER_NODE:
+        children = config.get("internal_nodes")
+        return isinstance(children, list) and any(
+            isinstance(child, dict)
+            and _email_uses_local_attachments(child.get("type"), child.get("config") or {})
+            for child in children
+        )
+    return False
+
+
 def workflow_server_local_resource_reasons(db: Session, workflow: Workflow) -> list[str]:
     reasons: list[str] = []
     for node in workflow.nodes:
@@ -146,7 +160,7 @@ def workflow_server_local_resource_reasons(db: Session, workflow: Workflow) -> l
             reasons.append(f"{_node_label(node)} referencia un archivo local para el job.")
         elif node.type == NodeType.SPARKY and (node.config or {}).get("upload_mode") in {"csv", "excel"}:
             reasons.append(f"{_node_label(node)} sube un archivo local con Sparky.")
-        elif node.type == NodeType.SEND_EMAIL and (node.config or {}).get("attachments"):
+        elif _email_uses_local_attachments(node.type, node.config or {}):
             reasons.append(f"{_node_label(node)} adjunta uno o más archivos locales.")
 
         for connection_id in _connection_ids_for_node(node):

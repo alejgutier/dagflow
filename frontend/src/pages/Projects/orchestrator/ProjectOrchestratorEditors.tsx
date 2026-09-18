@@ -151,6 +151,7 @@ export function ProjectPythonEditor({
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
         <PythonCodeEditor
+          key={`${projectId}:${stepName}`}
           value={value}
           onChange={(next) => {
             setValue(next);
@@ -331,6 +332,7 @@ export function ProjectRootFileEditor({
       <div className="min-h-0 flex-1 overflow-hidden">
         {fileKey === "config" ? (
           <JsonCodeEditor
+            key={`${projectId}:${fileKey}`}
             value={value}
             onChange={(next) => {
               setValue(next);
@@ -343,6 +345,7 @@ export function ProjectRootFileEditor({
           />
         ) : (
           <PythonCodeEditor
+            key={`${projectId}:${fileKey}`}
             value={displayedValue}
             onChange={(next) => {
               if (nodePreviewActive) {

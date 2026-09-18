@@ -1,4 +1,5 @@
 import { APP_TIME_ZONE } from "./workflowParameters";
+import { formatBogotaDate } from "./bogotaTime";
 
 const ISO_WITHOUT_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
 
@@ -58,7 +59,7 @@ export function describeFrequency(s: {
   const t = s.run_at_time || "00:00";
   switch (s.frequency) {
     case "once":
-      return s.run_once_at ? `Una sola vez · ${formatDate(s.run_once_at)}` : "Una sola vez";
+      return s.run_once_at ? `Una sola vez · ${formatBogotaDate(s.run_once_at)}` : "Una sola vez";
     case "hourly":
       return `Cada hora al :${t.split(":")[1] ?? "00"}`;
     case "daily":

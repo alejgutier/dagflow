@@ -180,7 +180,7 @@ export function useNodeConsolePreviewController({
 
     setLoadingLogs(true);
     setLogError(null);
-    ExecutionsApi.logs(executionId, 0, 1500, nodeId)
+    ExecutionsApi.allLogs(executionId, nodeId)
       .then((incomingLogs) => {
         if (!cancelled) mergeLogs(incomingLogs);
       })
@@ -364,7 +364,7 @@ export function useNodeConsolePreviewController({
     }
     setLoadingLogs(true);
     setLogError(null);
-    ExecutionsApi.logs(executionId, 0, 1500, nodeId)
+    ExecutionsApi.allLogs(executionId, nodeId)
       .then((incomingLogs) => {
         const filtered = incomingLogs.filter((log) => isNodeConsoleLog(log, nodeId));
         if (filtered.length > 0) {

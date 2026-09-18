@@ -45,13 +45,16 @@ Exporta el reporte ETL cuando necesites evidenciar calidad, cache y fallos recie
 
 ## 4. Cache y archivos
 
-Dagflow solo limpia cache bajo `workspaces/etl_cache`.
+Dagflow limpia cache dentro de la carpeta configurada en `Configuracion > ETL`.
+Por defecto es `Documents/dagflow_data/etl_cache` del usuario; si no puede
+escribir alli, utiliza una carpeta de respaldo en el workspace. La limpieza
+de un nodo nunca debe eliminar la raiz completa del cache.
 
 Reglas:
 
 - Archivos seleccionados por el usuario nunca se eliminan desde limpieza automatica.
 - Usa **Limpiar cache** para borrar caches antiguos y conservar el ultimo por nodo.
-- Si `etl_cache` supera el presupuesto operativo, mueve `workspaces` a disco administrado o programa limpieza.
+- Si el cache supera el presupuesto operativo, configura una carpeta dedicada en disco administrado o programa limpieza; no uses una carpeta que contenga documentos personales.
 - Para datasets grandes, usa Parquet intermedio y evita escribir Excel como salida masiva.
 
 ## 5. Gobernanza
