@@ -21,6 +21,7 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
     staleTime: 60_000,
   });
   const policyCommands = policy.data?.shell_allowed_commands;
+  const awsSsoAvailable = policyCommands?.some((item) => item.toLowerCase().replace(/\.exe$/, "") === "aws") ?? false;
   const check = checkShellCommands(command, policyCommands);
   const ready = check.steps.length > 0 && check.errors.length === 0 && policy.data?.shell_commands_enabled !== false;
   const maxSteps = policy.data?.shell_max_steps || 25;
@@ -119,6 +120,13 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
             </div>
           </div>
         ) : null}
+        {awsSsoAvailable && (
+          <div className="mt-3 rounded-lg border border-cyan-400/25 bg-cyan-500/5 px-3 py-2 text-xs leading-5 text-ink-secondary">
+            <span className="font-semibold text-ink-primary">AWS SSO:</span>{" "}
+            {tr("puedes autenticar cualquier perfil configurado con", "you can authenticate any configured profile with")}{" "}
+            <code>aws sso login --profile mi-perfil</code>. {tr("No se habilitan operaciones sobre recursos AWS.", "AWS resource operations remain disabled.")}
+          </div>
+        )}
       </div>
 
       <div className="rounded-xl border border-line bg-bg-panel p-3">

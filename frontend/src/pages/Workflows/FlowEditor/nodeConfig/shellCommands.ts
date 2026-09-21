@@ -66,6 +66,63 @@ function quotesAreBalanced(line: string): boolean {
   return quote === null;
 }
 
+function tokenizeSimpleCommand(line: string): string[] {
+  const tokens: string[] = [];
+  let token = "";
+  let quote: "'" | '"' | null = null;
+  for (const character of line.trim()) {
+    if (quote) {
+      if (character === quote) quote = null;
+      else token += character;
+      continue;
+    }
+    if (character === "'" || character === '"') {
+      quote = character;
+    } else if (/\s/.test(character)) {
+      if (token) {
+        tokens.push(token);
+        token = "";
+      }
+    } else {
+      token += character;
+    }
+  }
+  if (token) tokens.push(token);
+  return tokens;
+}
+
+function isAllowedAwsSsoLogin(line: string): boolean {
+  const tokens = tokenizeSimpleCommand(line);
+  if (tokens.length < 3 || normalizeShellExecutable(tokens[0]) !== "aws") return false;
+  const args = tokens.slice(1);
+  const commandPositions = args
+    .map((token, index) => token.toLowerCase() === "sso" && args[index + 1]?.toLowerCase() === "login" ? index : -1)
+    .filter((index) => index >= 0);
+  if (commandPositions.length !== 1) return false;
+  const commandIndex = commandPositions[0];
+  const options = [...args.slice(0, commandIndex), ...args.slice(commandIndex + 2)];
+  const flagOptions = new Set(["--no-browser", "--use-device-code", "--no-cli-pager"]);
+  const valueOptions = new Set(["--profile", "--sso-session", "--region"]);
+  const seen = new Set<string>();
+  for (let position = 0; position < options.length;) {
+    const token = options[position];
+    const lowered = token.toLowerCase();
+    if (flagOptions.has(lowered)) {
+      if (seen.has(lowered)) return false;
+      seen.add(lowered);
+      position += 1;
+      continue;
+    }
+    const [optionName, inlineValue] = lowered.split("=", 2);
+    if (!valueOptions.has(optionName) || seen.has(optionName)) return false;
+    seen.add(optionName);
+    const value = token.includes("=") ? token.slice(token.indexOf("=") + 1) : options[position + 1];
+    if (!value || value.startsWith("-") || value.length > 256) return false;
+    position += inlineValue !== undefined ? 1 : 2;
+  }
+  return true;
+}
+
 export function normalizeShellExecutable(value: string): string {
   return value.trim().toLowerCase().replace(/\.exe$/, "");
 }
@@ -98,6 +155,9 @@ export function checkShellCommands(
     if (!parsed.quotesClosed || !quotesAreBalanced(text)) errors.push(`La línea ${lineNumber} tiene comillas incompletas.`);
     if (!EXECUTABLE.test(parsed.token)) {
       errors.push(`La línea ${lineNumber} debe comenzar con un comando simple, sin rutas.`);
+    }
+    if (executable === "aws" && !isAllowedAwsSsoLogin(text)) {
+      errors.push(`La línea ${lineNumber} solo puede usar AWS para iniciar sesión: aws sso login --profile PERFIL.`);
     }
   }
   if (steps.length === 0) errors.push("Agrega al menos una sentencia para ejecutar.");

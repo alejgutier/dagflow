@@ -16,6 +16,9 @@
   encadenamiento, sustitución de comandos, descargas y utilidades destructivas.
 - En Windows se habilitan consultas locales de solo lectura como `ipconfig`,
   `systeminfo`, `tasklist` y `where`, con acceso remoto y credenciales bloqueados.
+- AWS CLI puede iniciar sesión mediante `aws sso login` con cualquier perfil o
+  sesión configurada. Otros subcomandos AWS y opciones que redirigen endpoints,
+  debilitan SSL o exponen trazas de autenticación permanecen bloqueados.
 - El formulario muestra pasos, bloqueos y comandos autorizados antes de ejecutar;
   la consola identifica cada paso y conserva stdout/stderr del proceso.
 - Manual de autoservicio ampliado a 43 nodos y configuración de instalación
