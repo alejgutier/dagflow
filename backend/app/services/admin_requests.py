@@ -167,6 +167,7 @@ def detect_mesh_changes(db: Session, workflow: Workflow) -> dict[str, Any]:
                 NodeType.ATLAS_GENERATOR_YAML,
                 NodeType.QUERY_LZ,
                 NodeType.TABLE_INGESTION_STATS,
+                NodeType.DATA_QUALITY_LZ,
                 NodeType.SEND_EMAIL,
             }
         }

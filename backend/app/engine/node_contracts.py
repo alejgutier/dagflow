@@ -127,6 +127,7 @@ NODE_CONTRACTS: dict[NodeType, NodeContract] = {
         preview="table",
         runtime_scope="external",
     ),
+    NodeType.DATA_QUALITY_LZ: _contract(NodeType.DATA_QUALITY_LZ, output_dataset=True, preview="table", runtime_scope="external"),
     NodeType.SUPER_NODE: _contract(NodeType.SUPER_NODE),
     NodeType.LOOP_START: _contract(NodeType.LOOP_START),
     NodeType.LOOP_END: _contract(NodeType.LOOP_END),

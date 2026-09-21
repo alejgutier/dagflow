@@ -64,6 +64,8 @@ import {
 import { WaitNodeConfig } from "./components/WaitNodeConfig";
 import { isValidWaitSeconds } from "./nodeConfig/waitDuration";
 import { TableIngestionStatsConfig } from "./components/TableIngestionStatsConfig";
+import { qualityConfigErrors } from "./dataQualityLz";
+import { monthlyLoopPreview, usesMonthlyRange } from "./nodeConfig/loopPeriods";
 import { isEtlNodeType } from "./nodeContracts";
 import type { EtlNodeConfigContext } from "./components/etl/EtlTransformContext";
 import {
@@ -180,6 +182,9 @@ import { useCdpJobController } from "./nodeConfig/useCdpJobController";
 
 const AtlasConfig = lazy(() =>
   import("./components/AtlasConfig").then((module) => ({ default: module.AtlasConfig })),
+);
+const DataQualityLzConfig = lazy(() =>
+  import("./components/DataQualityLzConfig").then((module) => ({ default: module.DataQualityLzConfig })),
 );
 const CdpJobConfig = lazy(() =>
   import("./components/CdpJobConfig").then((module) => ({ default: module.CdpJobConfig })),
@@ -349,6 +354,7 @@ export function NodeConfigModal({
       type === "send_email" ||
       type === "query_lz" ||
       type === "table_ingestion_stats" ||
+      type === "data_quality_lz" ||
       type === "sensor" ||
       type === "harbor" ||
       type === "sparky",
@@ -391,6 +397,7 @@ export function NodeConfigModal({
     const needsImpala =
       type === "query_lz" ||
       type === "table_ingestion_stats" ||
+      type === "data_quality_lz" ||
       (type === "sensor" && String(state.config.sensor_type ?? "query_lz_ingestion") !== "recurrence");
     if (!open || !needsImpala || state.config.connection_id || impalaConnections.length === 0) {
       return;
@@ -1544,7 +1551,7 @@ export function NodeConfigModal({
 
       <div className="flex-1 overflow-y-auto bg-bg-base/20 px-5 py-4">
         <div className="space-y-4">
-          <NodeConfigGuidePanel
+          {type !== "data_quality_lz" && <NodeConfigGuidePanel
             expanded={guideExpanded}
             guide={guide}
             items={guideItems}
@@ -1552,7 +1559,7 @@ export function NodeConfigModal({
             progressPercent={guideProgressPercent}
             tr={tr}
             onExpandedChange={setGuideExpanded}
-          />
+          />}
           {!pythonScriptIsFullscreen && (
             <>
         <div className="px-1 py-1">
@@ -2036,6 +2043,10 @@ export function NodeConfigModal({
           />
         )}
 
+        {type === "data_quality_lz" && (
+          <DataQualityLzConfig key={`${workflowId}:${nodeKey}`} config={state.config} setCfg={setCfg} impalaConnections={impalaConnections} tr={tr} />
+        )}
+
         {type === "http_request" && (
           <HttpRequestConfig config={state.config} setCfg={setCfg} tr={tr} />
         )}
@@ -2057,9 +2068,12 @@ export function NodeConfigModal({
         onClose={onClose}
         onDelete={onDelete}
         configurationError={waitConfigurationError}
+        runConfigurationError={type === "data_quality_lz" ? qualityConfigErrors(state.config)[0] : type === "loop_start" && usesMonthlyRange(state.config) ? monthlyLoopPreview(state.config).error : undefined}
         onRunFromNode={onRunFromNode ? () => {
           if (waitConfigurationError) return;
-          if (type === "wait") {
+          if (type === "data_quality_lz" && qualityConfigErrors(state.config).length) return;
+          if (type === "loop_start" && usesMonthlyRange(state.config) && monthlyLoopPreview(state.config).error) return;
+          if (type === "wait" || type === "data_quality_lz" || type === "loop_start") {
             onRunFromNode({ stateOverride: normalizeNodeStateForSave(state, type) });
           } else {
             onRunFromNode();

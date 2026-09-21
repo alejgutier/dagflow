@@ -191,7 +191,10 @@ SSO_ALLOWED_DOMAINS=
 SSO_AUTO_CREATE_USERS=true
 SSO_DEFAULT_ADMINS=
 
-EXECUTION_SHELL_BLOCKED_COMMANDS=rm,shred,dd,mkfs,shutdown,reboot,halt,poweroff,sudo,su
+EXECUTION_ENABLE_SHELL_COMMANDS=true
+EXECUTION_SHELL_ALLOWED_COMMANDS=hostname,whoami,uname,id,true,false,where,ipconfig,systeminfo,tasklist
+EXECUTION_SHELL_BLOCKED_COMMANDS=rm,shred,dd,mkfs,shutdown,reboot,halt,poweroff,sudo,su,sh,bash,zsh,fish,cmd,powershell,pwsh,python,python3,node,perl,ruby,php,curl,wget,ssh,scp,sftp,nc,ncat,telnet,ftp,env,xargs,find,make
+EXECUTION_SHELL_ALLOWED_EXECUTABLE_ROOTS=
 EXECUTION_ALLOWED_CWD_ROOTS=
 EXECUTION_REQUIRE_QUERY_LZ_DANGEROUS_APPROVAL=true
 

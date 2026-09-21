@@ -145,7 +145,7 @@ export function SendEmailConfig({
         .split(/[\n,;]+/)
         .map((item) => item.trim())
         .filter(Boolean);
-  const ingestionTableOptions = flowAttachmentOptions.filter((option) => option.type === "table_ingestion_stats");
+  const ingestionTableOptions = flowAttachmentOptions.filter((option) => ["table_ingestion_stats", "data_quality_lz"].includes(option.type));
   const setBodyTableNode = (nodeId: string, checked: boolean) => {
     const next = new Set(bodyTableNodeKeys);
     if (checked) next.add(nodeId);
@@ -366,7 +366,7 @@ export function SendEmailConfig({
             </div>
             <div>
               <div className="text-sm font-semibold text-ink-primary">
-                {tr("Estado de ingestas", "Ingestion status")}
+                {tr("Reportes de ingestas y calidad", "Ingestion and quality reports")}
               </div>
               <p className="mt-1 text-xs leading-5 text-ink-secondary">
                 {tr(

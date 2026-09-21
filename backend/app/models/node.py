@@ -18,7 +18,7 @@ from ..database import Base
 class NodeType(str, enum.Enum):
     PYTHON_PROJECT = "python_project"   # Run a registered Project
     PYTHON_SCRIPT = "python_script"     # Run an inline / file-based python script
-    SHELL_COMMAND = "shell_command"     # Run an arbitrary shell command
+    SHELL_COMMAND = "shell_command"     # Run allowlisted commands without a shell interpreter
     WAIT = "wait"                       # Sleep N seconds
     HTTP_REQUEST = "http_request"       # Make an HTTP call
     SEND_EMAIL = "send_email"           # Send an email via Microsoft Graph/Tulki fallback
@@ -35,6 +35,7 @@ class NodeType(str, enum.Enum):
     FLOW_CONTROL = "flow_control"       # Join or split up to three execution branches
     HUMAN_APPROVAL = "human_approval"   # Durable human decision gate (approve/reject/timeout)
     TABLE_INGESTION_STATS = "table_ingestion_stats"  # Consolidate Impala SHOW TABLE STATS freshness
+    DATA_QUALITY_LZ = "data_quality_lz"  # Read-only aggregate quality controls on Impala tables
     SUPER_NODE = "super_node"           # Visual macro container for grouped nodes
     LOOP_START = "loop_start"           # Start a controlled iteration region
     LOOP_END = "loop_end"               # Close and summarize a controlled iteration region
@@ -145,7 +146,7 @@ class Node(Base):
     #   PYTHON_PROJECT  -> {"project_id": 3, "args": "-y 2026 -m 5"}
     #   PYTHON_SCRIPT   -> {"script_path": "/abs/path.py", "args": "..."}
     #                   -> {"scripts": [{"path": "/abs/a.py", "priority": 10, "args": ""}, ...]}
-    #   SHELL_COMMAND   -> {"command": "echo hi"}
+    #   SHELL_COMMAND   -> {"command": "whoami\nhostname", "cwd": "..."}
     #   WAIT            -> {"seconds": 30}
     config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
 

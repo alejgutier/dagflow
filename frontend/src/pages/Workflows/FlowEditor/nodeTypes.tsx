@@ -78,6 +78,7 @@ import {
 import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import { stableFlowVisualStatus } from "./flowRuntimeState";
 import { NodePreviewIcon } from "./nodeActionIcons";
+import { bogotaYearMonth } from "./nodeConfig/loopPeriods";
 
 interface DagflowNodeData extends Record<string, unknown> {
   label: string;
@@ -210,6 +211,7 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   flow_control: { icon: GitFork, labelKey: "node.flow_control", color: CONTROL_COLOR, darkColor: CONTROL_DARK },
   human_approval: { icon: UserCheck, labelKey: "node.human_approval", color: CONTROL_COLOR, darkColor: CONTROL_DARK },
   table_ingestion_stats: { icon: DatabaseZap, labelKey: "node.table_ingestion_stats", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
+  data_quality_lz: { icon: DatabaseZap, labelKey: "node.data_quality_lz", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   super_node: { icon: Component, labelKey: "node.super_node", color: SYSTEM_COLOR, darkColor: SYSTEM_DARK },
   branch: { icon: GitBranch, labelKey: "node.branch", color: CONTROL_COLOR, darkColor: CONTROL_DARK },
   loop_start: { icon: Repeat2, labelKey: "node.loop_start", color: CONTROL_COLOR, darkColor: CONTROL_DARK },
@@ -823,7 +825,13 @@ function summarize(
       }
       return (config.script_path as string) || t("node.configure");
     case "shell_command":
-      return (config.command as string) || t("node.configure");
+      {
+        const steps = String(config.command ?? "")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith("#"));
+        return steps.length ? `${steps.length} paso(s) · ${steps[0]}` : t("node.configure");
+      }
     case "wait":
       return `${config.seconds ?? 0}s`;
     case "http_request":
@@ -844,6 +852,12 @@ function summarize(
       return config.connection_id
         ? `Impala · ${t("node.connectionRef").replace("{id}", String(config.connection_id))}`
         : t("node.configureImpala");
+    case "data_quality_lz": {
+      const count = (config.configuration_mode === "simple" || (!config.configuration_mode && !(config.tables as unknown[])?.length)) && typeof config.simple_tables === "string"
+        ? new Set(config.simple_tables.split(/[\n,;]/).map((name) => name.trim().toLowerCase()).filter(Boolean)).size
+        : Array.isArray(config.tables) ? config.tables.length : 0;
+      return count ? `${count} tabla(s) · calidad SQL` : t("node.configureImpala");
+    }
     case "table_ingestion_stats": {
       const tables = Array.isArray(config.tables)
         ? config.tables.map(String).filter(Boolean)
@@ -1649,7 +1663,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
     Number(d.flow_execution_attempt ?? 0),
   );
   const compactPreviewKind = nodePreviewKind(d.type);
-  const compactHasTerminal = nodeHasTerminalPreview(d.type);
+  const compactHasTerminal = d.terminal_preview_available === true || nodeHasTerminalPreview(d.type);
   const compactHasReport = compactPreviewKind === "report";
   const compactHasStandardPreview = compactPreviewKind === "table" || compactHasReport || d.type === "sensor";
   const compactStandardPreviewAvailable = d.type === "sensor" || canPreview;
@@ -2185,8 +2199,10 @@ function paletteNode(type: NodeType): PaletteNodeDefinition {
 const PALETTE_NODE_TYPES: NodeType[] = [
   "python_project",
   "python_script",
+  "shell_command",
   "query_lz",
   "table_ingestion_stats",
+  "data_quality_lz",
   "harbor",
   "sparky",
   "run_cdp_job",
@@ -2240,7 +2256,7 @@ export const PALETTE_GROUPS: PaletteGroupDefinition[] = [
   {
     id: "python_data",
     labelKey: "flow.paletteGroupPythonData",
-    items: paletteItems(["python_project", "python_script", "query_lz", "table_ingestion_stats", "harbor", "sparky", "run_cdp_job", "atlas_generator_yaml"]),
+    items: paletteItems(["python_project", "python_script", "shell_command", "query_lz", "table_ingestion_stats", "data_quality_lz", "harbor", "sparky", "run_cdp_job", "atlas_generator_yaml"]),
   },
   {
     id: "etl",
@@ -2309,6 +2325,9 @@ export const DEFAULT_CONFIG: Record<NodeType, Record<string, unknown>> = {
   super_node: { internal_nodes: [], internal_edges: [], internal_notes: [] },
   loop_start: {
     iteration_mode: "range",
+    date_mode: "monthly_range",
+    date_start: bogotaYearMonth(),
+    date_end: "now()",
     range_start: 1,
     range_count: 3,
     range_step: 1,
@@ -2348,6 +2367,11 @@ export const DEFAULT_CONFIG: Record<NodeType, Record<string, unknown>> = {
     filters: [],
     filter_combine: "and",
     fail_on_table_error: false,
+  },
+  data_quality_lz: {
+    configuration_mode: "simple", simple_checks: ["row_count", "null_pct"],
+    connection_id: null, tables: [], batch_size: 25, query_timeout_seconds: 300,
+    reuse_reference: false, fail_on_incomplete: true, email_only_issues: true,
   },
   harbor: {
     operation: "migrate_to_cdp",

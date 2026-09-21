@@ -112,7 +112,7 @@ def _connection_ids_for_node(node) -> list[object]:
     config = node.config or {}
     if node.type == NodeType.QUERY_LZ and config.get("connection_id"):
         return [config.get("connection_id")]
-    if node.type == NodeType.TABLE_INGESTION_STATS and config.get("connection_id"):
+    if node.type in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ} and config.get("connection_id"):
         return [config.get("connection_id")]
     if node.type == NodeType.HARBOR:
         ids: list[object] = []

@@ -1,4 +1,5 @@
 import type { Edge, Node } from "@xyflow/react";
+import { qualityConfigErrors } from "./dataQualityLz";
 import {
   ATTACHMENT_SAFE_EMAIL_DOMAINS,
   emailsOutsideAttachmentSafeDomains,
@@ -9,6 +10,8 @@ import { isEtlNodeType, nodeProducesDataset } from "./nodeContracts";
 import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import { unsafeEmailAttachmentExtension } from "./nodeConfig/email";
 import { enabledEmailConfigs } from "./nodeConfig/emailMessages";
+import { monthlyLoopPreview, usesMonthlyRange } from "./nodeConfig/loopPeriods";
+import { checkShellCommands } from "./nodeConfig/shellCommands";
 
 interface SfNodeData {
   label: string;
@@ -435,6 +438,8 @@ export function validateFlowGraph({
     const name = data.label;
     if (data.type === "loop_start") {
       const config = data.config ?? {};
+      const periodError = usesMonthlyRange(config) ? monthlyLoopPreview(config).error : undefined;
+      if (periodError) issues.push({ severity: "error", code: "loop_incomplete", node_key: node.id, message: periodError });
       const downstream = reachableFrom(node.id, children);
       const hasLoopEndAfter = [...downstream].some((key) => {
         const targetData = nodesById.get(key)?.data as unknown as SfNodeData | undefined;
@@ -509,13 +514,23 @@ export function validateFlowGraph({
         message: `El nodo '${name}' necesita al menos un script .py activo.`,
       });
     }
-    if (data.type === "shell_command" && isBlank(config.command)) {
-      issues.push({
-        severity: "error",
-        code: "shell_missing_command",
-        node_key: node.id,
-        message: `El nodo '${name}' necesita command.`,
-      });
+    if (data.type === "shell_command") {
+      const shellCheck = checkShellCommands(config.command);
+      if (shellCheck.steps.length === 0) {
+        issues.push({
+          severity: "error",
+          code: "shell_missing_command",
+          node_key: node.id,
+          message: `El nodo '${name}' necesita al menos una sentencia.`,
+        });
+      } else if (shellCheck.errors.length > 0) {
+        issues.push({
+          severity: "error",
+          code: "shell_invalid_command",
+          node_key: node.id,
+          message: `El nodo '${name}' no es seguro: ${shellCheck.errors[0]}`,
+        });
+      }
     }
     if (data.type === "http_request" && isBlank(config.url)) {
       issues.push({
@@ -629,6 +644,11 @@ export function validateFlowGraph({
             message: sqlError,
           });
         }
+      }
+    }
+    if (data.type === "data_quality_lz") {
+      for (const error of qualityConfigErrors(config)) {
+        issues.push({ severity: "error", code: "data_quality_lz_incomplete", node_key: node.id, message: `El nodo '${name}': ${error}` });
       }
     }
     if (data.type === "table_ingestion_stats") {

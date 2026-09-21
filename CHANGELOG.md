@@ -1,5 +1,76 @@
 # Dagflow — Changelog
 
+## En desarrollo — 20 de septiembre de 2026
+
+### Shell seguro de varios pasos
+
+- Shell vuelve a la biblioteca como nodo de Procesamiento y permite programar
+  hasta 25 sentencias, una por línea, con ejecución secuencial y parada en el
+  primer código de salida fallido.
+- Cada paso se lanza directamente como proceso, sin Bash, PowerShell, CMD ni
+  `shell=True`. Las operaciones internas seguras `cd`, `dir`, `pwd` y `echo`
+  permiten navegar, listar y diagnosticar conservando la carpeta entre líneas.
+- Lista blanca administrada por la instalación, lista negra de defensa adicional,
+  carpeta restringida a raíces aprobadas y límites de tamaño y cantidad.
+- Se bloquean rutas de ejecutables, scripts e intérpretes, pipes, redirecciones,
+  encadenamiento, sustitución de comandos, descargas y utilidades destructivas.
+- En Windows se habilitan consultas locales de solo lectura como `ipconfig`,
+  `systeminfo`, `tasklist` y `where`, con acceso remoto y credenciales bloqueados.
+- El formulario muestra pasos, bloqueos y comandos autorizados antes de ejecutar;
+  la consola identifica cada paso y conserva stdout/stderr del proceso.
+- Manual de autoservicio ampliado a 43 nodos y configuración de instalación
+  documentada para Windows y desarrollo local.
+
+**Resumen corporativo:** automatización por terminal con permisos explícitos,
+trazabilidad por paso y sin exponer una consola arbitraria dentro de los flujos.
+
+### Supernodos, scripts y periodos dinámicos
+
+- Consola individual disponible dentro del supernodo, desde cada tarjeta o su
+  menú de acciones, tanto para logs en vivo como para el historial del nodo.
+- La consola abierta antes del arranque descubre la ejecución automáticamente;
+  al cambiar de nodo se descartan eventos tardíos de la consola anterior.
+- Python script resuelve las rutas relativas desde el directorio de trabajo
+  configurado. Se verifica la reejecución del archivo original, también con
+  varios scripts, sin reemplazar las rutas guardadas por archivos temporales.
+  El reporte concreto de una copia inexistente aún necesita el mensaje y ruta
+  del error para confirmar su causa; no se da por reproducido con esta corrección.
+- Loop Start incorpora un rango mensual dinámico con extremos incluidos. La
+  interfaz exige año y mes, ofrece cierres claros —mes actual, mes anterior o
+  período fijo— y muestra el rango resuelto y su cantidad de ejecuciones. Los
+  flujos antiguos se normalizan al guardar y las listas manuales se conservan.
+- Validación de fechas y límite de iteraciones, vista previa y manual ampliado.
+  Las expresiones admitidas no ejecutan código arbitrario.
+
+**Resumen corporativo:** mayor visibilidad de los procesos internos, rutas de
+scripts más consistentes y ciclos mensuales que se actualizan sin mantenimiento manual.
+
+## En desarrollo — 19 de septiembre de 2026
+
+### Data Quality LZ
+
+- Nuevo nodo de Procesamiento para evaluar varias tablas en Impala, separado de
+  Data Quality ETL y sin PSI. Controles de volumen, nulidad, promedio, dispersión,
+  ceros, negativos, rangos, categorías, extremos y diversidad aproximada.
+- Modo Rápido: conexión, tablas, controles y Ejecutar, sin asistente obligatorio.
+  Detecta periodos disponibles y columnas compatibles; las opciones detalladas
+  quedan en Personalizado y se conservan las configuraciones existentes.
+- Configuración personalizada por tabla, periodos y controles, selección masiva
+  y paginada de columnas, umbrales y acciones de advertencia o fallo.
+- Consultas agregadas directas con IF, sin CASE, CTE ni subconsultas en FROM/WHERE;
+  filtros físicos obligatorios para esquemas resultados* y s_*.
+- Ejecución por bloques acotados, cancelación y timeout, máximo dos consultas
+  de calidad por DSN y perfiles históricos sin guardar registros de negocio.
+- Referencia reutilizable únicamente con confirmación explícita de inmutabilidad.
+  Los resultados incompletos no se convierten en OK; se conservan reportes ante fallos.
+- Consolidado, HTML y CSV; integración de tabla en el cuerpo y reporte adjunto
+  en Send Email. Manual ampliado a 42 nodos.
+- Requiere validar compatibilidad del driver y rendimiento en Impala empresarial;
+  las pruebas locales no certifican tiempos sobre millones de registros.
+
+**Resumen corporativo:** permite detectar cambios relevantes en las tablas antes
+de procesarlas y compartir incidencias, con controles SQL acotados y configurables.
+
 ## 1.0.2 — 18 de septiembre de 2026
 
 **Fecha de producción:** 18 de septiembre de 2026.  

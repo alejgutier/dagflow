@@ -12,6 +12,7 @@ interface NodeConfigFooterProps {
   onRunFromNodeLabel?: string;
   onRunFromNodeTitle?: string;
   configurationError?: string;
+  runConfigurationError?: string;
   setDeleteConfirmOpen: (open: boolean) => void;
   sendEmailAttachmentLimitExceeded: boolean;
   sendEmailExternalAttachmentBlocked: boolean;
@@ -31,6 +32,7 @@ export function NodeConfigFooter({
   onRunFromNodeLabel,
   onRunFromNodeTitle,
   configurationError,
+  runConfigurationError,
   setDeleteConfirmOpen,
   sendEmailAttachmentLimitExceeded,
   sendEmailExternalAttachmentBlocked,
@@ -43,6 +45,7 @@ export function NodeConfigFooter({
 }: NodeConfigFooterProps) {
   const canShowRunButton =
     onRunFromNode && type !== "python_script" && type !== "query_lz" && type !== "sensor" && type !== "sparky";
+  const runError = configurationError || runConfigurationError;
 
   return (
     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-bg-panel/95 px-5 py-4">
@@ -59,13 +62,13 @@ export function NodeConfigFooter({
         <button
           type="button"
           className="btn-secondary"
-          disabled={Boolean(configurationError) || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked}
+          disabled={Boolean(runError) || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked}
           onClick={() => {
-            if (configurationError || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked) return;
+            if (runError || sendEmailAttachmentLimitExceeded || sendEmailExternalAttachmentBlocked) return;
             onRunFromNode();
           }}
           title={
-            configurationError ?? (sendEmailAttachmentLimitExceeded
+            runError ?? (sendEmailAttachmentLimitExceeded
               ? tr("No se puede ejecutar: los adjuntos superan 20 MB.", "Cannot run: attachments exceed 20 MB.")
               : sendEmailExternalAttachmentBlocked
                 ? tr("No se puede ejecutar con adjuntos hacia dominios externos.", "Cannot run with attachments to external domains.")

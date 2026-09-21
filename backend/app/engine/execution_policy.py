@@ -187,12 +187,10 @@ def _normalize_sql(sql: str) -> str:
 
 
 def _strip_sql_comments_and_literals(sql: str) -> str:
-    text = re.sub(r"--.*?$", " ", sql, flags=re.MULTILINE)
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
-    text = re.sub(r"'(?:''|[^'])*'", "''", text)
-    text = re.sub(r'"(?:""|[^"])*"', '""', text)
-    text = re.sub(r"`(?:``|[^`])*`", "``", text)
-    return text
+    # Consume literals and comments in one pass. Comment markers inside a value
+    # are data, and Impala allows backslash-escaped quotes inside string literals.
+    pattern = r"'(?:\\.|''|[^'\\])*'|\"(?:\\.|\"\"|[^\"\\])*\"|`(?:``|[^`])*`|--[^\r\n]*|/\*[\s\S]*?\*/"
+    return re.sub(pattern, lambda match: match[0][0] * 2 if match[0][0] in "'\"`" else " ", sql)
 
 
 def validate_query_lz_non_result_sql(sql: str) -> str | None:

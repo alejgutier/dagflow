@@ -260,7 +260,7 @@ def _iter_secret_refs(value: Any):
 
 def _connection_ids_for_node(node) -> list[object]:
     config = node.config or {}
-    if node.type in {NodeType.QUERY_LZ, NodeType.TABLE_INGESTION_STATS}:
+    if node.type in {NodeType.QUERY_LZ, NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}:
         return [config.get("connection_id")] if config.get("connection_id") else []
     if node.type == NodeType.HARBOR:
         ids = []

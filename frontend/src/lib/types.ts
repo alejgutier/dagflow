@@ -651,6 +651,7 @@ export type NodeType =
   | "flow_control"
   | "human_approval"
   | "table_ingestion_stats"
+  | "data_quality_lz"
   | "super_node"
   | "loop_start"
   | "loop_end"
@@ -882,6 +883,9 @@ export interface SystemInfo {
   timezone: string;
   enterprise_mode: boolean;
   enterprise_profile: string;
+  shell_commands_enabled: boolean;
+  shell_allowed_commands: string[];
+  shell_max_steps: number;
 }
 
 export interface DiagnosticCheck {

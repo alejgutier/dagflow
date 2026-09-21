@@ -7,6 +7,7 @@ is not available.
 from __future__ import annotations
 
 import platform
+import math
 import re
 import shutil
 import sqlite3
@@ -228,13 +229,38 @@ def _sqlite_quote_identifier(value: str) -> str:
 
 
 def _sqlite_rewrite_impala_identifier_sql(sql: str) -> str:
-    """Allow local demo SQL to use Impala-style schema.table names."""
+    """Translate demo identifiers/literals without modifying comments or values."""
+    part = r"(?:`[A-Za-z_][\w$]*`|[A-Za-z_][\w$]*)"
     pattern = re.compile(
+        r"(?P<literal>'(?:\\.|''|[^'\\])*'|\"(?:\\.|\"\"|[^\"\\])*\"|--[^\r\n]*|/\*[\s\S]*?\*/)"
+        r"|"
         r"(?P<prefix>\b(?:from|join|into|update|table)\s+)"
-        r"(?P<table>[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*){1,2})",
+        rf"(?P<table>{part}(?:\.{part}){{1,2}})",
         re.IGNORECASE,
     )
-    return pattern.sub(lambda match: f"{match.group('prefix')}{_sqlite_quote_identifier(match.group('table'))}", sql)
+    def replace(match):
+        literal = match.group("literal")
+        if literal is not None:
+            if not literal.startswith("'"):
+                return literal
+            # Generated Impala literals escape quotes/backslashes with backslash;
+            # SQLite uses doubled quotes. Preserve string contents exactly.
+            inner = literal[1:-1]
+            decoded, index = [], 0
+            escapes = {"n": "\n", "r": "\r", "t": "\t", "b": "\b"}
+            while index < len(inner):
+                if inner[index] == "\\" and index + 1 < len(inner):
+                    decoded.append(escapes.get(inner[index + 1], inner[index + 1]))
+                    index += 2
+                elif inner[index:index + 2] == "''":
+                    decoded.append("'")
+                    index += 2
+                else:
+                    decoded.append(inner[index])
+                    index += 1
+            return "'" + "".join(decoded).replace("'", "''") + "'"
+        return match.group("prefix") + _sqlite_quote_identifier(match.group("table").replace("`", ""))
+    return pattern.sub(replace, sql)
 
 
 def _sqlite_clean_table_identifier(table: str) -> str:
@@ -247,6 +273,8 @@ def _sqlite_type_name(raw_type: str) -> str:
         return "BIGINT" if "BIG" in text else "INTEGER"
     if any(token in text for token in ("REAL", "FLOA", "DOUB", "NUM", "DEC")):
         return "DOUBLE"
+    if any(token in text for token in ("CHAR", "TEXT", "CLOB")):
+        return "STRING"
     return text or "STRING"
 
 
@@ -307,6 +335,35 @@ def _sqlite_show_table_stats(conn: sqlite3.Connection, table: str) -> OdbcRowsRe
     return OdbcRowsResult(True, 0, "SQLite local generó SHOW TABLE STATS.", columns, rows, "dagflow-local-sqlite")
 
 
+class _SqliteDemoStddevPop:
+    """Stable population standard deviation for small local demonstration data."""
+    def __init__(self):
+        self.count, self.mean, self.m2 = 0, 0.0, 0.0
+
+    def step(self, value):
+        if value is not None:
+            self.count += 1
+            delta = float(value) - self.mean
+            self.mean += delta / self.count
+            self.m2 += delta * (float(value) - self.mean)
+
+    def finalize(self):
+        return math.sqrt(max(0.0, self.m2 / self.count)) if self.count else None
+
+
+class _SqliteDemoNdv:
+    """Exact substitute for the local demo only; real Impala NDV is approximate."""
+    def __init__(self):
+        self.values = set()
+
+    def step(self, value):
+        if value is not None:
+            self.values.add(value)
+
+    def finalize(self):
+        return len(self.values)
+
+
 def _sqlite_connect(dsn: str) -> sqlite3.Connection:
     db_path = _local_sqlite_path(dsn)
     if db_path is None:
@@ -315,6 +372,9 @@ def _sqlite_connect(dsn: str) -> sqlite3.Connection:
         raise RuntimeError(f"BD SQLite local no existe: {db_path}")
     conn = sqlite3.connect(str(db_path), timeout=20)
     conn.row_factory = sqlite3.Row
+    conn.create_function("IF", 3, lambda condition, yes, no: yes if condition else no)
+    conn.create_aggregate("STDDEV_POP", 1, _SqliteDemoStddevPop)
+    conn.create_aggregate("NDV", 1, _SqliteDemoNdv)
     return conn
 
 

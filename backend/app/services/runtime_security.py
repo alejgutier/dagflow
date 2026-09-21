@@ -1,7 +1,9 @@
 """Runtime security helpers for nodes that touch the local operating system."""
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import zipfile
 from pathlib import Path
 from typing import Iterable
@@ -11,6 +13,14 @@ from ..config import settings
 
 class RuntimeSecurityError(RuntimeError):
     """Raised when a node attempts an operation outside the allowed runtime policy."""
+
+
+SHELL_MAX_STEPS = 25
+SHELL_MAX_COMMAND_LENGTH = 2_000
+SHELL_MAX_TOTAL_LENGTH = 16_000
+SHELL_VIRTUAL_COMMANDS = ("cd", "dir", "echo", "pwd")
+_SHELL_FORBIDDEN_SYNTAX_RE = re.compile(r"[;&|<>`]|\$\(|\$\{")
+_SHELL_EXECUTABLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
 BLOCKED_EMAIL_ATTACHMENT_EXTENSIONS = frozenset(
@@ -127,8 +137,13 @@ def ensure_optional_cwd_allowed(cwd: Path | str | None) -> Path | None:
     return resolved
 
 
-def ensure_script_path_allowed(script_path: Path | str) -> Path:
-    resolved = Path(script_path).expanduser().resolve()
+def ensure_script_path_allowed(script_path: Path | str, *, cwd: Path | None = None) -> Path:
+    requested = Path(script_path).expanduser()
+    # Relative scripts belong to the explicitly configured working directory,
+    # not the directory from which the Dagflow server happened to be launched.
+    if not requested.is_absolute() and cwd is not None:
+        requested = cwd / requested
+    resolved = requested.resolve()
     if resolved.suffix.lower() != ".py":
         raise RuntimeSecurityError("python_script solo puede ejecutar archivos .py.")
     if not resolved.is_file():
@@ -179,15 +194,176 @@ def ensure_email_attachment_allowed(path_value: Path | str) -> Path:
     return path
 
 
+def _normalized_shell_executable(value: object) -> str:
+    executable = str(value or "").strip().lower()
+    if not executable or not _SHELL_EXECUTABLE_RE.fullmatch(executable):
+        raise RuntimeSecurityError(
+            "El ejecutable debe indicarse por su nombre, sin rutas, variables ni caracteres especiales."
+        )
+    return executable.removesuffix(".exe")
+
+
 def ensure_shell_command_allowed(cmd: list[str]) -> None:
+    """Apply the administrator-owned allowlist to one already-tokenized step."""
     if not settings.execution_enable_shell_commands:
         raise RuntimeSecurityError(
-            "Los nodos shell_command están deshabilitados. "
-            "Actívalos explícitamente con EXECUTION_ENABLE_SHELL_COMMANDS=true si realmente los necesitas."
+            "El nodo Shell está deshabilitado por la política de este equipo."
         )
     if not cmd:
-        raise RuntimeSecurityError("shell_command está vacío.")
-    executable = Path(str(cmd[0])).name.lower()
-    blocked = {item.lower() for item in settings.execution_shell_blocked_commands}
+        raise RuntimeSecurityError("El paso de Shell está vacío.")
+    executable = _normalized_shell_executable(cmd[0])
+    if executable in {"cd", "chdir"}:
+        if len(cmd) > 3 or (len(cmd) == 3 and str(cmd[1]).lower() != "/d"):
+            raise RuntimeSecurityError("cd acepta una ruta; en Windows también puedes usar cd /d RUTA.")
+        if len(cmd) == 2 and str(cmd[1]).lower() == "/d":
+            raise RuntimeSecurityError("cd /d requiere una ruta.")
+        return
+    if executable == "dir":
+        positional = [
+            item for item in cmd[1:]
+            if str(item).lower() not in {"/b", "/a", "-a"}
+        ]
+        if len(positional) > 1:
+            raise RuntimeSecurityError("dir acepta una sola carpeta y, opcionalmente, /b o /a.")
+        return
+    if executable == "pwd":
+        if len(cmd) != 1:
+            raise RuntimeSecurityError("pwd no acepta argumentos.")
+        return
+    if executable == "echo":
+        return
+    blocked = {item.lower().removesuffix(".exe") for item in settings.execution_shell_blocked_commands}
     if executable in blocked:
         raise RuntimeSecurityError(f"Comando bloqueado por política de seguridad: {executable}")
+    allowed = set(settings.execution_shell_allowed_commands)
+    if executable not in allowed:
+        allowed_label = ", ".join(sorted(allowed)) or "ninguno"
+        raise RuntimeSecurityError(
+            f"Comando no autorizado: {executable}. Permitidos en este equipo: {allowed_label}."
+        )
+    if executable == "hostname" and len(cmd) > 1:
+        raise RuntimeSecurityError("hostname solo puede usarse sin argumentos para consultar el equipo.")
+    if executable == "ipconfig":
+        allowed_arguments = {"/all", "/displaydns"}
+        arguments = {str(item).lower() for item in cmd[1:]}
+        if len(arguments) > 1 or not arguments.issubset(allowed_arguments):
+            raise RuntimeSecurityError("ipconfig solo admite consulta simple, /all o /displaydns.")
+    if executable == "systeminfo" and len(cmd) > 1:
+        raise RuntimeSecurityError("systeminfo solo puede consultar el equipo local sin argumentos.")
+    if executable == "tasklist":
+        remote_switches = {"/s", "/u", "/p"}
+        if any(
+            str(item).lower() in remote_switches
+            or any(str(item).lower().startswith(f"{switch}:") for switch in remote_switches)
+            for item in cmd[1:]
+        ):
+            raise RuntimeSecurityError("tasklist no permite conexión remota ni credenciales.")
+
+
+def shell_command_is_virtual(cmd: list[str]) -> bool:
+    if not cmd:
+        return False
+    return _normalized_shell_executable(cmd[0]) in {*SHELL_VIRTUAL_COMMANDS, "chdir"}
+
+
+def resolve_shell_command(cmd: list[str]) -> list[str]:
+    """Resolve an allowlisted command only from administrator-owned roots.
+
+    Passing an absolute executable to ``subprocess`` avoids Windows searching
+    the node's working directory and executing a same-named planted file.
+    """
+    ensure_shell_command_allowed(cmd)
+    if shell_command_is_virtual(cmd):
+        raise RuntimeSecurityError("El comando integrado debe ejecutarse dentro de Dagflow.")
+    executable = str(cmd[0]).strip()
+    extensions = [""]
+    if os.name == "nt":
+        configured = [item.lower() for item in os.environ.get("PATHEXT", ".COM;.EXE").split(";") if item]
+        extensions = [""] if Path(executable).suffix else configured
+    for root in settings.execution_shell_allowed_executable_roots:
+        for extension in extensions:
+            candidate = (root / f"{executable}{extension}").resolve()
+            try:
+                candidate.relative_to(root)
+            except ValueError:
+                continue
+            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+                return [str(candidate), *cmd[1:]]
+    roots = ", ".join(str(root) for root in settings.execution_shell_allowed_executable_roots)
+    raise RuntimeSecurityError(
+        f"El comando autorizado '{executable}' no está instalado en las rutas ejecutables aprobadas: {roots}."
+    )
+
+
+def available_shell_commands() -> list[str]:
+    available: list[str] = list(SHELL_VIRTUAL_COMMANDS)
+    for executable in settings.execution_shell_allowed_commands:
+        if executable in available or executable == "chdir":
+            continue
+        try:
+            resolve_shell_command([executable])
+        except RuntimeSecurityError:
+            continue
+        available.append(executable)
+    return available
+
+
+def _tokenize_shell_step(line: str, *, line_number: int) -> list[str]:
+    if len(line) > SHELL_MAX_COMMAND_LENGTH:
+        raise RuntimeSecurityError(
+            f"La línea {line_number} supera {SHELL_MAX_COMMAND_LENGTH} caracteres."
+        )
+    if any(ord(character) < 32 and character not in {"\t"} for character in line):
+        raise RuntimeSecurityError(f"La línea {line_number} contiene caracteres de control no permitidos.")
+    if _SHELL_FORBIDDEN_SYNTAX_RE.search(line):
+        raise RuntimeSecurityError(
+            f"La línea {line_number} contiene sintaxis de shell no permitida. "
+            "No uses pipes, redirecciones, encadenamiento ni sustitución de comandos."
+        )
+    try:
+        tokens = shlex.split(line, posix=os.name != "nt")
+    except ValueError as exc:
+        raise RuntimeSecurityError(f"La línea {line_number} tiene comillas incompletas: {exc}") from exc
+    if os.name == "nt":
+        tokens = [
+            token[1:-1] if len(token) >= 2 and token[0] == token[-1] and token[0] in {"'", '"'} else token
+            for token in tokens
+        ]
+    if not tokens:
+        raise RuntimeSecurityError(f"La línea {line_number} está vacía.")
+    ensure_shell_command_allowed(tokens)
+    return tokens
+
+
+def parse_shell_commands(value: object) -> list[list[str]]:
+    """Parse a safe, sequential Shell program without invoking a shell interpreter.
+
+    A string contains one independent command per non-empty line. Full-line
+    comments are ignored. A list of strings remains supported as the legacy
+    pre-tokenized representation of one command.
+    """
+    if isinstance(value, list):
+        tokens = [str(part) for part in value if str(part).strip()]
+        if not tokens:
+            raise RuntimeSecurityError("Agrega al menos una sentencia para ejecutar.")
+        raw = " ".join(tokens)
+        if len(raw) > SHELL_MAX_TOTAL_LENGTH:
+            raise RuntimeSecurityError(f"La configuración supera {SHELL_MAX_TOTAL_LENGTH} caracteres.")
+        if any(_SHELL_FORBIDDEN_SYNTAX_RE.search(token) for token in tokens):
+            raise RuntimeSecurityError("El comando contiene sintaxis de shell no permitida.")
+        ensure_shell_command_allowed(tokens)
+        return [tokens]
+
+    raw = str(value or "")
+    if len(raw) > SHELL_MAX_TOTAL_LENGTH:
+        raise RuntimeSecurityError(f"La configuración supera {SHELL_MAX_TOTAL_LENGTH} caracteres.")
+    lines = [
+        (line_number, line.strip())
+        for line_number, line in enumerate(raw.splitlines(), start=1)
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    if not lines:
+        raise RuntimeSecurityError("Agrega al menos una sentencia para ejecutar.")
+    if len(lines) > SHELL_MAX_STEPS:
+        raise RuntimeSecurityError(f"Shell admite máximo {SHELL_MAX_STEPS} sentencias por nodo.")
+    return [_tokenize_shell_step(line, line_number=line_number) for line_number, line in lines]

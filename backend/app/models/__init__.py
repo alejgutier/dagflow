@@ -23,6 +23,7 @@ from .execution_platform import ExecutionAgent, ExecutionCapsule, ExecutionLease
 from .execution_recovery import ExecutionRecovery
 from .python_operation_execution import PythonOperationExecution
 from .approval_request import ApprovalRequest
+from .data_quality_profile import DataQualityProfile
 
 __all__ = [
     "User",
@@ -62,4 +63,5 @@ __all__ = [
     "ExecutionRecovery",
     "PythonOperationExecution",
     "ApprovalRequest",
+    "DataQualityProfile",
 ]

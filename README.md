@@ -146,11 +146,11 @@ puedes abrir el HTML directamente en:
 http://localhost:8000/manual-usuario.html
 ```
 
-La revisión del **17 de septiembre de 2026** cubre los 41 nodos de la biblioteca,
+La revisión del **20 de septiembre de 2026** cubre los 43 nodos de la biblioteca,
 con pasos de configuración, ejemplos, comprobaciones y diagnóstico de errores.
 Incluye Ingestion Status, Human Approval, Atlas de escritorio, correo por
 resultado con destinatarios independientes, adjuntos locales, horarios Bogotá,
-recuperación y transferencia operativa. Tiene búsqueda sin distinción de tildes,
+Shell seguro de varios pasos, recuperación y transferencia operativa. Tiene búsqueda sin distinción de tildes,
 índice por nodo y una versión imprimible completa en ambos temas.
 
 La fuente es `frontend/public/manual-usuario.html`. Después de modificarla,

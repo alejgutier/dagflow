@@ -441,6 +441,7 @@ export function useCanvasRuntimeNodes({
           data: {
             ...visualBaseData,
             compact: true,
+            terminal_preview_available: true,
             ...canvasNodeReuseData(nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
             runtime_reset_active: localRuntimeResetActive ? true : undefined,
             validation_status: "valid",

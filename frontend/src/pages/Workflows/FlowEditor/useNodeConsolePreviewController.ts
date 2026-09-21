@@ -99,6 +99,10 @@ export function useNodeConsolePreviewController({
     enabled: Boolean(nodeId),
     staleTime: 0,
     retry: 1,
+    // A child of a Super Node may not have its execution row yet when the
+    // console opens. Discover it while waiting, then use the pinned stream.
+    refetchInterval: nodeId && !executionId ? 1500 : false,
+    refetchIntervalInBackground: false,
   });
 
   const recentExecutionData = recentExecution.data;
@@ -169,6 +173,7 @@ export function useNodeConsolePreviewController({
 
     let cancelled = false;
     const mergeLogs = (incoming: ExecutionLog[]) => {
+      if (cancelled) return;
       const filtered = incoming.filter((log) => isNodeConsoleLog(log, nodeId));
       if (!filtered.length) return;
       latestLogIdRef.current = Math.max(
@@ -207,28 +212,31 @@ export function useNodeConsolePreviewController({
     const stream = openExecutionStream(executionId, {
       onLog: (log) => mergeLogs([log]),
       onNode: (node) => {
-        if (node.node_key !== nodeId) return;
+        if (cancelled || node.node_key !== nodeId) return;
         setNodeExecution(node);
         setStatus(node.status);
       },
       onStatus: (nextStatus) => {
+        if (cancelled) return;
         setStatus((current) => {
           if (current && isTerminalExecutionStatus(current)) return current;
           return nextStatus.status;
         });
       },
       onEnd: () => {
+        if (cancelled) return;
         setStreamConnected(false);
         qc.invalidateQueries({ queryKey: ["flow-execution-detail", executionId] });
         qc.invalidateQueries({ queryKey: ["workflow-executions", workflowId] });
         qc.invalidateQueries({ queryKey: ["node-console-recent-execution", workflowId, nodeId] });
       },
       onError: () => {
+        if (cancelled) return;
         setStreamConnected(false);
         setLogError("Stream de logs desconectado. Puedes actualizar para leer el historial.");
       },
     });
-    stream.onopen = () => setStreamConnected(true);
+    stream.onopen = () => { if (!cancelled) setStreamConnected(true); };
     return () => {
       cancelled = true;
       stream.close();

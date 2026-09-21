@@ -1992,6 +1992,10 @@ def _loop_iteration_values(
     execution_id: Optional[int] = None,
     workflow_id: Optional[int] = None,
 ) -> List[Any]:
+    from ..services.loop_periods import monthly_loop_values, uses_monthly_range
+
+    if uses_monthly_range(config):
+        return monthly_loop_values(config)
     mode = str(config.get("iteration_mode") or "range").strip().lower()
     max_iterations = _loop_positive_int(config.get("max_iterations"), 500, minimum=1, maximum=5000)
     if mode in {"dataset_column", "dataset", "dataframe_column", "column"}:
@@ -2297,7 +2301,7 @@ def _loop_start_external_input_keys(region: LoopRegion, edges: Sequence[Any]) ->
 
 def _node_can_feed_loop_body(node: Any) -> bool:
     node_type = coerce_node_type(getattr(node, "type", None))
-    return node_type in ETL_NODE_TYPES or node_type in {NodeType.QUERY_LZ, NodeType.TABLE_INGESTION_STATS}
+    return node_type in ETL_NODE_TYPES or node_type in {NodeType.QUERY_LZ, NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}
 
 
 def _loop_start_configured_input_keys(start_node: Any) -> Set[str]:
@@ -3249,6 +3253,7 @@ def _expected_node_seconds(node: Any) -> float:
         NodeType.SPARKY: 300.0,
         NodeType.QUERY_LZ: 120.0,
         NodeType.TABLE_INGESTION_STATS: 180.0,
+        NodeType.DATA_QUALITY_LZ: 600.0,
         NodeType.PYTHON_PROJECT: 180.0,
         NodeType.PYTHON_SCRIPT: 90.0,
         NodeType.SHELL_COMMAND: 90.0,

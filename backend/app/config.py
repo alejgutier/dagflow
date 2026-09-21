@@ -118,12 +118,24 @@ class Settings(BaseSettings):
         validation_alias="EXECUTION_ENABLE_PYTHON_SCRIPT",
     )
     execution_enable_shell_commands: bool = Field(
-        default=False,
+        default=True,
         validation_alias="EXECUTION_ENABLE_SHELL_COMMANDS",
     )
+    execution_shell_allowed_commands_raw: str = Field(
+        default="hostname,whoami,uname,id,true,false,where,ipconfig,systeminfo,tasklist",
+        validation_alias="EXECUTION_SHELL_ALLOWED_COMMANDS",
+    )
     execution_shell_blocked_commands_raw: str = Field(
-        default="rm,shred,dd,mkfs,shutdown,reboot,halt,poweroff,sudo,su",
+        default=(
+            "rm,shred,dd,mkfs,shutdown,reboot,halt,poweroff,sudo,su,"
+            "sh,bash,zsh,fish,cmd,powershell,pwsh,python,python3,node,perl,ruby,php,"
+            "curl,wget,ssh,scp,sftp,nc,ncat,telnet,ftp,env,xargs,find,make"
+        ),
         validation_alias="EXECUTION_SHELL_BLOCKED_COMMANDS",
+    )
+    execution_shell_allowed_executable_roots_raw: Optional[str] = Field(
+        default=None,
+        validation_alias="EXECUTION_SHELL_ALLOWED_EXECUTABLE_ROOTS",
     )
     execution_allowed_cwd_roots_raw: Optional[str] = Field(
         default=None,
@@ -252,6 +264,24 @@ class Settings(BaseSettings):
             for item in self.execution_shell_blocked_commands_raw.split(",")
             if item.strip()
         ]
+
+    @property
+    def execution_shell_allowed_commands(self) -> List[str]:
+        return [
+            item.strip().lower().removesuffix(".exe")
+            for item in self.execution_shell_allowed_commands_raw.split(",")
+            if item.strip()
+        ]
+
+    @property
+    def execution_shell_allowed_executable_roots(self) -> List[Path]:
+        raw = self.execution_shell_allowed_executable_roots_raw
+        if raw:
+            return [Path(item.strip()).expanduser().resolve() for item in raw.split(os.pathsep) if item.strip()]
+        if os.name == "nt":
+            system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            return [(system_root / "System32").resolve()]
+        return [Path(item).resolve() for item in ("/bin", "/usr/bin", "/usr/local/bin")]
 
     @property
     def execution_allowed_cwd_roots(self) -> List[Path]:

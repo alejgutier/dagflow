@@ -1,4 +1,8 @@
-import { Terminal } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle, CheckCircle2, ListOrdered, ShieldCheck, Terminal } from "lucide-react";
+
+import { SystemApi } from "../../../../lib/api";
+import { checkShellCommands, SHELL_MAX_TOTAL_LENGTH } from "../nodeConfig/shellCommands";
 
 type Translate = (es: string, en: string) => string;
 
@@ -10,8 +14,16 @@ interface ShellCommandConfigProps {
 
 export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
   const command = String(config.command ?? "");
-  const cwd = String(config.cwd ?? "").trim();
-  const firstLine = command.trim().split(/\r?\n/)[0] ?? "";
+  const cwd = String(config.cwd ?? "");
+  const policy = useQuery({
+    queryKey: ["system-info"],
+    queryFn: SystemApi.info,
+    staleTime: 60_000,
+  });
+  const policyCommands = policy.data?.shell_allowed_commands;
+  const check = checkShellCommands(command, policyCommands);
+  const ready = check.steps.length > 0 && check.errors.length === 0 && policy.data?.shell_commands_enabled !== false;
+  const maxSteps = policy.data?.shell_max_steps || 25;
 
   return (
     <div className="space-y-4">
@@ -24,12 +36,14 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
           <span
             className={
               "rounded-md border px-2 py-0.5 text-[11px] font-semibold " +
-              (command.trim()
+              (ready
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
                 : "border-amber-500/40 bg-amber-500/10 text-amber-200")
             }
           >
-            {command.trim() ? tr("Comando listo", "Command ready") : tr("Comando pendiente", "Command pending")}
+            {ready
+              ? tr(`${check.steps.length} paso(s) listo(s)`, `${check.steps.length} step(s) ready`)
+              : tr(`${check.errors.length || 1} ajuste(s) pendiente(s)`, `${check.errors.length || 1} pending adjustment(s)`)}
           </span>
         </div>
         <div className="space-y-3 p-3">
@@ -37,24 +51,76 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
             className="min-h-[170px] w-full resize-y rounded-lg border border-slate-800 bg-[#020617] px-3 py-3 font-mono text-sm leading-6 text-slate-100 outline-none transition focus:border-cyan-400/70 focus:ring-2 focus:ring-cyan-400/15"
             value={command}
             onChange={(event) => setCfg("command", event.target.value)}
-            placeholder={'echo "hola"\\npython scripts/job.py --fecha $fechahoy'}
+            placeholder={"pwd\ndir /b\nwhoami"}
             spellCheck={false}
+            maxLength={SHELL_MAX_TOTAL_LENGTH}
+            aria-label={tr("Sentencias de terminal", "Terminal statements")}
           />
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-            <span className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono">
-              sh
+            <span className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-cyan-200">
+              <ShieldCheck className="h-3 w-3" />
+              {tr("sin intérprete de shell", "no shell interpreter")}
             </span>
             <span className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1">
-              {cwd ? tr("cwd personalizado", "custom cwd") : tr("cwd del workspace", "workspace cwd")}
+              {check.steps.length}/{maxSteps} {tr("pasos", "steps")}
             </span>
-            {firstLine && (
-              <span className="min-w-0 truncate rounded-md border border-slate-800 bg-slate-900 px-2 py-1 font-mono">
-                $ {firstLine}
-              </span>
-            )}
+            <span className="rounded-md border border-slate-800 bg-slate-900 px-2 py-1">
+              {cwd.trim() ? tr("carpeta personalizada", "custom directory") : tr("workspace protegido", "protected workspace")}
+            </span>
           </div>
+          {check.steps.length > 0 && (
+            <div className="max-h-36 space-y-1 overflow-auto rounded-lg border border-slate-800 bg-slate-900/70 p-2">
+              {check.steps.map((step, index) => (
+                <div key={`${step.lineNumber}:${step.text}`} className="flex min-w-0 items-center gap-2 font-mono text-[11px] text-slate-300">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-slate-800 text-[10px] text-cyan-300">
+                    {index + 1}
+                  </span>
+                  <span className="truncate">$ {step.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
+
+      {policy.data?.shell_commands_enabled === false && (
+        <div className="flex gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{tr("Shell está deshabilitado por la política de este equipo.", "Shell is disabled by this computer's policy.")}</span>
+        </div>
+      )}
+
+      {check.errors.length > 0 && (
+        <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+            <AlertTriangle className="h-4 w-4" />
+            {tr("Corrige antes de ejecutar", "Fix before running")}
+          </div>
+          <ul className="mt-2 space-y-1 text-xs leading-5 text-amber-800 dark:text-amber-100">
+            {check.errors.map((error) => <li key={error}>• {error}</li>)}
+          </ul>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+          <ShieldCheck className="h-4 w-4" />
+          {tr("Ejecución protegida", "Protected execution")}
+        </div>
+        <div className="mt-2 grid gap-2 text-xs leading-5 text-ink-secondary sm:grid-cols-2">
+          <div className="flex gap-2"><ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("Una sentencia por línea; se ejecutan en orden. cd cambia la carpeta de las líneas siguientes.", "One statement per line; they run in order. cd changes the directory for subsequent lines.")}</div>
+          <div className="flex gap-2"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("No se aceptan scripts, shells, pipes, redirecciones, descargas ni comandos destructivos.", "Scripts, shells, pipes, redirects, downloads, and destructive commands are not accepted.")}</div>
+        </div>
+        {policyCommands?.length ? (
+          <div className="mt-3">
+            <div className="text-[11px] font-semibold text-ink-secondary">{tr("Comandos autorizados en este equipo", "Commands authorized on this computer")}</div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {policyCommands.map((item) => <span key={item} className="rounded-md border border-line bg-bg-panel px-2 py-1 font-mono text-[11px] text-ink-primary">{item}</span>)}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
       <div className="rounded-xl border border-line bg-bg-panel p-3">
         <label className="label">{tr("Directorio de ejecución", "Working directory")}</label>
         <input
@@ -65,8 +131,8 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
         />
         <div className="helper">
           {tr(
-            "Déjalo vacío salvo que este comando deba ejecutarse desde una carpeta específica.",
-            "Leave it empty unless this command must run from a specific folder.",
+            "Esta es la carpeta inicial. También puedes usar cd o cd /d en las sentencias; la ruta debe estar dentro de las ubicaciones aprobadas por Dagflow.",
+            "This is the starting directory. You can also use cd or cd /d in the statements; the path must remain inside Dagflow's approved locations.",
           )}
         </div>
       </div>
