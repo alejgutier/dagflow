@@ -7,6 +7,7 @@ import { SENSOR_STATS_DATE_CONFIG_VERSION } from "../flowNodeConfig";
 import { normalizeNodeOrchestratorStepSnapshots } from "../../../../lib/nodeOrchestratorPlan";
 import { normalizedQueryLzTimeoutConfig } from "./queryLzTimeout";
 import { emailResultMessage, normalizeEmailMessage } from "./emailMessages";
+import { normalizeMonthlyRangeConfig } from "./loopPeriods";
 
 export const SENSOR_CONTROL_RESUME_POLICIES = new Set([
   "manual",
@@ -32,6 +33,9 @@ export function clearRemovedNodePolicy(state: NodeFormState): NodeFormState {
 
 export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType): NodeFormState {
   const cleaned = clearRemovedNodePolicy(state);
+	  if (type === "loop_start") {
+	    return { ...cleaned, config: normalizeMonthlyRangeConfig(cleaned.config) };
+	  }
 	  if (type === "python_project") {
 	    const config = { ...cleaned.config };
 	    const snapshots = normalizeNodeOrchestratorStepSnapshots(config.orchestrator_steps);

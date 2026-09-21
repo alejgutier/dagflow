@@ -13,6 +13,7 @@ export function defaultNodeConfigDrawerWidth(
   if (type === "harbor") return 760;
   if (type === "run_cdp_job") return 720;
   if (type === "query_lz") return 860;
+  if (type === "data_quality_lz") return 900;
   return 560;
 }
 

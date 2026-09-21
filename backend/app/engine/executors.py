@@ -56,8 +56,12 @@ from ..services.runtime_security import (
     RuntimeSecurityError,
     ensure_email_attachment_allowed,
     ensure_optional_cwd_allowed,
+    ensure_path_allowed,
     ensure_script_path_allowed,
-    ensure_shell_command_allowed,
+    parse_shell_commands,
+    resolve_shell_command,
+    sanitize_log_line,
+    shell_command_is_virtual,
 )
 from ..services.runtime_locks import (
     acquire_runtime_lock,
@@ -389,6 +393,9 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
         raise RuntimeError("Human approval nodes are orchestrated by the workflow runner")
     if resolved_node.type == NodeType.TABLE_INGESTION_STATS:
         return _execute_table_ingestion_stats(ctx, resolved_node)
+    if resolved_node.type == NodeType.DATA_QUALITY_LZ:
+        from .data_quality_lz_executor import execute as execute_quality_lz
+        return execute_quality_lz(ctx, resolved_node)
     if resolved_node.type == NodeType.SUPER_NODE:
         return _execute_super_node(ctx, resolved_node)
     if resolved_node.type == NodeType.LOOP_START:
@@ -6061,7 +6068,7 @@ def _execute_python_script(ctx: ExecutionContext, node: Node) -> int:
                 f"[dagflow] DataFrame de entrada disponible como 'df' ({dataframe_engine}).",
             )
         for position, script in enumerate(scripts, start=1):
-            resolved_script_path = ensure_script_path_allowed(str(script["path"]))
+            resolved_script_path = ensure_script_path_allowed(str(script["path"]), cwd=cwd)
             ctx.log(
                 "system",
                 f"[dagflow] Python script {position}/{len(scripts)}: {resolved_script_path}",
@@ -6091,22 +6098,112 @@ def _execute_python_script(ctx: ExecutionContext, node: Node) -> int:
 # --------------------------------------------------------------------------- #
 # SHELL_COMMAND
 # --------------------------------------------------------------------------- #
+def _resolve_shell_step_path(raw: str, *, cwd: Path, label: str) -> Path:
+    requested = Path(raw).expanduser()
+    candidate = requested if requested.is_absolute() else cwd / requested
+    return ensure_path_allowed(candidate, label=label)
+
+
+def _execute_virtual_shell_step(
+    ctx: ExecutionContext,
+    cmd: list[str],
+    *,
+    cwd: Path,
+) -> Path:
+    executable = str(cmd[0]).lower()
+    if executable in {"cd", "chdir"}:
+        path_index = 2 if len(cmd) >= 2 and str(cmd[1]).lower() == "/d" else 1
+        if len(cmd) <= path_index:
+            ctx.log("stdout", str(cwd))
+            return cwd
+        destination = _resolve_shell_step_path(str(cmd[path_index]), cwd=cwd, label="carpeta de cd")
+        if not destination.is_dir():
+            raise RuntimeSecurityError(f"La carpeta indicada en cd no existe: {destination}")
+        ctx.log("system", f"[dagflow] cwd actualizado: {destination}")
+        return destination
+
+    if executable == "pwd":
+        ctx.log("stdout", str(cwd))
+        return cwd
+
+    if executable == "echo":
+        ctx.log("stdout", " ".join(str(part) for part in cmd[1:]))
+        return cwd
+
+    if executable == "dir":
+        bare = any(str(part).lower() == "/b" for part in cmd[1:])
+        show_hidden = any(str(part).lower() in {"/a", "-a"} for part in cmd[1:])
+        positional = [
+            str(part) for part in cmd[1:]
+            if str(part).lower() not in {"/b", "/a", "-a"}
+        ]
+        directory = _resolve_shell_step_path(positional[0], cwd=cwd, label="carpeta de dir") if positional else cwd
+        if not directory.is_dir():
+            raise RuntimeSecurityError(f"La carpeta indicada en dir no existe: {directory}")
+        try:
+            entries = sorted(directory.iterdir(), key=lambda item: (not item.is_dir(), item.name.casefold()))
+        except OSError as exc:
+            raise RuntimeSecurityError(f"No se pudo listar la carpeta: {directory}") from exc
+        visible = [entry for entry in entries if show_hidden or not entry.name.startswith(".")]
+        ctx.log("system", f"[dagflow] Contenido de {directory} ({len(visible)} elemento(s))")
+        for entry in visible[:500]:
+            if bare:
+                ctx.log("stdout", entry.name)
+                continue
+            try:
+                if entry.is_symlink():
+                    detail = "<LINK>"
+                else:
+                    detail = "<DIR>" if entry.is_dir() else f"{entry.stat().st_size} B"
+            except OSError:
+                detail = "?"
+            ctx.log("stdout", f"{detail:>12}  {entry.name}")
+        if len(visible) > 500:
+            ctx.log("system", f"[dagflow] Listado limitado a 500 de {len(visible)} elementos.")
+        return cwd
+
+    raise RuntimeSecurityError(f"Comando integrado no soportado: {executable}")
+
+
 def _execute_shell(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     command = config.get("command")
-    if not command:
-        raise RuntimeError("shell_command node requires config.command")
-    # Split safely; allow user to pre-tokenize via list
-    cmd = command if isinstance(command, list) else shlex.split(command)
-    ensure_shell_command_allowed([str(part) for part in cmd])
-    cwd = ensure_optional_cwd_allowed(config.get("cwd"))
-    return run_subprocess(
-        cmd,
-        cwd=cwd,
-        on_line=ctx.log,
-        cancel_event=ctx.cancel_event,
-        timeout=node.timeout_seconds or 0,
-    )
+    commands = parse_shell_commands(command)
+    cwd = ensure_optional_cwd_allowed(config.get("cwd") or settings.workspaces_dir)
+    if cwd is None:
+        raise RuntimeSecurityError("No se pudo resolver el directorio protegido de Shell.")
+    timeout_seconds = float(node.timeout_seconds or 0)
+    deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
+
+    for position, cmd in enumerate(commands, start=1):
+        if ctx.cancel_event.is_set():
+            return 130
+        remaining_timeout = 0.0
+        if deadline is not None:
+            remaining_timeout = deadline - time.monotonic()
+            if remaining_timeout <= 0:
+                ctx.log("stderr", f"[dagflow] Shell agotó su timeout antes del paso {position}.")
+                return 124
+        rendered = sanitize_log_line(shlex.join(cmd))
+        ctx.log("system", f"[dagflow] Shell paso {position}/{len(commands)}: {rendered}")
+        if shell_command_is_virtual(cmd):
+            cwd = _execute_virtual_shell_step(ctx, cmd, cwd=cwd)
+            continue
+        resolved_cmd = resolve_shell_command(cmd)
+        exit_code = run_subprocess(
+            resolved_cmd,
+            cwd=cwd,
+            on_line=ctx.log,
+            cancel_event=ctx.cancel_event,
+            timeout=remaining_timeout,
+        )
+        if exit_code != 0:
+            ctx.log(
+                "stderr",
+                f"[dagflow] Shell detenido en el paso {position}/{len(commands)} (exit {exit_code}).",
+            )
+            return exit_code
+    return 0
 
 
 # --------------------------------------------------------------------------- #
@@ -6249,12 +6346,12 @@ def _email_body_with_selected_tables(
         if (
             node_key not in upstream_keys
             or source_node is None
-            or coerce_node_type(source_node.type) != NodeType.TABLE_INGESTION_STATS
+            or coerce_node_type(source_node.type) not in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}
         ):
             ctx.log(
                 "stderr",
                 f"[dagflow] No se incrustó la tabla '{node_key}': debe provenir de un nodo "
-                "Estado de ingestas anterior y conectado al correo.",
+                "Ingestion Status o Data Quality LZ anterior y conectado al correo.",
             )
             continue
         xcom_key = "html_table" if html_mode else "text_table"
@@ -6272,7 +6369,7 @@ def _email_body_with_selected_tables(
                 f"{xcom_key} no está disponible en esta ejecución.",
             )
             continue
-        label = f"Estado de ingestas · {source_node.name}"
+        label = f"{'Data Quality LZ' if coerce_node_type(source_node.type) == NodeType.DATA_QUALITY_LZ else 'Estado de ingestas'} · {source_node.name}"
         if html_mode:
             sections.append(
                 '<section style="margin-top:20px">'

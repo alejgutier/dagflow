@@ -6,9 +6,13 @@ y la preparación para GitHub lo incluye en la entrega.
 
 ## Alcance
 
-- 38 secciones, 41 nodos de la paleta actual y aproximadamente 13.000 palabras.
+- Actualizado el 20 de septiembre: 43 nodos de la paleta actual, incluido Shell seguro por lista blanca.
+- Actualizado el 20 de septiembre: consola individual dentro del supernodo,
+  Loop mensual dinámico y resolución de rutas relativas de Python script.
 - Inicio verificable con CSV ficticio, configuración por nodo, requisitos,
   recetas completas, diagnóstico de 25 síntomas y lista de preparación.
+- Shell ejecuta varias sentencias secuenciales sin intérprete, bloquea sintaxis
+  peligrosa y exige una lista blanca administrada por la instalación.
 - Ingestion Status, Flow Control, Human Approval, Sensor TRUE/FALSE, Atlas de
   escritorio, Send Email por resultado y destinatarios independientes.
 - Adjuntos locales y sus restricciones, Harbor partial/skipped, zona Bogotá,
@@ -40,7 +44,7 @@ ejecutan flujos de negocio ni envían correo.
 
 No se modifican ejecutores, contratos de datos ni configuración de los flujos.
 
-## Resultado verificado
+## Resultado verificado el 17 de septiembre (histórico)
 
 - 4 pruebas del contrato del manual y 3 de manifiestos estáticos: aprobadas.
 - 18 casos del manual en navegador: aprobados en Chromium y WebKit.

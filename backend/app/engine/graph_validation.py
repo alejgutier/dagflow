@@ -15,9 +15,16 @@ from ..services.corporate_identity import (
     parse_email_recipients,
 )
 from ..services.schedule_conditions import stats_expression_is_predicate
-from ..services.runtime_security import email_attachment_name_is_blocked
+from ..services.runtime_security import (
+    RuntimeSecurityError,
+    email_attachment_name_is_blocked,
+    parse_shell_commands,
+    resolve_shell_command,
+    shell_command_is_virtual,
+)
 from ..services.table_ingestion_stats import normalize_filters as normalize_ingestion_filters
 from ..services.table_ingestion_stats import normalize_table_list
+from ..services.data_quality_lz import validate_config as validate_quality_lz_config
 from ..services.schedule_conditions import validate_stats_expression
 from ..services.xcom import referenced_xcom_node_keys
 from .execution_policy import validate_query_lz_executable_sql
@@ -38,6 +45,7 @@ CONFIGURATION_ISSUE_CODES = {
     "python_project_missing_project",
     "python_script_missing_path",
     "shell_missing_command",
+    "shell_invalid_command",
     "http_missing_url",
     "email_trigger_unsupported",
     "send_email_incomplete",
@@ -56,6 +64,7 @@ CONFIGURATION_ISSUE_CODES = {
     "human_approval_incomplete",
     "human_approval_in_loop",
     "table_ingestion_stats_incomplete",
+    "data_quality_lz_incomplete",
     "loop_incomplete",
     "etl_incomplete",
     "xcom_missing_visible_edge",
@@ -372,6 +381,12 @@ def validate_graph_payload(
                 )
 
         if node.type == NodeType.LOOP_START:
+            from ..services.loop_periods import monthly_loop_values, uses_monthly_range
+            if uses_monthly_range(node.config or {}):
+                try:
+                    monthly_loop_values(node.config)
+                except RuntimeError as exc:
+                    issues.append(GraphIssue(severity="error", code="loop_incomplete", node_key=node.node_key, message=str(exc)))
             downstream = _reachable_from(node.node_key, children_by_key)
             has_loop_end_after = any(
                 nodes_by_key.get(key) is not None
@@ -433,9 +448,23 @@ def validate_graph_payload(
                         severity="error",
                         code="shell_missing_command",
                         node_key=node.node_key,
-                        message=f"El nodo '{node.name}' necesita command.",
+                        message=f"El nodo '{node.name}' necesita al menos una sentencia.",
                     )
                 )
+            else:
+                try:
+                    for command in parse_shell_commands(config.get("command")):
+                        if not shell_command_is_virtual(command):
+                            resolve_shell_command(command)
+                except RuntimeSecurityError as exc:
+                    issues.append(
+                        GraphIssue(
+                            severity="error",
+                            code="shell_invalid_command",
+                            node_key=node.node_key,
+                            message=f"El nodo '{node.name}' no es seguro: {exc}",
+                        )
+                    )
         elif node.type == NodeType.HTTP_REQUEST:
             if not config.get("url"):
                 issues.append(
@@ -588,6 +617,11 @@ def validate_graph_payload(
                             message=sql_error,
                         )
                     )
+        elif node.type == NodeType.DATA_QUALITY_LZ:
+            try:
+                validate_quality_lz_config(config)
+            except (ValueError, TypeError) as exc:
+                issues.append(GraphIssue(severity="error", code="data_quality_lz_incomplete", node_key=node.node_key, message=f"El nodo '{node.name}': {exc}"))
         elif node.type == NodeType.TABLE_INGESTION_STATS:
             missing = []
             if not config.get("connection_id"):

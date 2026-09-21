@@ -1555,7 +1555,7 @@ function FlowEditorInner({
     refresh: refreshSparkyConsolePreview,
   } = useNodeConsolePreviewController({
     workflowId: workflow.id,
-    nodes,
+    nodes: activeSuperNodeId ? superNodeNodes : nodes,
     activeFlowExecutionDetail,
   });
   const normalizeResetExecutionFloor = useCallback(
@@ -3352,10 +3352,10 @@ function FlowEditorInner({
   }, [activeSuperNodeId, openManagedSensorPreview]);
 
   const openNodeConsolePreview = useCallback((nodeId: string) => {
-    if (activeSuperNodeId) return;
-    const node = nodesRef.current.find((item) => item.id === nodeId);
+    const sourceNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const node = sourceNodes.find((item) => item.id === nodeId);
     const data = node?.data as SfNodeData | undefined;
-    if (!node || !nodeHasTerminalPreview(data?.type)) return;
+    if (!node || (!activeSuperNodeId && !nodeHasTerminalPreview(data?.type))) return;
     setNodeMenu(null);
     openManagedNodeConsolePreview(nodeId);
   }, [activeSuperNodeId, openManagedNodeConsolePreview]);

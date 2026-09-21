@@ -144,6 +144,7 @@ export function nodeKeysFromUnknown(value: unknown): string[] {
 
 export const EMAIL_ATTACHMENT_REPORT_NODE_TYPES = new Set<NodeType>([
   "table_ingestion_stats",
+  "data_quality_lz",
   "etl_data_quality_profile",
   "etl_missing_values",
   "etl_duplicate_analysis",

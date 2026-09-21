@@ -155,7 +155,7 @@ def _query_lz_describe_columns(rows: list[dict[str, str]]) -> list[QueryLzTableC
         comment = _query_lz_row_value(row, ("comment", "comments"), 2) or None
         clean_name = name.strip().strip("`")
         lower_name = clean_name.lower()
-        if not clean_name or lower_name in {"col_name", "name", "partition information"}:
+        if not clean_name or lower_name == "partition information" or data_type.lower() in {"", "type", "data_type"}:
             continue
         if clean_name.startswith("#") or lower_name.startswith(("detailed table information", "storage information")):
             continue

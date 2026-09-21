@@ -159,7 +159,7 @@ def _node_recovery_safety(node: Any) -> str:
         return "side_effect"
     if node_type in _UNKNOWN_CODE_TYPES:
         return "unknown"
-    if node_type == NodeType.TABLE_INGESTION_STATS:
+    if node_type in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}:
         return "pure"
     if node_type == NodeType.QUERY_LZ:
         sql = str(config.get("sql") or "")

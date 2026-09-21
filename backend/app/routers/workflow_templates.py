@@ -152,6 +152,7 @@ ORIGINAL_NODE_NAMES: dict[str, str] = {
     NodeType.EMAIL_TRIGGER.value: "Email Trigger",
     NodeType.QUERY_LZ.value: "Query LZ",
     NodeType.TABLE_INGESTION_STATS.value: "Ingestion Status",
+    NodeType.DATA_QUALITY_LZ.value: "Data Quality LZ",
     NodeType.HARBOR.value: "Harbor",
     NodeType.RUN_CDP_JOB.value: "Run CDP Job",
     NodeType.ATLAS_GENERATOR_YAML.value: "Atlas Generator",

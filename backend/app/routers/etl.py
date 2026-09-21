@@ -72,6 +72,7 @@ def _node_type_can_expose_dataset(node_type: NodeType) -> bool:
     return node_type.value.startswith("etl_") or node_type in {
         NodeType.QUERY_LZ,
         NodeType.TABLE_INGESTION_STATS,
+        NodeType.DATA_QUALITY_LZ,
     }
 
 
@@ -401,6 +402,13 @@ def _node_configured(node_type: NodeType, config: dict[str, Any]) -> bool:
     node_type = NodeType(node_type_value(node_type))
     if node_type == NodeType.QUERY_LZ:
         return _has_any(config.get("connection_id")) and _has_any(config.get("sql"))
+    if node_type == NodeType.DATA_QUALITY_LZ:
+        from ..services.data_quality_lz import validate_config
+        try:
+            validate_config(config)
+            return True
+        except (ValueError, TypeError):
+            return False
     if node_type == NodeType.TABLE_INGESTION_STATS:
         return _has_any(config.get("connection_id")) and _has_any(config.get("tables"))
     if node_type in {NodeType.ETL_READ_CSV, NodeType.ETL_READ_EXCEL, NodeType.ETL_READ_PARQUET}:
@@ -688,7 +696,7 @@ def _etl_state_payload(
         node
         for node in workflow.nodes
         if node_type_value(node.type).startswith("etl_")
-        or node_type_value(node.type) in {NodeType.QUERY_LZ.value, NodeType.TABLE_INGESTION_STATS.value}
+        or node_type_value(node.type) in {NodeType.QUERY_LZ.value, NodeType.TABLE_INGESTION_STATS.value, NodeType.DATA_QUALITY_LZ.value}
     ]
     node_keys = [node.node_key for node in etl_nodes]
     if not node_keys:

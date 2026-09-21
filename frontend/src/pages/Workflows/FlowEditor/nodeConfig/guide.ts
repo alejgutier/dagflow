@@ -138,7 +138,7 @@ export function guideRequiredItems(
     case "http_request":
       return [item("URL", "URL", guideHasText(config.url))];
     case "shell_command":
-      return [item("Comando", "Command", guideHasText(config.command))];
+      return [item("Sentencias seguras", "Safe statements", guideHasText(config.command))];
     case "run_cdp_job":
       return [
         item("Dominio CML", "CML domain", guideHasText(config.cml_host)),
@@ -349,9 +349,9 @@ export function guideCopy(
       };
     case "shell_command":
       return {
-        purpose: tr("Ejecuta un comando local controlado.", "Runs a controlled local command."),
-        firstStep: tr("Escribe el comando y directorio de trabajo si aplica.", "Write the command and working directory if needed."),
-        nextStep: tr("Prueba el nodo y revisa stdout/stderr.", "Test the node and review stdout/stderr."),
+        purpose: tr("Ejecuta varias sentencias locales autorizadas, en orden y sin abrir un intérprete de shell.", "Runs several authorized local statements in order without opening a shell interpreter."),
+        firstStep: tr("Escribe una sentencia por línea y corrige cualquier bloqueo de seguridad.", "Write one statement per line and fix any security block."),
+        nextStep: tr("Guarda, ejecuta y revisa stdout/stderr paso por paso.", "Save, run, and review stdout/stderr step by step."),
       };
     case "run_cdp_job":
       return {

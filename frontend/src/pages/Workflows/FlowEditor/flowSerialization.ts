@@ -25,6 +25,7 @@ const CANONICAL_DEFAULT_NODE_LABELS: Partial<Record<NodeType, string>> = {
   flow_control: "Flow Control",
   human_approval: "Human Approval",
   table_ingestion_stats: "Ingestion Status",
+  data_quality_lz: "Data Quality LZ",
 };
 
 const LEGACY_DEFAULT_NODE_LABELS: Partial<Record<NodeType, readonly string[]>> = {
