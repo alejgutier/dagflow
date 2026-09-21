@@ -122,7 +122,7 @@ class Settings(BaseSettings):
         validation_alias="EXECUTION_ENABLE_SHELL_COMMANDS",
     )
     execution_shell_allowed_commands_raw: str = Field(
-        default="hostname,whoami,uname,id,true,false,where,ipconfig,systeminfo,tasklist",
+        default="hostname,whoami,uname,id,true,false,where,ipconfig,systeminfo,tasklist,aws",
         validation_alias="EXECUTION_SHELL_ALLOWED_COMMANDS",
     )
     execution_shell_blocked_commands_raw: str = Field(
@@ -280,8 +280,22 @@ class Settings(BaseSettings):
             return [Path(item.strip()).expanduser().resolve() for item in raw.split(os.pathsep) if item.strip()]
         if os.name == "nt":
             system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            return [(system_root / "System32").resolve()]
-        return [Path(item).resolve() for item in ("/bin", "/usr/bin", "/usr/local/bin")]
+            candidates = [system_root / "System32"]
+            for variable in ("ProgramW6432", "ProgramFiles"):
+                if base := os.environ.get(variable):
+                    candidates.append(Path(base) / "Amazon" / "AWSCLIV2")
+            if local_app_data := os.environ.get("LOCALAPPDATA"):
+                candidates.append(Path(local_app_data) / "Programs" / "Amazon" / "AWSCLIV2")
+            return list(dict.fromkeys(candidate.resolve() for candidate in candidates))
+        return [
+            Path(item).resolve()
+            for item in (
+                "/bin",
+                "/usr/bin",
+                "/usr/local/bin",
+                "/usr/local/aws-cli/v2/current/bin",
+            )
+        ]
 
     @property
     def execution_allowed_cwd_roots(self) -> List[Path]:

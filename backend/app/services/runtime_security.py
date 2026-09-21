@@ -203,6 +203,54 @@ def _normalized_shell_executable(value: object) -> str:
     return executable.removesuffix(".exe")
 
 
+def _ensure_aws_sso_login_allowed(cmd: list[str]) -> None:
+    """Allow authentication for any configured AWS profile, but no AWS workload operation."""
+    arguments = [str(item) for item in cmd[1:]]
+    command_positions = [
+        index
+        for index in range(len(arguments) - 1)
+        if arguments[index].lower() == "sso" and arguments[index + 1].lower() == "login"
+    ]
+    if len(command_positions) != 1:
+        raise RuntimeSecurityError(
+            "AWS solo permite autenticación SSO: aws sso login [--profile PERFIL]."
+        )
+    command_index = command_positions[0]
+    options = arguments[:command_index] + arguments[command_index + 2:]
+    flag_options = {"--no-browser", "--use-device-code", "--no-cli-pager"}
+    value_options = {"--profile", "--sso-session", "--region"}
+    seen: set[str] = set()
+    position = 0
+    while position < len(options):
+        token = options[position]
+        lowered = token.lower()
+        if lowered in flag_options:
+            if lowered in seen:
+                raise RuntimeSecurityError(f"AWS SSO recibió la opción repetida: {token}")
+            seen.add(lowered)
+            position += 1
+            continue
+        option_name = lowered.split("=", 1)[0]
+        if option_name not in value_options:
+            raise RuntimeSecurityError(
+                "AWS Shell solo admite sso login con --profile, --sso-session, --region, "
+                "--no-browser, --use-device-code o --no-cli-pager."
+            )
+        if option_name in seen:
+            raise RuntimeSecurityError(f"AWS SSO recibió la opción repetida: {option_name}")
+        seen.add(option_name)
+        if "=" in token:
+            value = token.split("=", 1)[1]
+            position += 1
+        else:
+            if position + 1 >= len(options):
+                raise RuntimeSecurityError(f"AWS SSO requiere un valor después de {token}.")
+            value = options[position + 1]
+            position += 2
+        if not value or value.startswith("-") or len(value) > 256:
+            raise RuntimeSecurityError(f"AWS SSO recibió un valor inválido para {option_name}.")
+
+
 def ensure_shell_command_allowed(cmd: list[str]) -> None:
     """Apply the administrator-owned allowlist to one already-tokenized step."""
     if not settings.execution_enable_shell_commands:
@@ -241,6 +289,8 @@ def ensure_shell_command_allowed(cmd: list[str]) -> None:
         raise RuntimeSecurityError(
             f"Comando no autorizado: {executable}. Permitidos en este equipo: {allowed_label}."
         )
+    if executable == "aws":
+        _ensure_aws_sso_login_allowed(cmd)
     if executable == "hostname" and len(cmd) > 1:
         raise RuntimeSecurityError("hostname solo puede usarse sin argumentos para consultar el equipo.")
     if executable == "ipconfig":
