@@ -1,0 +1,13 @@
+# Keep source code readable on every platform while preserving generated
+# frontend assets byte-for-byte. Their SHA-256 hashes are a release contract
+# and Git must not translate LF/CRLF when checking them out on Windows.
+* text=auto
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+
+src/dagflow/static/** -text
+backend/app/static/** -text
+frontend/dist/** -text

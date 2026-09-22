@@ -2,6 +2,18 @@
 
 ## En desarrollo — 20 de septiembre de 2026
 
+### Empaquetado Windows reproducible
+
+- El frontend embebido se toma de una unica ruta canonica verificada; una
+  instalacion editable anterior ya no puede aportar assets distintos al EXE.
+- Los assets con hash se preservan byte por byte al mover el proyecto mediante
+  Git, evitando conversiones LF/CRLF en Windows.
+- El autodiagnostico renueva solamente la extraccion onefile correspondiente
+  al candidato y conserva intacta la cache costosa de compilacion.
+
+**Resumen corporativo:** builds de Windows mas reproducibles, recuperables y
+resistentes a copias antiguas o extracciones locales incompletas.
+
 ### Shell seguro de varios pasos
 
 - Shell vuelve a la biblioteca como nodo de Procesamiento y permite programar
