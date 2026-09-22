@@ -51,6 +51,7 @@ STATIC_DIR = ROOT / "src" / "dagflow" / "static"
 STATIC_MANIFEST = STATIC_DIR / "dagflow-static-manifest.json"
 IGNORED_STATIC_METADATA = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
 STATIC_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp"}
+STATIC_TEXT_SUFFIXES = {".css", ".html", ".js", ".json", ".map", ".svg", ".txt"}
 DEFAULT_OUTPUT = ROOT / "exports" / "desktop" / "release"
 DEFAULT_STANDALONE_OUTPUT = ROOT / "exports" / "desktop" / "standalone"
 EXECUTABLE_BASENAME = "Dagflow"
@@ -399,7 +400,9 @@ def python_distribution_detail() -> tuple[bool, str]:
 def read_static_manifest(static_dir: Path = STATIC_DIR) -> dict:
     manifest_path = static_dir / STATIC_MANIFEST.name
     try:
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        # ``utf-8-sig`` also accepts plain UTF-8 and tolerates the BOM that
+        # Windows editors may add when the manifest is recreated by hand.
+        payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise PackagingError(f"No existe el manifiesto estatico: {manifest_path}") from exc
     except (OSError, json.JSONDecodeError) as exc:
@@ -511,6 +514,81 @@ def import_static_images(
     return imported, rejected
 
 
+def _transport_normalization_candidates(content: bytes) -> list[bytes]:
+    """Return conservative byte variants produced by text copy on Windows."""
+
+    variants: list[bytes] = []
+
+    def add(candidate: bytes) -> None:
+        if candidate not in variants:
+            variants.append(candidate)
+
+    add(content)
+    without_bom = content[3:] if content.startswith(b"\xef\xbb\xbf") else content
+    add(without_bom)
+    for candidate in tuple(variants):
+        normalized = candidate.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        add(normalized)
+        # Editors and the GitHub web viewer may add or remove the final line
+        # break when a minified file is copied. Both possibilities are tested
+        # against the signed manifest; no unverified content is accepted.
+        add(normalized.rstrip(b"\n"))
+        add(normalized.rstrip(b"\n") + b"\n")
+    return variants
+
+
+def repair_static_transport_artifacts(static_dir: Path = STATIC_DIR) -> list[str]:
+    """Repair harmless web-copy transformations only when the hash proves it.
+
+    This is intentionally not a best-effort formatter. A candidate is written
+    only if its byte count and SHA-256 exactly match the canonical manifest.
+    Real source changes and truncated copy/paste operations remain blocked.
+    """
+
+    static_dir = static_dir.resolve()
+    payload = read_static_manifest(static_dir)
+    repaired: list[str] = []
+    for record in payload["files"]:
+        if not isinstance(record, dict):
+            continue
+        relative = Path(str(record.get("path") or ""))
+        if (
+            relative.is_absolute()
+            or not relative.parts
+            or ".." in relative.parts
+            or relative.suffix.casefold() not in STATIC_TEXT_SUFFIXES
+            or is_ignored_static_metadata(relative)
+        ):
+            continue
+        target = static_dir / relative
+        if not target.is_file():
+            continue
+        expected_size = int(record.get("bytes") or 0)
+        expected_digest = str(record.get("sha256") or "")
+        content = target.read_bytes()
+        if len(content) == expected_size and hashlib.sha256(content).hexdigest() == expected_digest:
+            continue
+        match = next(
+            (
+                candidate
+                for candidate in _transport_normalization_candidates(content)
+                if len(candidate) == expected_size
+                and hashlib.sha256(candidate).hexdigest() == expected_digest
+            ),
+            None,
+        )
+        if match is None:
+            continue
+        temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_bytes(match)
+            os.replace(str(temporary), str(target))
+        finally:
+            temporary.unlink(missing_ok=True)
+        repaired.append(relative.as_posix())
+    return repaired
+
+
 def verify_static_bundle(static_dir: Path = STATIC_DIR) -> tuple[bool, str]:
     """Verify one canonical frontend tree byte-for-byte.
 
@@ -555,7 +633,12 @@ def verify_static_bundle(static_dir: Path = STATIC_DIR) -> tuple[bool, str]:
             "sha256": hashlib.sha256(content).hexdigest(),
         }
         if actual != record:
-            return False, f"asset alterado o incompleto: {relative.as_posix()}"
+            return (
+                False,
+                "asset alterado o incompleto: "
+                f"{relative.as_posix()} · bytes={actual['bytes']}/{record.get('bytes')} · "
+                f"sha256={actual['sha256'][:12]}/{str(record.get('sha256') or '')[:12]}",
+            )
         calculated_records.append(actual)
     bundle_hash = hashlib.sha256(
         json.dumps(calculated_records, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -758,7 +841,15 @@ def collect_checks(
             str(MODEL_SCORING_RUNNER_SOURCE),
         ),
     ]
+    try:
+        repaired_static = repair_static_transport_artifacts()
+    except PackagingError:
+        # The regular verifier below owns the user-facing diagnostic for a
+        # missing or malformed manifest; auto-repair must never hide it.
+        repaired_static = []
     static_ok, static_detail = verify_static_bundle()
+    if repaired_static:
+        static_detail += " · transporte reparado: " + ", ".join(repaired_static)
     checks.append(Check("Frontend canonico", static_ok, static_detail))
     pins_ok, pins_detail = pinned_runtime_versions_detail()
     checks.append(Check("Runtime · versiones fijadas", pins_ok, pins_detail))

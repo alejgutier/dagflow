@@ -132,6 +132,10 @@ otra copia de los assets. El repositorio marca este arbol como binario mediante
 `.gitattributes`, de modo que Git tampoco cambia LF/CRLF al restaurarlo en
 Windows. No copies archivos minificados desde el visor web a un editor: usa un
 clone, Download ZIP o el bundle de transporte, que conservan los bytes.
+Si el transporte manual ya ocurrio, el diagnostico puede corregir de forma
+automatica un BOM, CRLF o el salto final de los archivos textuales. La reparacion
+solo se aplica cuando el resultado coincide exactamente con el tamano y SHA-256
+del manifiesto; un archivo truncado o con codigo distinto permanece bloqueado.
 
 Si Nuitka termina de crear el EXE pero falla una validacion posterior, el
 candidato ya no se elimina con el directorio temporal: se mueve a
