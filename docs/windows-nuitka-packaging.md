@@ -126,6 +126,13 @@ Los manifiestos del frontend excluyen metadatos ajenos a la aplicacion como
 cambiar de sistema operativo, por lo que nunca deben formar parte del contrato
 de integridad del bundle.
 
+El empaquetador entrega a Nuitka exclusivamente el arbol ya verificado bajo
+`src\dagflow\static`; no permite que una instalacion editable antigua aporte
+otra copia de los assets. El repositorio marca este arbol como binario mediante
+`.gitattributes`, de modo que Git tampoco cambia LF/CRLF al restaurarlo en
+Windows. No copies archivos minificados desde el visor web a un editor: usa un
+clone, Download ZIP o el bundle de transporte, que conservan los bytes.
+
 Si Nuitka termina de crear el EXE pero falla una validacion posterior, el
 candidato ya no se elimina con el directorio temporal: se mueve a
 `%LOCALAPPDATA%\Dagflow\BuildCache\recovery`. Puede publicarse, despues de
@@ -206,6 +213,10 @@ conserva compresion interna para mantener un tamano de entrega razonable. En las
 siguientes aperturas, Nuitka reutiliza solamente el runtime de ese contenido
 exacto. Por tanto, dos candidatos llamados `1.0.0` pero construidos con codigo
 distinto no mezclan binarios extraidos. Nada se escribe junto a `Dagflow.exe`.
+Antes del autodiagnostico de un build, Dagflow elimina unicamente la extraccion
+que tenga la misma huella y la vuelve a materializar. La cache de compilacion
+permanece intacta; una extraccion parcial o modificada por antivirus no puede
+hacer fallar falsamente el candidato nuevo.
 La edición standalone ya contiene esos binarios en `Dagflow-fast`, por lo que
 no necesita esa etapa de extracción y conserva exactamente los mismos
 contratos funcionales y de autodiagnóstico.

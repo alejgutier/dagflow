@@ -511,12 +511,22 @@ def import_static_images(
     return imported, rejected
 
 
-def verify_static_bundle() -> tuple[bool, str]:
-    index = STATIC_DIR / "index.html"
-    if not index.is_file() or not STATIC_MANIFEST.is_file():
+def verify_static_bundle(static_dir: Path = STATIC_DIR) -> tuple[bool, str]:
+    """Verify one canonical frontend tree byte-for-byte.
+
+    Keeping the directory explicit is important for desktop builds: the same
+    verified tree is passed to Nuitka, instead of asking Nuitka to discover
+    package data from whichever Dagflow distribution happens to be installed
+    in the build environment.
+    """
+
+    static_dir = static_dir.resolve()
+    index = static_dir / "index.html"
+    manifest = static_dir / STATIC_MANIFEST.name
+    if not index.is_file() or not manifest.is_file():
         return False, "falta src/dagflow/static/index.html o su manifiesto"
     try:
-        payload = read_static_manifest(STATIC_DIR)
+        payload = read_static_manifest(static_dir)
     except PackagingError as exc:
         return False, f"manifiesto invalido: {exc}"
     records = payload.get("files")
@@ -529,7 +539,7 @@ def verify_static_bundle() -> tuple[bool, str]:
         relative = Path(str(record.get("path") or ""))
         if relative.is_absolute() or not relative.parts or ".." in relative.parts:
             return False, f"ruta estatica insegura: {relative}"
-        target = STATIC_DIR / relative
+        target = static_dir / relative
         if is_ignored_static_metadata(relative):
             # Legacy manifests generated on macOS included .DS_Store. Nuitka
             # deliberately omits it on Windows; preserve the old bundle hash
@@ -1019,9 +1029,16 @@ def nuitka_command(
     version: str,
     icon: Path,
     splash: Path | None = None,
+    *,
+    payload_fingerprint: str | None = None,
 ) -> list[str]:
     standalone = getattr(args, "action", "onefile") == "standalone"
-    payload_fingerprint = "" if standalone else runtime_payload_fingerprint()
+    payload_fingerprint = (
+        "" if standalone else (payload_fingerprint or runtime_payload_fingerprint())
+    )
+    static_ok, static_detail = verify_static_bundle(STATIC_DIR)
+    if not static_ok:
+        raise PackagingError(f"Frontend canonico invalido ({static_detail}).")
     embedded_sources = (
         (PYTHON_OPERATION_RUNTIME_SOURCE, "python_operation_runtime.py.txt"),
         (SPARKY_RUNNER_SOURCE, "sparky_runner.py.txt"),
@@ -1064,7 +1081,11 @@ def nuitka_command(
         # exposed the build to unrelated anti-bloat transforms.
         "--include-module=harbor_transporter",
         "--include-module=atlas_generator.atlas",
-        "--include-package-data=dagflow",
+        # Use the exact tree verified above. ``--include-package-data`` may
+        # resolve an older installed Dagflow distribution in editable or
+        # manually copied Windows workspaces and mix its assets with the
+        # current source package.
+        "--include-data-dir=" + str(STATIC_DIR.resolve()) + "=dagflow/static",
         # Python Project copies this helper into its isolated virtualenv.
         # Compiled modules do not retain their .py source in a Nuitka onefile,
         # therefore ship the canonical source under a non-module data name.
@@ -1202,7 +1223,53 @@ def executable_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def validate_onefile(path: Path, *, smoke_test: bool = True) -> tuple[int, str]:
+def _onefile_runtime_payload_dirs(payload_fingerprint: str) -> list[Path]:
+    """Locate only cached onefile extractions for an exact payload identity."""
+
+    if not sys.platform.startswith("win"):
+        return []
+    if not re.fullmatch(r"[0-9a-f]{16}", payload_fingerprint or ""):
+        raise PackagingError("La huella del runtime onefile es invalida.")
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    base = Path(local_app_data) if local_app_data else Path.home() / "AppData" / "Local"
+    runtime_root = (base / "Dagflow" / "Runtime").resolve()
+    if not runtime_root.is_dir():
+        return []
+    return sorted(
+        path
+        for path in runtime_root.glob(f"*/{payload_fingerprint}")
+        if path.is_dir() and path.parent.parent == runtime_root
+    )
+
+
+def clear_onefile_runtime_payload(payload_fingerprint: str) -> list[Path]:
+    """Remove a disposable extraction before validating the matching EXE.
+
+    Nuitka's compiler caches are deliberately untouched. This only forces a
+    clean extraction of the payload under test, preventing a partial or
+    antivirus-modified previous extraction from producing a false failure.
+    """
+
+    removed: list[Path] = []
+    for directory in _onefile_runtime_payload_dirs(payload_fingerprint):
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            raise PackagingError(
+                "No se pudo renovar la extraccion temporal de Dagflow. "
+                "Cierra cualquier Dagflow.exe abierto y vuelve a intentar. "
+                f"Ruta: {directory} ({exc})"
+            ) from exc
+        removed.append(directory)
+    return removed
+
+
+def validate_onefile(
+    path: Path,
+    *,
+    smoke_test: bool = True,
+    payload_fingerprint: str | None = None,
+) -> tuple[int, str]:
     """Validate the artifact before it can replace the last known-good EXE."""
 
     if not path.is_file():
@@ -1218,6 +1285,13 @@ def validate_onefile(path: Path, *, smoke_test: bool = True) -> tuple[int, str]:
         raise PackagingError("El artefacto generado no tiene una cabecera PE valida de Windows.")
     digest = executable_sha256(path)
     if smoke_test:
+        if payload_fingerprint:
+            removed = clear_onefile_runtime_payload(payload_fingerprint)
+            if removed:
+                emit(
+                    "[dagflow desktop] Extraccion onefile renovada para validar "
+                    f"{payload_fingerprint}."
+                )
         emit("[dagflow desktop] Verificando arranque y recursos embebidos...")
         test_env = os.environ.copy()
         test_env.pop("PYTHONPATH", None)
@@ -1412,6 +1486,7 @@ def build_onefile(
     work_root = user_build_cache_root() / "work"
     work_root.mkdir(parents=True, exist_ok=True)
     build_dir = Path(tempfile.mkdtemp(prefix="onefile-", dir=str(work_root)))
+    payload_fingerprint = runtime_payload_fingerprint()
     jobs = recommended_nuitka_jobs(args)
     profile = "memoria limitada" if args.low_memory_build else "rápido"
     emit(
@@ -1426,12 +1501,23 @@ def build_onefile(
             else icon
         )
         run(
-            nuitka_command(args, build_dir, version, build_icon, splash),
+            nuitka_command(
+                args,
+                build_dir,
+                version,
+                build_icon,
+                splash,
+                payload_fingerprint=payload_fingerprint,
+            ),
             env=build_environment(),
         )
         candidate = locate_onefile(build_dir)
         try:
-            size, digest = validate_onefile(candidate, smoke_test=not args.skip_smoke_test)
+            size, digest = validate_onefile(
+                candidate,
+                smoke_test=not args.skip_smoke_test,
+                payload_fingerprint=payload_fingerprint,
+            )
         except PackagingError as exc:
             recovery = preserve_failed_candidate(candidate, version)
             raise PackagingError(

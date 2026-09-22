@@ -6,6 +6,7 @@ include setup.py
 include setup.cfg
 include .python-version
 include .gitignore
+include .gitattributes
 
 # Python package: src/dagflow
 recursive-include src/dagflow *.py
