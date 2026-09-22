@@ -11,6 +11,9 @@
 - Si un archivo textual fue copiado desde el navegador, el diagnostico repara
   automaticamente solo BOM, CRLF o salto final y unicamente cuando el resultado
   coincide byte por byte con el SHA-256 del manifiesto; cambios reales se bloquean.
+- Vite genera los chunks JavaScript con caracteres invisibles escapados en ASCII
+  y la preparacion del bundle impide publicar archivos que el portapapeles de
+  Windows no pueda conservar al recrearlos manualmente desde GitHub.
 - El autodiagnostico renueva solamente la extraccion onefile correspondiente
   al candidato y conserva intacta la cache costosa de compilacion.
 

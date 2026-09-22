@@ -18,6 +18,10 @@ DAGFLOW_STATIC = ROOT / "src" / "dagflow" / "static"
 BACKEND_STATIC = ROOT / "backend" / "app" / "static"
 STATIC_MANIFEST = "dagflow-static-manifest.json"
 IGNORED_STATIC_METADATA = frozenset({".ds_store", "thumbs.db", "desktop.ini"})
+CLIPBOARD_TEXT_SUFFIXES = frozenset({".css", ".html", ".js", ".json", ".map", ".svg", ".txt"})
+CLIPBOARD_UNSAFE_BYTES = frozenset(
+    byte for byte in range(32) if byte not in {9, 10, 13}
+)
 
 
 def is_ignored_static_metadata(path: Path) -> bool:
@@ -36,6 +40,22 @@ def run(command: list[str], cwd: Path) -> None:
     subprocess.run(command, cwd=str(cwd), check=True)
 
 
+def verify_clipboard_safe_text(path: Path) -> None:
+    """Reject invisible C0 bytes that browser/Windows paste cannot preserve."""
+
+    if path.suffix.casefold() not in CLIPBOARD_TEXT_SUFFIXES:
+        return
+    content = path.read_bytes()
+    unsafe = sorted({byte for byte in content if byte in CLIPBOARD_UNSAFE_BYTES})
+    if unsafe:
+        rendered = ", ".join(f"0x{byte:02X}" for byte in unsafe)
+        relative = path.relative_to(FRONTEND_DIST).as_posix()
+        raise SystemExit(
+            "[dagflow static] asset incompatible con transporte por copiar/pegar: "
+            f"{relative} contiene {rendered}. Configura Vite/esbuild con charset=ascii."
+        )
+
+
 def write_static_manifest() -> None:
     if not (FRONTEND_DIST / "index.html").is_file():
         raise SystemExit(
@@ -51,6 +71,7 @@ def write_static_manifest() -> None:
             or is_ignored_static_metadata(relative)
         ):
             continue
+        verify_clipboard_safe_text(path)
         content = path.read_bytes()
         records.append(
             {
