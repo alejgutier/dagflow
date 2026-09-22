@@ -14,6 +14,9 @@
 - Vite genera los chunks JavaScript con caracteres invisibles escapados en ASCII
   y la preparacion del bundle impide publicar archivos que el portapapeles de
   Windows no pueda conservar al recrearlos manualmente desde GitHub.
+- La correccion de compatibilidad se aplica sin rotar los nombres del bundle ya
+  publicado: solo cambian los chunks que contenian controles invisibles y el
+  manifiesto, evitando recopiarlos todos en el equipo empresarial.
 - El autodiagnostico renueva solamente la extraccion onefile correspondiente
   al candidato y conserva intacta la cache costosa de compilacion.
 

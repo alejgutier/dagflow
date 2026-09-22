@@ -56,6 +56,26 @@ def verify_clipboard_safe_text(path: Path) -> None:
         )
 
 
+def escape_clipboard_unsafe_javascript(path: Path) -> bool:
+    """Escape invisible C0 characters without changing JavaScript semantics."""
+
+    if path.suffix.casefold() != ".js":
+        return False
+    content = path.read_bytes()
+    escaped = b"".join(
+        f"\\x{byte:02x}".encode("ascii") if byte in CLIPBOARD_UNSAFE_BYTES else bytes((byte,))
+        for byte in content
+    )
+    if escaped == content:
+        return False
+    path.write_bytes(escaped)
+    print(
+        "[dagflow static] escaped invisible clipboard characters in "
+        f"{path.relative_to(FRONTEND_DIST).as_posix()}"
+    )
+    return True
+
+
 def write_static_manifest() -> None:
     if not (FRONTEND_DIST / "index.html").is_file():
         raise SystemExit(
@@ -71,6 +91,7 @@ def write_static_manifest() -> None:
             or is_ignored_static_metadata(relative)
         ):
             continue
+        escape_clipboard_unsafe_javascript(path)
         verify_clipboard_safe_text(path)
         content = path.read_bytes()
         records.append(
