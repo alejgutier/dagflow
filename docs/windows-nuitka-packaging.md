@@ -140,6 +140,9 @@ Los chunks JavaScript se generan con `esbuild.charset=ascii`: caracteres de
 control como `0x1F` viajan como secuencias visibles y sobreviven Control+C /
 Control+V. La preparacion del frontend valida este contrato antes de generar el
 manifiesto para que un bundle incompatible nunca llegue al repositorio.
+Para una entrega ya compilada, la normalizacion mantiene el nombre existente de
+cada chunk y actualiza su registro en el manifiesto. No obliga a transportar de
+nuevo assets que no contenian caracteres invisibles.
 
 Si Nuitka termina de crear el EXE pero falla una validacion posterior, el
 candidato ya no se elimina con el directorio temporal: se mueve a
