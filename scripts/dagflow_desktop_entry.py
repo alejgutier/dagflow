@@ -90,7 +90,7 @@ def _packaged_self_test() -> int:
     try:
         static_root = resources.files("dagflow").joinpath("static")
         manifest = json.loads(
-            static_root.joinpath("dagflow-static-manifest.json").read_text(encoding="utf-8")
+            static_root.joinpath("dagflow-static-manifest.json").read_text(encoding="utf-8-sig")
         )
         records = manifest.get("files")
         if not isinstance(records, list) or not records:

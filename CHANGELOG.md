@@ -8,6 +8,9 @@
   instalacion editable anterior ya no puede aportar assets distintos al EXE.
 - Los assets con hash se preservan byte por byte al mover el proyecto mediante
   Git, evitando conversiones LF/CRLF en Windows.
+- Si un archivo textual fue copiado desde el navegador, el diagnostico repara
+  automaticamente solo BOM, CRLF o salto final y unicamente cuando el resultado
+  coincide byte por byte con el SHA-256 del manifiesto; cambios reales se bloquean.
 - El autodiagnostico renueva solamente la extraccion onefile correspondiente
   al candidato y conserva intacta la cache costosa de compilacion.
 
