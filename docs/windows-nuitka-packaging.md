@@ -334,5 +334,26 @@ permanece desmarcada para la entrega a usuarios finales.
 
 ## Nota sobre PyQt6
 
-PyQt6 se usa solamente en la interfaz del empaquetador y se excluye
-explicitamente de `Dagflow.exe`.
+PyQt6 se usa en la interfaz del empaquetador y en la ventana externa de Atlas.
+Se excluye explícitamente de `Dagflow.exe`: el EXE incluye el motor
+`atlas_generator.atlas`, pero no convierte sus paquetes embebidos en librerías
+del Python externo. Las instalaciones de Dagflow desde Python incluyen PyQt6
+en `backend/requirements.txt`.
+
+Para «Abrir Atlas», Dagflow busca primero el entorno del comando `atlas`, luego
+el entorno virtual activo y los Python disponibles. En el nodo, «Entorno de
+Atlas» permite indicar el `python.exe` correcto; también se admite la variable
+`DAGFLOW_ATLAS_PYTHON`. Una selección explícita inválida se informa sin cambiarla
+silenciosamente por otra instalación.
+
+Si se distribuye únicamente el EXE, instala una vez las dependencias en el Python
+externo elegido, usando el repositorio de paquetes autorizado en la organización:
+
+```bat
+"C:\ruta\entorno\Scripts\python.exe" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"
+"C:\ruta\entorno\Scripts\atlas.exe"
+```
+
+Si Atlas abre correctamente con ese comando, selecciona ese mismo `python.exe`
+en el nodo. Dagflow lanza el entry point en otro proceso y limpia las variables
+de Qt/Python heredadas del EXE. Guardar un YAML sigue proponiendo «Usar este YAML».

@@ -24,7 +24,7 @@ export function DataQualityLzQuickConfig({ config, setCfg, impalaConnections, tr
         <span className="min-w-0"><span className="block text-sm font-medium">{tr(check.es, check.en)}</span><span className="mt-1 block text-xs text-ink-secondary">{tr(check.description, check.descriptionEn)}</span></span>
       </label>)}</div>
     </fieldset>
-    <p className="text-xs leading-5 text-ink-secondary">{tr("Compara el último periodo disponible con el anterior. Dagflow elige las columnas compatibles y deja un reporte con lo encontrado.", "Compares the latest available period with the previous one. Dagflow chooses compatible columns and produces a findings report.")}</p>
+    <p className="text-xs leading-5 text-ink-secondary">{config.period_mode === "range" ? tr("Evalúa los períodos del rango seleccionado. Dagflow elige las columnas compatibles y deja un informe de su evolución.", "Assesses the selected range. Dagflow chooses compatible columns and reports their evolution.") : tr("Compara el último periodo disponible con el anterior. Dagflow elige las columnas compatibles y deja un reporte con lo encontrado.", "Compares the latest available period with the previous one. Dagflow chooses compatible columns and produces a findings report.")}</p>
     <details className="rounded-lg border border-line p-3"><summary className="cursor-pointer text-sm font-medium">{tr("Opciones avanzadas (opcional)", "Advanced options (optional)")}</summary>
       <div className="mt-3 space-y-4">
         <div className="flex flex-wrap gap-3">{SIMPLE_QUALITY_CHECKS.slice(6).map((check) => <label key={check.key} className="flex items-center gap-2 text-xs"><input type="checkbox" checked={checks.includes(check.key)} onChange={(event) => setCfg("simple_checks", event.target.checked ? [...checks, check.key] : checks.filter((key) => key !== check.key))} />{tr(check.es, check.en)}</label>)}</div>
@@ -40,6 +40,6 @@ export function DataQualityLzQuickConfig({ config, setCfg, impalaConnections, tr
       </div>
     </details>
     {errors.length > 0 && <p role="status" className="text-xs text-ink-muted">{errors[0]}</p>}
-    <p className="text-xs text-ink-muted">{tr("Cuando estés listo, pulsa Ejecutar. No necesitas configurar nada más.", "When ready, click Run. No further setup is required.")}</p>
+    <p className="text-xs text-ink-muted">{tr("Pulsa Ejecutar. Después abre el informe del nodo para ver el resumen por tabla, o Resultados para filtrar el detalle en español.", "Click Run. Then open the node report for a table-by-table overview, or Results to filter the details.")}</p>
   </div>;
 }

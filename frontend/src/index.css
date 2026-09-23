@@ -408,6 +408,14 @@
     box-shadow:
       0 1px 0 rgb(255 255 255 / 0.045) inset,
       0 12px 28px -26px rgba(var(--shadow-rgb) / 0.52);
+    border-left: 3px solid rgb(var(--color-accent) / 0.8);
+  }
+  .workflow-title {
+    font-size: 21px;
+    font-weight: 750;
+    line-height: 28px;
+    letter-spacing: -0.025em;
+    color: rgb(var(--ink-primary));
   }
   .workflow-detail-tabs {
     border-color: rgb(var(--line) / 0.54);
@@ -2063,6 +2071,45 @@
     border-color: rgb(var(--line) / 0.58);
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
+  }
+  .workflow-shell { container-type: inline-size; container-name: canvas-shell; }
+  .canvas-actions-popover {
+    position: fixed;
+    z-index: 160;
+    width: min(420px, calc(100vw - 16px));
+    max-height: min(520px, 70vh);
+    overflow-y: auto;
+    border: 1px solid rgb(var(--line));
+    border-radius: 12px;
+    background: rgb(var(--bg-panel));
+    box-shadow: 0 12px 32px rgb(var(--shadow-rgb) / 0.3);
+    padding: 6px;
+  }
+  .canvas-actions-popover .canvas-all-actions { box-shadow: none; }
+  .canvas-actions-popover .command-group { flex-wrap: wrap; max-width: 100%; }
+  .canvas-actions-popover .command-group > .absolute { position: static; flex-basis: 100%; }
+  .canvas-actions-popover .command-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .canvas-primary-icons .command-btn > span { display: none; }
+  @container canvas-shell (max-width: 1350px) {
+    .orchestration-topbar:has(.flow-mission-control) .canvas-editor-identity > div:last-child { display: none; }
+    .canvas-focus-label { display: none; }
+    .orchestration-topbar .flow-mission-control {
+      min-width: 330px;
+      grid-template-columns: minmax(100px, auto) minmax(64px, 1fr) auto auto;
+      gap: 6px;
+    }
+  }
+  @container canvas-shell (max-width: 850px) {
+    .orchestration-topbar .flow-mission-control {
+      min-width: 250px;
+      grid-template-columns: minmax(90px, auto) auto auto;
+    }
+    .orchestration-topbar .flow-mission-progress { display: none; }
+  }
+  @container canvas-shell (max-width: 620px) {
+    .canvas-editor-identity { display: none; }
+    .canvas-editor-actions { flex-wrap: wrap; }
+    .orchestration-topbar .flow-mission-control { flex-basis: 100%; max-width: none; }
   }
 
   .brand-chip {

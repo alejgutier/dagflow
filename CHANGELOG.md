@@ -2,6 +2,83 @@
 
 ## En desarrollo — 20 de septiembre de 2026
 
+### Calidad LZ por rango de períodos — 23 de septiembre de 2026
+
+- Nueva opción «Evolución por período», sin sustituir la comparación de dos
+  cortes. Permite frecuencia diaria, mensual o anual; rango fijo o últimos N
+  períodos cerrados recalculados en Bogotá. La configuración conserva reglas,
+  columnas y filtros anteriores para volver al modo de dos cortes.
+- Cada corte utiliza filtros sobre particiones verificadas; SQL agregado
+  directo con IF, sin CASE, CTE ni subconsultas. No hay lecturas completas sin
+  filtro en esta modalidad, tampoco en zonas no protegidas.
+- Los cambios se comparan con el corte calendario inmediatamente anterior.
+  El primero es línea base; períodos ausentes y consultas fallidas quedan
+  visibles, sin saltarlos ni convertirlos en resultados exitosos.
+- Dashboard con evolución de volúmenes y controles, selección de tabla y
+  filtro de incidencias por período. Consolidado, CSV e informe HTML incluyen
+  los cortes; los indicadores generales abarcan el rango, no duplican registros.
+- Una lectura por período y bloque, sin traer filas de negocio a memoria;
+  límites de 60 períodos, 2.000 consultas y 250.000 resultados por ejecución.
+
+**Resumen corporativo:** seguimiento de la calidad a lo largo del tiempo,
+con rangos automatizables, períodos ausentes visibles y protección de las
+particiones y del costo de consulta.
+
+### Informes de ingestas y calidad — 23 de septiembre de 2026
+
+- Ingestion Status evalúa el rezago según la precisión de las particiones:
+  días, meses o años. Para meses/años espera el último período cerrado por
+  defecto y permite exigir el período en curso. Con referencia al 22/09/2026,
+  agosto está actualizado; marzo presenta cinco meses de rezago.
+- Las fechas inválidas o futuras no se presentan como una actualización válida.
+  El período esperado queda visible y el antiguo cálculo en días se conserva
+  únicamente como diagnóstico compatible con configuraciones anteriores.
+- Resultados de Ingestion Status y Data Quality LZ en español, con vista esencial
+  y detalle técnico opcional. Las claves internas permanecen estables para no
+  romper los consumidores ya configurados. Los CSV también usan encabezados y
+  estados en español, con protección frente a fórmulas procedentes de texto.
+- Nuevo informe visual de Data Quality LZ: indicadores, distribución de estados,
+  volúmenes por tabla, filtros e incidencias explicadas con su cambio y umbral.
+  El cumplimiento excluye errores, controles informativos y no evaluables;
+  nunca los cuenta como datos correctos ni suma volúmenes por cada variable.
+- Correos y adjuntos HTML con presentación ejecutiva, resumen y estados claros,
+  estilos en línea orientados a clientes de correo y sin títulos redundantes.
+  El correo prioriza hasta 30 controles y el dashboard hasta 100 incidencias;
+  los límites son explícitos y el consolidado/CSV conserva el detalle completo.
+- El informe aprovecha las métricas SQL ya obtenidas: no descarga datos de
+  negocio ni agrega consultas a Impala. Manual actualizado con ejemplos y
+  explicación de cada indicador.
+- Se habilita correctamente la previsualización de resultados disponibles en
+  Query LZ, Ingestion Status y Data Quality LZ; ya no depende de que el nodo
+  pertenezca a la categoría ETL.
+
+**Resumen corporativo:** alertas acordes con la frecuencia de cada tabla,
+resultados comprensibles en español e informes ejecutivos que priorizan dónde
+actuar, sin aumentar las consultas de calidad ni romper flujos existentes.
+
+### Ajustes de experiencia y controles — 22 de septiembre de 2026
+
+- El nombre del flujo gana jerarquía con mayor peso tipográfico y un acento
+  discreto, conservando la altura de la cabecera en ambos temas.
+- La barra del canvas adapta sus acciones al ancho disponible: ejecutar,
+  reiniciar y detener permanecen accesibles; las herramientas secundarias se
+  reúnen en «Más acciones», sin cortar textos ni ocultarlos con desplazamiento.
+- Los nodos que no producen datasets permiten descubrir los productores
+  anteriores a través de sus conexiones. Human Approval, Flow Control y los
+  demás controles conservan sus condiciones de ejecución. Si llegan varios
+  datasets distintos, se elige explícitamente el que se necesita.
+- Loop mensual permite configurar ambos extremos con período fijo, mes actual,
+  mes anterior u «Hoy menos» una cantidad de días o meses. La vista previa y
+  la ejecución usan Bogotá; los desplazamientos se recalculan en cada corrida.
+- Atlas busca primero el Python del comando `atlas` y permite elegir el entorno
+  de su interfaz. Las instalaciones Python declaran PyQt6 explícitamente. El
+  motor de Atlas sigue incluido en el EXE; su interfaz se lanza con un Python
+  externo y necesita Atlas/PyQt6 en ese mismo entorno.
+
+**Resumen corporativo:** mejor identificación del flujo, barra sin acciones
+recortadas, continuidad de datos a través de controles, períodos automatizados
+y apertura de Atlas con un entorno claramente identificable.
+
 ### Empaquetado Windows reproducible
 
 - El frontend embebido se toma de una unica ruta canonica verificada; una

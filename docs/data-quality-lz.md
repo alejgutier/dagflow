@@ -1,11 +1,41 @@
 # Data Quality LZ — implementación y validación
 
-19 de septiembre de 2026. Nodo independiente de Data Quality ETL, disponible en
+## Evolución por rango (23/09/2026)
+
+Además del modo original de dos cortes, `period_mode: range` utiliza
+`period_range` con `grain` (`day`, `month`, `year`), `selection` (`fixed`,
+`recent`) y `start`/`end` o `count`. Las fechas fijas usan `yyyy-MM-dd`,
+`yyyy-MM` o `yyyy`; ambos extremos se incluyen. `recent` termina en el último
+período calendario cerrado según Bogotá, no en el último dato encontrado.
+
+El compilador enumera hasta 60 cortes y verifica las particiones reales.
+Particiones año/mes/día producen predicados directos por componentes; una
+partición de fecha usa literales tipados y conjuntos/rangos acotados. Un mes
+puede agrupar particiones diarias; no puede inferirse un día desde un mes.
+Se bloquea la lectura si no se puede comprobar el alcance. El SQL sigue
+pasando por las buenas prácticas de Query LZ: IF, sin CASE ni subconsultas.
+
+Cada perfil se calcula una vez por período y bloque. Solo permanecen el
+perfil actual y el previo en memoria; el consolidado está limitado a 250.000
+resultados y el presupuesto a 2.000 consultas de agregación por ejecución.
+No se reutilizan perfiles de otras ejecuciones en modo rango. Los cambios
+usan el período inmediatamente anterior dentro del rango; el primero es
+informativo para cambios y evaluable para umbrales absolutos. Un hueco rompe
+la comparación, nunca se salta hacia un período más antiguo.
+
+El dashboard agrega resultados por tabla/período y limita sus hallazgos a
+100; el CSV conserva el detalle. El HTML ejecutivo muestra hasta 200 cortes
+de evolución y 30 incidencias, indicando los límites. La serie no representa
+un historial de corridas ni certifica que la carga esté completa. Para tablas
+con fotografías diarias completas, elegir frecuencia diaria.
+
+Nodo incorporado el 19 de septiembre de 2026, independiente de Data Quality ETL y disponible en
 Procesamiento. Guía de usuario: `frontend/public/manual-usuario.html#data-quality-lz`.
 
 ## Contrato
 
-- Una conexión Impala ODBC, varias tablas y un corte actual/referencia por tabla.
+- Una conexión Impala ODBC y varias tablas. Comparación actual/referencia por
+  tabla o un rango calendario común para observar su evolución.
 - Controles: volumen, nulos, promedio, desviación poblacional, mínimo/máximo,
   ceros, negativos, valores fuera de rango, participación de categorías y NDV.
 - No incluye PSI. Las comparaciones operan sobre perfiles agregados, no sobre
@@ -50,12 +80,12 @@ valores no nulos. NDV es aproximado, no una certificación de unicidad.
 - Si los datos cambian conservando el conteo entre bloques, no se detecta una
   fotografía inconsistente. Usar cortes cerrados; no se promete aislamiento
   transaccional ni se detectan cambios externos en la definición de un DSN.
-- En Rápido, cada ejecución real detecta los dos últimos periodos distintos en
+- En Rápido, al comparar dos cortes, cada ejecución real detecta los dos últimos periodos distintos en
   SHOW TABLE STATS. Usa únicamente columnas anteriores a #Rows y reconoce
   year/month/day, ingestion_year/month/day o un campo de fecha reconocible.
   No confunde el orden de columnas con el orden de la fecha ni degrada un día
   inválido a un mes. Datos disponibles no certifican una carga completa.
-- En Personalizado, la sugerencia calendario escribe fechas concretas en Bogotá;
+- En Personalizado, al comparar dos cortes, la sugerencia calendario escribe fechas concretas en Bogotá;
   no certifica cargas ni mueve esas fechas automáticamente al ejecutar.
 - Resultados vacíos, referencias cero sin tolerancia y métricas ausentes no
   equivalen a OK. Los errores de tabla se consolidan y siempre fallan el nodo.
@@ -64,7 +94,8 @@ valores no nulos. NDV es aproximado, no una certificación de unicidad.
 
 Consolidado Parquet, HTML completo y CSV; tabla insertable en Send Email y reporte
 adjuntable mediante los controles existentes. El cuerpo del correo muestra por
-defecto incidencias, hasta 200 filas. Un control crítico fallido conserva su reporte.
+defecto incidencias, hasta 30 controles, e indica cómo acceder al detalle completo.
+Un control crítico fallido conserva su reporte.
 La selección de destinatarios y restricciones de adjuntos no se modifican.
 
 La configuración nueva abre en Rápido: conexión, tablas, controles y Ejecutar.
@@ -73,7 +104,9 @@ no particionadas; las medidas numéricas excluyen particiones y nombres de IDs
 comunes. Umbrales iniciales ajustables: cambios 10 %, nulos/ceros 2 %, negativos
 0 %, acción advertir. Porcentajes se comparan con un máximo, las otras métricas
 con la referencia. Sin periodos verificables no se amplía una lectura protegida.
-Un porcentaje sobre una tabla no particionada y no protegida puede leerla completa.
+En comparación de dos cortes, un porcentaje sobre una tabla no particionada y no
+protegida puede leerla completa. El modo rango siempre exige particiones de fecha
+verificables, también fuera de las zonas protegidas.
 
 Personalizado conserva cuatro pasos opcionales para el usuario avanzado: Tablas,
 Periodos, Controles y Revisar, con selección masiva y paginación de 60 columnas.
@@ -86,7 +119,10 @@ de negocio ni migra la configuración de nodos existentes. Se recompilaron y
 verificaron los estáticos en `src/dagflow/static` y `backend/app/static`.
 No se regeneró `exports/github`, no se publicó y no se cambió la versión 1.0.2.
 
-## QA local
+## QA local original (19/09/2026)
+
+La validación de la ampliación por rangos está en
+[QA de evolución por períodos](qa-2026-09-23-quality-range.md).
 
 - Pruebas del compilador con 10.000 columnas / 30.000 métricas: límites de SQL,
   agregados y lotes, no una prueba de rendimiento del clúster.

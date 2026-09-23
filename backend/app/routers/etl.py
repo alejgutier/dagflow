@@ -2056,6 +2056,12 @@ def _preview_etl_payload(
     try:
         if suffix == ".parquet":
             lf = pl.scan_parquet(str(path))
+            presentation = None
+            if payload.node_type in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}:
+                from ..services import table_ingestion_stats, data_quality_reports
+                from ..services.report_presentation import localized_frame
+                presentation = table_ingestion_stats if payload.node_type == NodeType.TABLE_INGESTION_STATS else data_quality_reports
+                lf = localized_frame(pl, lf, presentation.RESULT_LABELS, presentation.VALUE_LABELS)
             if payload.node_type == NodeType.ETL_MODEL_BACKTESTING:
                 lf = _sanitize_model_backtesting_lazy_frame(pl, lf)
             preview = _preview_from_lazy_frame(
@@ -2064,6 +2070,8 @@ def _preview_etl_payload(
                 payload=payload,
                 total_rows_hint=_parquet_row_count(path),
             )
+            if presentation:
+                preview["summary_columns"] = presentation.SUMMARY_COLUMNS
         elif suffix in {".csv", ".txt"}:
             lf = pl.scan_csv(str(path), **csv_read_options(payload.config or {}))
             preview = _preview_from_lazy_frame(pl, lf, payload=payload)

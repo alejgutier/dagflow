@@ -1,6 +1,7 @@
 import type { Edge, Node } from "@xyflow/react";
 import type { EtlSchema, NodeType } from "../../../lib/types";
 import { ETL_DATA_SOURCE_NODE_TYPES, isEtlNodeType } from "./nodeContracts";
+import { resolveEtlDatasetSources } from "./etlConnectionGraph";
 
 export interface EtlNodeDataLike extends Record<string, unknown> {
   label: string;
@@ -398,9 +399,19 @@ export function inferEtlSchemas(
     if (cached) return cached;
     const node = byId.get(nodeId);
     const data = node?.data as EtlNodeDataLike | undefined;
-    if (!node || !data || !isEtlNodeType(data.type)) return empty();
+    if (!node || !data) return empty();
     if (resolving.has(nodeId)) return empty("Ciclo de esquema detectado");
     resolving.add(nodeId);
+
+    if (!isEtlNodeType(data.type)) {
+      const sources = resolveEtlDatasetSources(nodes, edges, nodeId);
+      const result = sourceSchemas[nodeId] ? fromApiSchema(sourceSchemas[nodeId]!)
+        : sources.length === 1 && sources[0].nodeId !== nodeId ? resolve(sources[0].nodeId)
+          : empty(sources.length > 1 ? "Hay varios datasets: selecciona el de entrada." : undefined);
+      resolving.delete(nodeId);
+      schemas.set(nodeId, result);
+      return result;
+    }
 
     const config = data.config ?? {};
     const schemaFromConfigPath = (keys: string[]): EtlNodeSchema | undefined => {
@@ -414,7 +425,7 @@ export function inferEtlSchemas(
       return undefined;
     };
     const upstream = (incoming.get(nodeId) ?? []).map(resolve).filter((schema) => schema.source !== "unknown" || schema.columns.length);
-    const first = upstream[0] ?? schemaFromConfigPath(["input_path"]);
+    const first = schemaFromConfigPath(["input_path"]) ?? upstream[0];
     let result: EtlNodeSchema;
     const runtimeOutputSchema = sourceSchemas[nodeId] ? fromApiSchema(sourceSchemas[nodeId]!) : null;
     const isReadNode = ETL_DATA_SOURCE_NODE_TYPES.has(data.type);

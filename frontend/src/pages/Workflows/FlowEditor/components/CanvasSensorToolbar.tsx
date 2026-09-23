@@ -62,6 +62,8 @@ export function CanvasSensorToolbar({
           onToggleAll(status !== "active");
         }}
         disabled={busy || disabled}
+        aria-haspopup={status === "mixed" ? "menu" : undefined}
+        aria-expanded={status === "mixed" ? menuOpen : undefined}
         title={title}
       >
         {busy ? (

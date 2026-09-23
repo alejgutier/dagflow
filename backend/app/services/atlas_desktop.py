@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import threading
@@ -104,17 +105,55 @@ def _atlas_launch_script() -> str:
     )
 
 
-def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
+def _atlas_python_candidates(configured: object = None) -> list[str]:
+    explicit = str(configured or os.environ.get("DAGFLOW_ATLAS_PYTHON") or "").strip()
+    if explicit:
+        candidate = str(Path(explicit).expanduser()) if Path(explicit).expanduser().is_file() else shutil.which(explicit)
+        if not candidate or not external_python.candidate_is_safe(candidate):
+            raise AtlasDesktopError(f"El Python de Atlas no existe o no es válido: {explicit}. Selecciona el python.exe del entorno donde funciona Atlas.")
+        return [candidate]
+
+    candidates: list[str] = []
+    # Prefer the environment providing the actual Atlas command, not simply
+    # the first Python on PATH (which often differs in a packaged desktop).
+    entrypoint = shutil.which(ATLAS_ENTRY_POINT)
+    if entrypoint:
+        scripts = Path(entrypoint).parent
+        candidates.extend(str(scripts / name) for name in ("python.exe", "python", "python3"))
+        candidates.append(str(scripts.parent / "python.exe"))
+        if os.name != "nt":
+            try:
+                with Path(entrypoint).open(encoding="utf-8") as handle:
+                    shebang = handle.readline(1024).strip()
+                if shebang.startswith("#!/") and " " not in shebang[2:]:
+                    candidates.insert(0, shebang[2:])
+            except (OSError, UnicodeError):
+                pass
+    virtualenv = os.environ.get("VIRTUAL_ENV")
+    if virtualenv:
+        candidates.extend([str(Path(virtualenv) / "Scripts" / "python.exe"), str(Path(virtualenv) / "bin" / "python")])
     try:
-        python = external_python.resolve_python(python_executable)
-    except RuntimeError as exc:
-        raise AtlasDesktopError(str(exc)) from exc
+        candidates.append(external_python.resolve_python())
+    except RuntimeError:
+        pass
+    candidates.extend(filter(None, (shutil.which(name) for name in ("python", "python3", "py"))))
+    unique: dict[str, str] = {}
+    for candidate in candidates:
+        if not Path(candidate).is_file() or not external_python.candidate_is_safe(candidate):
+            continue
+        # Do not resolve symlinks: a venv's symlink and its base interpreter
+        # load different site-packages even though they point to one binary.
+        unique.setdefault(os.path.normcase(os.path.abspath(candidate)), candidate)
+    return list(unique.values())[:8]
+
+
+def _probe_atlas_python(python: str, *, timeout: float = 10) -> dict[str, str]:
     try:
         result = subprocess.run(
             [python, "-c", _atlas_probe_script()],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
             check=False,
             env=_clean_gui_environment(),
             **_subprocess_window_options(),
@@ -124,8 +163,7 @@ def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise AtlasDesktopError(
-            "Atlas UI no está disponible en el Python seleccionado. Instala atlas-generator "
-            "con su dependencia PyQt6 y valida que el entry point 'atlas' funcione."
+            f"Atlas UI no está disponible en {python}. Instala atlas-generator y PyQt6 en ese mismo Python."
             + (f" Detalle: {detail[-1200:]}" if detail else "")
         )
     try:
@@ -141,6 +179,32 @@ def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
         "qt_version": str(payload.get("qt_version") or ""),
         "pyqt_version": str(payload.get("pyqt_version") or ""),
     }
+
+
+def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
+    candidates = _atlas_python_candidates(python_executable)
+    failures: list[str] = []
+    deadline = time.monotonic() + 25
+    for python in candidates:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            return _probe_atlas_python(python, timeout=min(10, remaining))
+        except AtlasDesktopError as exc:
+            failures.append(str(exc))
+    if not candidates:
+        raise AtlasDesktopError("No se encontró un Python externo para Atlas. Selecciona su ejecutable en «Entorno de Atlas».")
+    # CMD treats unquoted > and < in version constraints as redirections.
+    # list2cmdline only quotes whitespace, so quote these arguments explicitly.
+    command = f'"{candidates[0]}" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"'
+    raise AtlasDesktopError(
+        "No se encontró un entorno con Atlas y su interfaz PyQt6. "
+        "La ventana se abre en un proceso externo: las librerías incluidas en Dagflow.exe no se instalan en ese Python. "
+        "En «Entorno de Atlas» selecciona el Python donde ya funciona el comando atlas, "
+        f"o instala sus dependencias en CMD con: {command}. "
+        f"Detalle: {failures[0][-1200:]}"
+    )
 
 
 def _default_watch_directory(yaml_path: str | None, workspace_directory: str | None) -> Path:

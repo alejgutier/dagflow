@@ -1475,6 +1475,7 @@ export interface NodeXCom {
 }
 
 export interface EtlPreview {
+  summary_columns?: string[];
   node_key: string;
   source: string;
   execution_id: number | null;

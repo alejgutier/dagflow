@@ -6,6 +6,10 @@ y la preparación para GitHub lo incluye en la entrega.
 
 ## Alcance
 
+- Actualizado el 22 de septiembre: barra adaptable con Más acciones, datasets
+  a través de controles, ambos límites del Loop relativos a hoy y selección
+  del Python externo de Atlas.
+
 - Actualizado el 20 de septiembre: 43 nodos de la paleta actual, incluido Shell seguro por lista blanca.
 - Actualizado el 20 de septiembre: consola individual dentro del supernodo,
   Loop mensual dinámico y resolución de rutas relativas de Python script.

@@ -192,6 +192,9 @@ export function useEtlPreviewController({
   const activeNode = useMemo(() => nodes.find((node) => node.id === nodeId) ?? null, [nodeId, nodes]);
 
   const modalContext = useMemo<EtlPreviewModalContext>(() => ({
+    reportNavigation: (activeNode?.data as SfNodeData | undefined)?.type === "data_quality_lz" && nodeId ? {
+      active: pathKey === "report_path", onReport: () => open(nodeId, "report_path"), onTable: () => open(nodeId, "output_path"),
+    } : undefined,
     columnFilters,
     columnOffset,
     errorMessage: loadPreview.isError ? etlPreviewErrorMessage(loadPreview.error) : "",
@@ -229,6 +232,7 @@ export function useEtlPreviewController({
     onSort: setSort,
   }), [
     activeNode?.data,
+    open,
     close,
     columnFilters,
     columnOffset,

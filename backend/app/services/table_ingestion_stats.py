@@ -1,13 +1,14 @@
 """Safe consolidation helpers for Impala ``SHOW TABLE STATS`` results."""
 from __future__ import annotations
 
-import html
 import re
 import unicodedata
 from calendar import monthrange
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable, Mapping
+
+from . import report_presentation as presentation
 
 from .schedule_conditions import (
     normalize_stats_date,
@@ -50,12 +51,31 @@ _FILTER_COLUMNS = {
     "last_ingestion",
     "freshness_status",
     "lag_days",
+    "lag_value",
+    "lag_unit",
+    "expected_period",
     "partition_count",
     "partition_columns",
     "date_granularity",
     "stats_row_count",
     "error",
 }
+
+STATUS_LABELS = {"current": "Actualizada", "stale": "Rezagada", "ahead": "Fecha futura", "unknown": "Sin fecha", "error": "Error de consulta"}
+RESULT_LABELS = {
+    "table": "Tabla", "last_ingestion": "Última ingestión", "expected_period": "Período esperado",
+    "freshness_status": "Estado", "lag_value": "Rezago", "lag_unit": "Unidad",
+    "date_granularity": "Temporalidad", "error": "Detalle",
+    "partition_columns": "Campos de partición", "date_columns": "Campos de fecha",
+    "partition_count": "Particiones consultadas", "stats_row_count": "Filas de estadísticas",
+    "lag_days": "Días transcurridos (diagnóstico)",
+}
+VALUE_LABELS = {
+    "freshness_status": STATUS_LABELS,
+    "date_granularity": {"day": "Diaria", "month": "Mensual", "year": "Anual", "unknown": "No detectada"},
+    "lag_unit": {"days": "días", "months": "meses", "years": "años"},
+}
+SUMMARY_COLUMNS = ["Tabla", "Última ingestión", "Período esperado", "Estado", "Rezago", "Unidad", "Detalle"]
 _FILTER_OPERATORS = {
     "==",
     "!=",
@@ -177,12 +197,16 @@ def _compact_date_from_parts(row: Mapping[str, Any], date_columns: Mapping[str, 
         return None
     month_column = date_columns.get("month")
     month = _component_int(row.get(month_column)) if month_column else None
-    if month is None or not 1 <= month <= 12:
+    if not month_column:
         return f"{year:04d}"
+    if month is None or not 1 <= month <= 12:
+        return None
     day_column = date_columns.get("day")
     day = _component_int(row.get(day_column)) if day_column else None
-    if day is None:
+    if not day_column:
         return f"{year:04d}{month:02d}"
+    if day is None:
+        return None
     try:
         datetime(year, month, day)
     except ValueError:
@@ -304,15 +328,40 @@ def _date_from_compact(value: Any, *, reference: datetime | None = None) -> date
     return None
 
 
-def freshness_fields(last_ingestion: Any, reference_date: Any, *_legacy_max_lag_days: Any) -> tuple[str, int | None]:
+def freshness_details(last_ingestion: Any, reference_date: Any, *, period_reference: str = "closed") -> dict[str, Any]:
+    if period_reference not in ("closed", "current"):
+        raise ValueError("Selecciona último período cerrado o período en curso.")
     reference = _date_from_compact(reference_date)
     latest = _date_from_compact(last_ingestion, reference=reference)
+    precision = len(re.sub(r"\D", "", str(last_ingestion or "")))
+    unit = {4: "years", 6: "months", 8: "days"}.get(precision)
+    result = {"freshness_status": "unknown", "lag_value": None, "lag_unit": unit, "expected_period": None, "lag_days": None}
     if latest is None or reference is None:
-        return "unknown", None
-    lag_days = (reference.date() - latest.date()).days
-    if lag_days < 0:
-        return "ahead", lag_days
-    return ("current" if lag_days == 0 else "stale"), lag_days
+        return result
+    result["lag_days"] = (reference.date() - latest.date()).days  # legacy diagnostics, not the freshness verdict
+    if precision == 6:
+        current = reference.year * 12 + reference.month - 1
+        observed = latest.year * 12 + latest.month - 1
+        expected = current - (period_reference == "closed")
+        target = f"{expected // 12:04d}{expected % 12 + 1:02d}"
+    elif precision == 4:
+        current, observed = reference.year, latest.year
+        expected = current - (period_reference == "closed")
+        target = f"{expected:04d}"
+    else:
+        current, observed = reference.date().toordinal(), latest.date().toordinal()
+        expected, target = current, reference.strftime("%Y%m%d")
+    result.update(
+        freshness_status="ahead" if observed > current else "stale" if observed < expected else "current",
+        lag_value=max(0, expected - observed), expected_period=target,
+    )
+    return result
+
+
+def freshness_fields(last_ingestion: Any, reference_date: Any, *_legacy_max_lag_days: Any) -> tuple[str, int | None]:
+    """Compatibility helper; the numeric value now follows the table's period."""
+    result = freshness_details(last_ingestion, reference_date)
+    return result["freshness_status"], result["lag_value"]
 
 
 def normalize_filters(value: Any) -> list[dict[str, Any]]:
@@ -391,117 +440,39 @@ def rows_as_text_table(rows: Iterable[Mapping[str, Any]]) -> str:
     materialized = list(rows)
     if not materialized:
         return "No hay tablas que cumplan los filtros configurados."
-    columns = (
-        "table",
-        "partition_columns",
-        "last_ingestion",
-        "date_granularity",
-        "freshness_status",
-        "lag_days",
-        "partition_count",
-        "error",
+    return "Tabla | Última ingestión | Período esperado | Estado | Rezago\n" + "\n".join(
+        f"{row.get('table')} | {presentation.period(row.get('last_ingestion'))} | {presentation.period(row.get('expected_period'))} | {STATUS_LABELS.get(str(row.get('freshness_status')), 'Sin fecha')} | {lag_label(row)}"
+        + (f" · {row['error']}" if row.get("error") else "") for row in materialized
     )
-    headers = {
-        "table": "Tabla",
-        "partition_columns": "Particiones detectadas",
-        "last_ingestion": "Última ingestión",
-        "date_granularity": "Precisión",
-        "freshness_status": "Estado",
-        "lag_days": "Días de rezago",
-        "partition_count": "Filas de partición",
-        "error": "Error",
-    }
-
-    def display(column: str, row: Mapping[str, Any]) -> str:
-        value = row.get(column)
-        if column == "freshness_status":
-            value = {
-                "current": "Al día",
-                "stale": "Rezagada",
-                "ahead": "Posterior a referencia",
-                "unknown": "Sin fecha",
-                "error": "Error",
-            }.get(str(value), value)
-        elif column == "date_granularity":
-            value = {"day": "Día", "month": "Mes", "year": "Año", "unknown": "No detectada"}.get(
-                str(value), value
-            )
-        return "" if value is None else str(value)
-
-    widths = {
-        column: min(72, max(len(headers[column]), *(len(display(column, row)) for row in materialized)))
-        for column in columns
-    }
-    line = " | ".join(headers[column].ljust(widths[column]) for column in columns)
-    divider = "-+-".join("-" * widths[column] for column in columns)
-    body = [
-        " | ".join(display(column, row).ljust(widths[column]) for column in columns)
-        for row in materialized
-    ]
-    return "\n".join([line, divider, *body])
 
 
-def rows_as_html_table(rows: Iterable[Mapping[str, Any]]) -> str:
+def lag_label(row: Mapping[str, Any]) -> str:
+    value = row.get("lag_value")
+    if value is None:
+        return "No evaluable"
+    unit = {"days": ("día", "días"), "months": ("mes", "meses"), "years": ("año", "años")}.get(str(row.get("lag_unit")), ("período", "períodos"))
+    return f"{value} {unit[0] if value == 1 else unit[1]}"
+
+
+def rows_as_html_table(rows: Iterable[Mapping[str, Any]], *, reference_date: str = "", period_reference: str = "closed") -> str:
     materialized = list(rows)
-    columns = (
-        "table",
-        "partition_columns",
-        "last_ingestion",
-        "date_granularity",
-        "freshness_status",
-        "lag_days",
-        "partition_count",
-        "error",
-    )
-    headers = {
-        "table": "Tabla",
-        "partition_columns": "Particiones detectadas",
-        "last_ingestion": "Última ingestión",
-        "date_granularity": "Precisión",
-        "freshness_status": "Estado",
-        "lag_days": "Días de rezago",
-        "partition_count": "Filas de partición",
-        "error": "Error",
-    }
-
-    def display(column: str, row: Mapping[str, Any]) -> str:
-        value = row.get(column)
-        if column == "freshness_status":
-            value = {
-                "current": "Al día",
-                "stale": "Rezagada",
-                "ahead": "Posterior a referencia",
-                "unknown": "Sin fecha",
-                "error": "Error",
-            }.get(str(value), value)
-        elif column == "date_granularity":
-            value = {"day": "Día", "month": "Mes", "year": "Año", "unknown": "No detectada"}.get(
-                str(value), value
-            )
-        return "" if value is None else str(value)
-
-    if not materialized:
-        return "<p>No hay tablas que cumplan los filtros configurados.</p>"
-    head = "".join(f"<th>{html.escape(headers[column])}</th>" for column in columns)
-    body = "".join(
-        "<tr>" + "".join(f"<td>{html.escape(display(column, row))}</td>" for column in columns) + "</tr>"
-        for row in materialized
-    )
-    return (
-        '<table style="border-collapse:collapse;width:100%;font-family:Arial,sans-serif;font-size:13px">'
-        f'<thead><tr style="background:#eef2ff">{head}</tr></thead><tbody>{body}</tbody></table>'
-    ).replace("<th>", '<th style="border:1px solid #cbd5e1;padding:7px;text-align:left">').replace(
-        "<td>", '<td style="border:1px solid #cbd5e1;padding:7px">'
-    )
+    current = sum(row.get("freshness_status") == "current" for row in materialized)
+    stale = sum(row.get("freshness_status") == "stale" for row in materialized)
+    cells = []
+    for row in materialized:
+        name = presentation.escape(row.get("table"))
+        if row.get("error"):
+            name += f'<div style="font-size:12px;color:#a62f38;margin-top:5px">{presentation.escape(row["error"])}</div>'
+        status = str(row.get("freshness_status"))
+        cells.append([name, presentation.escape(presentation.period(row.get("last_ingestion"))), presentation.escape(presentation.period(row.get("expected_period"))),
+                      presentation.badge(STATUS_LABELS.get(status, "Sin fecha"), "good" if status == "current" else "warn" if status == "stale" else "bad"), presentation.escape(lag_label(row))])
+    note = "Mensuales y anuales: se espera el último período cerrado." if period_reference == "closed" else "Mensuales y anuales: se espera el período en curso."
+    note += " Diarias: se compara con la fecha de referencia. La partición detectada no garantiza que la carga esté completa."
+    return presentation.card("Estado de ingestas", f"Referencia: {presentation.period(reference_date)} · {len(materialized)} tablas en el consolidado", [
+        ("Actualizadas", current, "#166347"), ("Rezagadas", stale, "#875a09"), ("Por verificar", len(materialized) - current - stale, "#a62f38"),
+    ], presentation.table(["TABLA", "ÚLTIMA INGESTIÓN", "ESPERADO", "ESTADO", "REZAGO"], cells, empty="No hay tablas que cumplan los filtros configurados."), note=note)
 
 
-def report_document(rows: Iterable[Mapping[str, Any]], *, generated_at: str, reference_date: str = "") -> str:
-    table = rows_as_html_table(rows)
-    reference = (
-        f"<p>Fecha de referencia: <strong>{html.escape(reference_date)}</strong></p>" if reference_date else ""
-    )
-    return f"""<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><title>Estado de ingestas</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>body{{font-family:Inter,Arial,sans-serif;margin:24px;color:#172033}}h1{{margin-bottom:4px}}p{{color:#526078}}</style>
-</head><body><h1>Estado de ingestas</h1><p>Generado por Dagflow · {html.escape(generated_at)}</p>{reference}{table}</body></html>"""
+def report_document(rows: Iterable[Mapping[str, Any]], *, generated_at: str, reference_date: str = "", period_reference: str = "closed") -> str:
+    content = rows_as_html_table(rows, reference_date=reference_date, period_reference=period_reference)
+    return presentation.document("Estado de ingestas", content + f'<p style="font:12px Arial;color:#65758a">Generado: {presentation.escape(presentation.timestamp(generated_at))}</p>')

@@ -52,8 +52,12 @@ dagflow --home /ruta/dagflow-data
 ## 2. Dependencias corporativas
 
 La instalacion inicial de Dagflow incluye `harbor-transporter` y
-`atlas-generator>=1.1.6`. Esto tambien aplica al restaurar Kadabra y ejecutar
+`atlas-generator>=1.1.6` y `PyQt6>=6.10,<6.11` para la interfaz externa de Atlas. Esto tambien aplica al restaurar Kadabra y ejecutar
 `pip install -e .` sobre el proyecto restaurado.
+
+El EXE contiene el motor Atlas, pero la ventana «Abrir Atlas» usa un Python
+externo. Si se entrega solo el EXE, prepara Atlas y PyQt6 en ese entorno y, si
+la detección automática no lo encuentra, selecciónalo en «Entorno de Atlas».
 
 Sparky permanece aislado y se instala solo cuando el flujo lo use:
 

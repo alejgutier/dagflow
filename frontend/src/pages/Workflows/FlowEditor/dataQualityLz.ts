@@ -1,3 +1,5 @@
+import { isQualityRange, qualityRangePreview } from "./qualityPeriodRange";
+
 export type QualityMetric = "row_count" | "null_pct" | "mean" | "stddev" | "min" | "max" | "zero_pct" | "negative_pct" | "range_pct" | "category_pct" | "ndv";
 export type QualityMode = "value_max" | "change_pct" | "change_pp" | "change_abs";
 export type QualityFilter = { column: string; op: "=" | ">=" | "<=" | ">" | "<" | "in"; value: string | string[] };
@@ -55,6 +57,8 @@ export function newQualityTable(name: string): QualityTable {
 }
 export function qualityConfigErrors(config: Record<string, unknown>): string[] {
   const errors: string[] = [];
+  const range = isQualityRange(config), periodError = qualityRangePreview(config).error;
+  if (periodError) errors.push(periodError);
   if (!config.connection_id) errors.push("Selecciona una conexión Impala ODBC.");
   const batch = Number(config.batch_size ?? 25), timeout = Number(config.query_timeout_seconds ?? 300);
   if (!Number.isInteger(batch) || batch < 1 || batch > 50) errors.push("Usa entre 1 y 50 columnas por bloque.");
@@ -77,20 +81,20 @@ export function qualityConfigErrors(config: Record<string, unknown>): string[] {
   for (const table of tables) {
     if (!table || typeof table !== "object" || !qualityTableNameValid(String(table.name ?? ""))) { errors.push("Usa nombres de tabla esquema.tabla."); continue; }
     const prefix = `${table.name}: `;
-    for (const scope of [table.current, table.reference].filter(Boolean) as QualityScope[]) {
+    for (const scope of (range ? [] : [table.current, table.reference].filter(Boolean)) as QualityScope[]) {
       if (!Array.isArray(scope.filters)) { errors.push(prefix + "configura los filtros del periodo."); continue; }
       if (qualityProtectedTable(table.name) && !scope.filters.length) errors.push(prefix + "cada periodo necesita un filtro de partición.");
       if (scope.filters.some((f) => !identifier.test(f.column) || !["=", ">=", "<=", ">", "<", "in"].includes(f.op) || (Array.isArray(f.value) ? !f.value.length || f.value.some((v) => !String(v).trim()) : !String(f.value ?? "").trim()))) errors.push(prefix + "completa las columnas y valores de los filtros.");
     }
-    if (!table.current) errors.push(prefix + "configura el periodo actual.");
-    if (table.current && table.reference && JSON.stringify(table.current.filters) === JSON.stringify(table.reference.filters)) errors.push(prefix + "los filtros actual y de referencia deben ser diferentes.");
+    if (!range && !table.current) errors.push(prefix + "configura el periodo actual.");
+    if (!range && table.current && table.reference && JSON.stringify(table.current.filters) === JSON.stringify(table.reference.filters)) errors.push(prefix + "los filtros actual y de referencia deben ser diferentes.");
     if (!Array.isArray(table.rules) || !table.rules.length) { errors.push(prefix + "agrega al menos un control."); continue; }
     for (const rule of table.rules) {
       if (!rule || !QUALITY_METRICS.some((m) => m.key === rule.metric)) { errors.push(prefix + "control desconocido."); continue; }
       if (rule.metric !== "row_count" && (!Array.isArray(rule.columns) || !rule.columns.length || rule.columns.some((c) => !identifier.test(c)))) errors.push(prefix + "selecciona columnas válidas en cada control.");
       if (!QUALITY_MODES.some(([mode]) => mode === rule.mode) || !["warn", "fail", "report"].includes(rule.action)) errors.push(prefix + "revisa el modo y la acción del control.");
       if (rule.action !== "report" && (rule.limit === "" || !Number.isFinite(Number(rule.limit)) || Number(rule.limit) < 0)) errors.push(prefix + "ingresa un umbral no negativo.");
-      if (rule.mode !== "value_max" && !table.reference) errors.push(prefix + "este control requiere un periodo de referencia.");
+      if (!range && rule.mode !== "value_max" && !table.reference) errors.push(prefix + "este control requiere un periodo de referencia.");
       if (rule.metric === "category_pct" && (!rule.values?.length || rule.values.length > 30)) errors.push(prefix + "indica entre 1 y 30 categorías.");
       if (rule.metric === "range_pct" && (rule.range_min === "" || rule.range_max === "" || !Number.isFinite(Number(rule.range_min)) || !Number.isFinite(Number(rule.range_max)) || Number(rule.range_min) > Number(rule.range_max))) errors.push(prefix + "define un rango válido.");
     }

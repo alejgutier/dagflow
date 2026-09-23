@@ -8,7 +8,10 @@ const FILTER_COLUMNS = [
   ["table", "Tabla"],
   ["last_ingestion", "Última ingestión"],
   ["freshness_status", "Estado"],
-  ["lag_days", "Días de rezago"],
+  ["lag_value", "Rezago (según temporalidad)"],
+  ["lag_unit", "Unidad del rezago"],
+  ["expected_period", "Período esperado"],
+  ["lag_days", "Días transcurridos (diagnóstico)"],
   ["partition_columns", "Campos de partición"],
   ["date_granularity", "Precisión de fecha"],
   ["partition_count", "Filas de partición"],
@@ -53,8 +56,8 @@ export function TableIngestionStatsConfig({
             <div className="text-sm font-semibold text-ink-primary">{tr("Última ingestión por tabla", "Latest ingestion by table")}</div>
             <p className="mt-1 text-xs leading-5 text-ink-secondary">
               {tr(
-                "Ejecuta SHOW TABLE STATS por cada tabla, consolida el resultado y genera dataset, tabla HTML, texto y archivo HTML para otros nodos o Send Email.",
-                "Runs SHOW TABLE STATS for each table, consolidates the result, and creates a dataset, HTML table, text, and HTML file for other nodes or Send Email.",
+                "Revisa qué tan actualizada está cada tabla y comparte un resumen claro por correo.",
+                "Check how up to date each table is and share a clear summary by email.",
               )}
             </p>
           </div>
@@ -85,13 +88,22 @@ export function TableIngestionStatsConfig({
           <label className="label">{tr("Fecha de referencia", "Reference date")}</label>
           <input className="input-mono mt-1" value={String(config.reference_date ?? "$fechahoy")} onChange={(event) => setCfg("reference_date", event.target.value)} placeholder="$fechahoy" />
           <div className="helper">
-            {tr("Se usa para calcular los días de rezago de cada tabla.", "Used to calculate each table's lag in days.")}
+            {tr("El rezago se expresa en días, meses o años según la temporalidad detectada.", "Lag is expressed in days, months or years according to detected granularity.")}
           </div>
         </div>
         <div>
           <label className="label">{tr("Timeout por tabla (segundos)", "Per-table timeout (seconds)")}</label>
           <input type="number" min={1} max={3600} className="input mt-1" value={Number(config.query_timeout_seconds ?? 60)} onChange={(event) => setCfg("query_timeout_seconds", Number(event.target.value) || 60)} />
         </div>
+      </div>
+
+      <div>
+        <label className="label" htmlFor="ingestion-period-reference">{tr("Para tablas mensuales o anuales, esperar", "For monthly or annual tables, expect")}</label>
+        <select id="ingestion-period-reference" className="input mt-1" value={String(config.period_reference ?? "closed")} onChange={(event) => setCfg("period_reference", event.target.value)}>
+          <option value="closed">{tr("Último período cerrado (recomendado)", "Last closed period (recommended)")}</option>
+          <option value="current">{tr("Período en curso", "Current period")}</option>
+        </select>
+        <div className="helper">{tr("Ejemplo: en septiembre, agosto está actualizado si esperas el último mes cerrado. Las tablas diarias se comparan con la fecha de referencia.", "Example: in September, August is current when expecting the last closed month. Daily tables use the reference date.")}</div>
       </div>
 
       <div className="rounded-xl border border-line bg-bg-hover/20 p-3">
@@ -114,7 +126,7 @@ export function TableIngestionStatsConfig({
             const needsValue = !["is_empty", "is_not_empty"].includes(filter.op);
             return (
               <div key={index} className="grid gap-2 rounded-lg border border-line bg-bg-panel p-2 md:grid-cols-[1fr_150px_1fr_auto]">
-                <select className="input" value={filter.column} onChange={(event) => patchFilter(index, { column: event.target.value })}>
+                <select className="input" value={filter.column} onChange={(event) => patchFilter(index, { column: event.target.value, value: event.target.value === "lag_unit" ? "months" : event.target.value === "date_granularity" ? "month" : event.target.value === "freshness_status" ? "stale" : "" })}>
                   {FILTER_COLUMNS.map(([value, label]) => <option key={value} value={value}>{tr(label, value)}</option>)}
                 </select>
                 <select className="input" value={filter.op} onChange={(event) => patchFilter(index, { op: event.target.value })}>
@@ -122,11 +134,15 @@ export function TableIngestionStatsConfig({
                 </select>
                 {needsValue && filter.column === "freshness_status" ? (
                   <select className="input" value={String(filter.value ?? "stale")} onChange={(event) => patchFilter(index, { value: event.target.value })}>
-                    <option value="current">{tr("Al día", "Current")}</option>
+                    <option value="current">{tr("Actualizada", "Current")}</option>
                     <option value="stale">{tr("Rezagada", "Stale")}</option>
-                    <option value="ahead">{tr("Posterior a referencia", "After reference")}</option>
+                    <option value="ahead">{tr("Fecha futura", "Future date")}</option>
                     <option value="unknown">{tr("Sin fecha detectada", "No detected date")}</option>
                     <option value="error">{tr("Error de consulta", "Query error")}</option>
+                  </select>
+                ) : needsValue && filter.column === "lag_unit" ? (
+                  <select className="input" value={String(filter.value ?? "months")} onChange={(event) => patchFilter(index, { value: event.target.value })}>
+                    <option value="days">{tr("Días", "Days")}</option><option value="months">{tr("Meses", "Months")}</option><option value="years">{tr("Años", "Years")}</option>
                   </select>
                 ) : needsValue && filter.column === "date_granularity" ? (
                   <select className="input" value={String(filter.value ?? "day")} onChange={(event) => patchFilter(index, { value: event.target.value })}>

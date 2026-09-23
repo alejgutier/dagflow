@@ -1,5 +1,6 @@
 import { T, useTr } from "../../../../lib/i18n";
 import { Loader2, Table2 } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import { Modal } from "../../../../components/Modal";
 import type { EtlPreview } from "../../../../lib/types";
@@ -8,6 +9,7 @@ import { EtlReportPreview, hasSpecializedEtlReportPreview } from "./EtlReportPre
 import { PreviewDataTable } from "./PreviewDataTable";
 
 export interface EtlPreviewModalContext {
+  reportNavigation?: { active: boolean; onReport: () => void; onTable: () => void };
   columnFilters: PreviewColumnFilters;
   columnOffset: number;
   errorMessage: string;
@@ -42,6 +44,8 @@ interface EtlPreviewModalProps {
 
 export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
   const tr = useTr();
+  const [detail, setDetail] = useState(false);
+  useEffect(() => { setDetail(false); }, [ctx.open, ctx.preview?.node_key]);
   const {
     columnFilters,
     columnOffset,
@@ -103,6 +107,10 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
       }
     >
       <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto pr-1 [scrollbar-gutter:stable]">
+        {ctx.reportNavigation && <div className="flex gap-2" role="group" aria-label={tr("Vista del resultado", "Result view")}>
+          <button type="button" className={ctx.reportNavigation.active ? "btn-primary" : "btn-secondary"} onClick={ctx.reportNavigation.onReport}>{tr("Informe", "Report")}</button>
+          <button type="button" className={!ctx.reportNavigation.active ? "btn-primary" : "btn-secondary"} onClick={ctx.reportNavigation.onTable}>{tr("Resultados", "Results")}</button>
+        </div>}
         {isPending && (
           <div className="flex min-h-[260px] items-center justify-center rounded-lg border border-line bg-bg-hover/25">
             <div className="flex items-center gap-3 text-sm font-medium text-ink-secondary">
@@ -120,7 +128,7 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
 
         {!isPending && preview && (
           <>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+            {!ctx.reportNavigation?.active && (!preview.summary_columns || detail) && <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
               <div className="rounded-lg border border-line bg-bg-hover/30 px-3 py-2">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted"><T es="Tipo" en="Type" /></div>
                 <div className="mt-1 text-xs font-semibold text-ink-primary">{formatLabel(preview.format)}</div>
@@ -141,7 +149,9 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
                   {preview.execution_id ? `#${preview.execution_id}` : tr("sin ejecutar", "not run")}
                 </div>
               </div>
-            </div>
+            </div>}
+
+            {preview.summary_columns && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary"><span>{tr("Resultados en español", "Results in Spanish")} · {preview.total_rows ?? preview.rows.length} {tr("registros", "records")}{preview.execution_id ? tr(` · Ejecución #${preview.execution_id}`, ` · Execution #${preview.execution_id}`) : ""}</span><label className="flex items-center gap-2"><input type="checkbox" checked={detail} onChange={(event) => setDetail(event.target.checked)} />{tr("Mostrar detalle técnico", "Show technical details")}</label></div>}
 
             <EtlReportPreview
               report={preview.report}
@@ -153,9 +163,9 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
             {!(preview.format === "json" && hasSpecializedEtlReportPreview(preview.report)) && (
               <PreviewDataTable
                 title={preview.format === "json" && preview.section ? tr(`Sección principal · ${preview.section}`, `Main section ${preview.section}`) : tr("Muestra de datos", "Data sample")}
-                subtitle={preview.path}
-                columns={preview.columns}
-                schema={preview.schema}
+                subtitle={preview.summary_columns && !detail ? tr("Resumen esencial. Activa el detalle para ver períodos, umbrales y datos de diagnóstico.", "Essential summary. Show details to see periods, thresholds and diagnostic data.") : preview.path}
+                columns={preview.summary_columns && !detail ? preview.summary_columns.filter((column) => preview.columns.includes(column)) : preview.columns}
+                schema={preview.summary_columns && !detail ? undefined : preview.schema}
                 rows={preview.rows}
                 sort={sort}
                 onSort={(next: PreviewSort) => {
@@ -165,7 +175,7 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
                 remote={{
                   globalFilter,
                   columnFilters,
-                  availableColumns: preview.available_columns ?? preview.columns,
+                  availableColumns: preview.summary_columns && !detail ? preview.summary_columns.filter((column) => preview.columns.includes(column)) : preview.available_columns ?? preview.columns,
                   columnOffset: preview.column_offset ?? columnOffset,
                   columnLimit: preview.column_limit ?? preview.columns.length,
                   offset: preview.offset ?? offset,

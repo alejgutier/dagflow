@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Mapping
 
 from .workflow_parameters import current_app_date
@@ -13,6 +13,22 @@ def uses_monthly_range(config: Mapping[str, Any]) -> bool:
 
 
 def _month_index(value: Any, today: date, label: str) -> int:
+    if isinstance(value, Mapping):
+        offset = value.get("offset")
+        unit = value.get("unit")
+        if value.get("mode") != "relative" or unit not in ("days", "months") or isinstance(offset, bool) or not re.fullmatch(r"\d{1,7}", str(offset)):
+            raise RuntimeError(f"{label}: indica cuántos días o meses restar a hoy.")
+        amount = int(offset)
+        try:
+            if unit == "days":
+                resolved = today - timedelta(days=amount)
+                return resolved.year * 12 + resolved.month - 1
+            result = today.year * 12 + today.month - 1 - amount
+            if result < 12:
+                raise ValueError("year before 1")
+            return result
+        except (ValueError, OverflowError):
+            raise RuntimeError(f"{label}: el desplazamiento está fuera del calendario permitido.")
     raw = str(value).strip().lower()
     current = today.year * 12 + today.month - 1
     if raw in {"now()", "today()"}:

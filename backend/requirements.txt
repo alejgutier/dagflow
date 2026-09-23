@@ -16,6 +16,10 @@ tomli==2.4.1; python_version < "3.11"
 # node types before the first execution.
 harbor-transporter
 atlas-generator>=1.1.6
+# Atlas desktop UI runs in an external Python process. Provision its toolkit
+# explicitly for source/pip installs, regardless of Atlas' optional extras.
+# Nuitka still excludes Qt from Dagflow.exe; external environments need this too.
+PyQt6>=6.10,<6.11
 # Sparky remains optional and runs in a shared isolated runtime prepared on
 # demand, pinning the exact version approved by the organization to avoid
 # resolver backtracking:
