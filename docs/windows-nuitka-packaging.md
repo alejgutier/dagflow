@@ -132,6 +132,11 @@ otra copia de los assets. El repositorio marca este arbol como binario mediante
 `.gitattributes`, de modo que Git tampoco cambia LF/CRLF al restaurarlo en
 Windows. No copies archivos minificados desde el visor web a un editor: usa un
 clone, Download ZIP o el bundle de transporte, que conservan los bytes.
+
+El diagnostico tambien analiza e importa los modelos criticos directamente
+desde `backend\app`. Si una copia manual dejo `admin_request.py` sin
+`AdminRequest`, `AdminRequestStatus` o `AdminRequestType`, el build se bloquea
+antes de invocar Nuitka e identifica el archivo que debe volver a copiarse.
 Si el transporte manual ya ocurrio, el diagnostico puede corregir de forma
 automatica un BOM, CRLF o el salto final de los archivos textuales. La reparacion
 solo se aplica cuando el resultado coincide exactamente con el tamano y SHA-256

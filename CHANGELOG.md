@@ -23,6 +23,10 @@
 **Resumen corporativo:** builds de Windows mas reproducibles, recuperables y
 resistentes a copias antiguas o extracciones locales incompletas.
 
+- El diagnostico importa y valida los modelos criticos del backend antes de
+  iniciar Nuitka. Una copia manual incompleta de `AdminRequest` ahora falla en
+  segundos, no despues de terminar la compilacion del EXE.
+
 ### Shell seguro de varios pasos
 
 - Shell vuelve a la biblioteca como nodo de Procesamiento y permite programar

@@ -21,6 +21,7 @@ payload al iniciar. Es la edición recomendada para una instalación fija y
 from __future__ import annotations
 
 import argparse
+import ast
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -808,6 +809,66 @@ def compiler_detail() -> tuple[bool, str]:
     )
 
 
+def backend_source_contract_detail() -> tuple[bool, str]:
+    """Prove critical backend symbols exist and import before invoking Nuitka."""
+
+    model_path = ROOT / "backend" / "app" / "models" / "admin_request.py"
+    if not model_path.is_file():
+        return False, f"falta {model_path.relative_to(ROOT)}"
+    try:
+        tree = ast.parse(model_path.read_text(encoding="utf-8-sig"), filename=str(model_path))
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        return False, f"admin_request.py no se puede interpretar: {exc}"
+    expected = {"AdminRequest", "AdminRequestStatus", "AdminRequestType"}
+    declared = {
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    missing = sorted(expected - declared)
+    if missing:
+        return (
+            False,
+            "backend/app/models/admin_request.py esta incompleto; faltan: "
+            + ", ".join(missing),
+        )
+
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(ROOT / "backend"), str(ROOT / "src")))
+    env["DATABASE_URL"] = "sqlite://"
+    env["SQLITE_BACKUP_ENABLED"] = "false"
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "from app.models.admin_request import "
+            "AdminRequest, AdminRequestStatus, AdminRequestType; "
+            "from app.models import AdminRequest as ExportedAdminRequest; "
+            "assert ExportedAdminRequest is AdminRequest; "
+            "assert AdminRequest.__tablename__ == 'admin_requests'"
+        ),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            cwd=str(ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"no se pudo validar el backend fuente: {exc}"
+    if result.returncode != 0:
+        output = "\n".join(
+            part.strip() for part in (result.stdout, result.stderr) if part.strip()
+        )
+        detail = output[-900:] if output else f"codigo {result.returncode}"
+        return False, "el backend fuente no importa de forma consistente: " + detail
+    return True, "AdminRequest y exportaciones ORM importan desde backend/app"
+
+
 def collect_checks(
     *,
     require_windows: bool,
@@ -834,6 +895,7 @@ def collect_checks(
             PYTHON_OPERATION_RUNTIME_SOURCE.is_file(),
             str(PYTHON_OPERATION_RUNTIME_SOURCE),
         ),
+        Check("Backend fuente", *backend_source_contract_detail()),
         Check("Runner Sparky", SPARKY_RUNNER_SOURCE.is_file(), str(SPARKY_RUNNER_SOURCE)),
         Check(
             "Runner Model Scoring",
