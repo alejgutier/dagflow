@@ -1,7 +1,7 @@
 """Execution adapter for Data Quality LZ, isolated from ETL quality."""
 from __future__ import annotations
 
-import csv
+import json
 import hashlib
 import time
 from datetime import datetime
@@ -13,12 +13,68 @@ from sqlalchemy import select
 from ..models.data_quality_profile import DataQualityProfile
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..services import data_quality_lz as quality
+from ..services import data_quality_periods as periods
 from ..services import odbc_runner
+from ..services.report_presentation import write_csv
 from ..services.runtime_locks import acquire_runtime_lock, release_runtime_lock
 
 
 class QualityCancelled(Exception):
     pass
+
+
+def execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, budget, labels):
+    scopes = periods.partition_scopes(config, stats_rows, stats_columns, schema, requested=labels)
+    name = table["name"]
+    partitions = quality.partition_columns_before_rows(stats_columns)
+    estimated_results = len(scopes) * sum(1 if rule["metric"] == "row_count" else len(set(rule["columns"])) for rule in table["rules"])
+    if budget["results"] + estimated_results > periods.MAX_RANGE_RESULTS:
+        raise ValueError("El rango supera 250.000 resultados por ejecución. Reduce períodos, tablas o controles.")
+    metrics, rules = quality.metrics_for_table(table, schema)
+    # Compile every scope before the first SELECT: missing/unsafe partitions
+    # must never silently expand a historical read to the full table.
+    plans = [(scope, None if scope["missing"] else quality.scope_sql(name, scope, schema, partitions)) for scope in scopes]
+    queries = sum(len(list(quality.query_batches(name, where, metrics, int(config.get("batch_size", 25))))) for _, where in plans if where)
+    evaluations = len(scopes) * len(rules)
+    if budget["queries"] + queries > periods.MAX_RANGE_QUERIES or budget["results"] + evaluations > periods.MAX_RANGE_RESULTS:
+        raise ValueError("El rango supera el límite de 2.000 consultas o 250.000 resultados por ejecución. Reduce períodos, tablas o controles.")
+    budget["queries"] += queries
+    budget["results"] += evaluations
+    ctx.log("system", f"[Data Quality LZ] {name}: evolución {scopes[0]['label']}–{scopes[-1]['label']}, {len(scopes)} períodos, {queries} consultas agregadas con filtros de partición.")
+    rows, previous, previous_scope = [], None, None
+    for index, (scope, where) in enumerate(plans):
+        if ctx.cancel_event.is_set():
+            raise QualityCancelled()
+        common = {"table": name, "column": "—", "control": "Cobertura del período", "current_period": scope["label"],
+                  "reference_period": previous_scope["label"] if previous_scope else None, "analysis_mode": "range", "action": "fail"}
+        current = None
+        try:
+            if where is None:
+                rows.append({**common, "status": "unavailable", "detail": "Sin partición detectada para este período. No se sustituye por otro corte."})
+            else:
+                current = quality.collect_profile(name, where, metrics, int(config.get("batch_size", 25)), fetch,
+                    lambda message: ctx.log("system", f"[Data Quality LZ] {scope['label']}: {message}"))
+                comparison = {**table, "current": scope, "reference": previous_scope}
+                evaluated = quality.evaluate(comparison, rules, current, previous)
+                for row in evaluated:
+                    row["analysis_mode"] = "range"
+                    row["reference_period"] = previous_scope["label"] if previous_scope else None
+                    if index == 0 and row["detail"] == "Sin referencia comparable.":
+                        row.update(status="observed", detail="Primer período del rango: línea base, sin comparación previa.")
+                    elif previous_scope and previous is None and row["detail"] == "Sin referencia comparable.":
+                        row["detail"] = "El período inmediatamente anterior no tiene métricas válidas. No se compara con un corte más antiguo."
+                rows.extend(evaluated)
+        except QualityCancelled:
+            raise
+        except Exception as exc:
+            current = None
+            ctx.db.rollback()
+            ctx.log("stderr", f"[Data Quality LZ] {name} · {scope['label']}: {exc}")
+            rows.append({**common, "status": "error", "detail": str(exc)})
+        # Keep only two aggregate profiles in memory. Every range period is read
+        # fresh exactly once, regardless of persisted baseline reuse settings.
+        previous, previous_scope = current, scope
+    return rows
 
 
 def execute(ctx, node) -> int:
@@ -29,6 +85,8 @@ def execute(ctx, node) -> int:
 
     config = dict(node.config or {})
     quality.validate_config(config)
+    # All tables share the same calendar anchor, even across Bogota midnight.
+    range_labels = periods.calendar_periods(config)
     conn = ctx.db.get(IntegrationConnection, int(config["connection_id"]))
     if not conn or not conn.is_active or conn.provider != IntegrationProvider.IMPALA_ODBC:
         raise ValueError("Selecciona una conexión Impala ODBC activa.")
@@ -78,6 +136,7 @@ def execute(ctx, node) -> int:
         return result
 
     rows = []
+    range_budget = {"queries": 0, "results": 0}
     tables = [{"name": name} for name in quality.simple_table_names(config)] if quality.simple_mode(config) else config["tables"]
     for index, table in enumerate(tables, 1):
         name = quality.table_identifier(table["name"])
@@ -99,7 +158,11 @@ def execute(ctx, node) -> int:
                     raise ValueError(f"{name}: no se pudo verificar el periodo. Reintenta o usa Personalizado.")
             if quality.simple_mode(config):
                 table = quality.resolve_simple_table(config, name, schema, stats_rows, stats_columns)
-                ctx.log("system", f"[Data Quality LZ] {name}: actual {table['current']['label']}; referencia {(table.get('reference') or {}).get('label', 'no requerida')}.")
+                if not periods.range_mode(config):
+                    ctx.log("system", f"[Data Quality LZ] {name}: actual {table['current']['label']}; referencia {(table.get('reference') or {}).get('label', 'no requerida')}.")
+            if periods.range_mode(config):
+                rows.extend(execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, range_budget, range_labels))
+                continue
             scopes = {key: quality.scope_sql(name, table[key], schema, partitions)
                       for key in ("current", "reference") if table.get(key) is not None}
             if "reference" in scopes and scopes["reference"] == scopes["current"]:
@@ -141,7 +204,8 @@ def execute(ctx, node) -> int:
             ctx.db.rollback()
             message = str(exc)
             ctx.log("stderr", f"[Data Quality LZ] {name}: {message}")
-            rows.append({"table": name, "column": "—", "control": "Evaluación de tabla", "status": "error", "action": "fail", "detail": message})
+            rows.append({"table": name, "column": "—", "control": "Evaluación de tabla", "status": "error", "action": "fail", "detail": message,
+                         "analysis_mode": "range" if periods.range_mode(config) else "pair"})
 
     if ctx.cancel_event.is_set():
         return CANCELLED_RETURN_CODE
@@ -153,22 +217,20 @@ def execute(ctx, node) -> int:
     html_path, csv_path = str(Path(output_path).with_suffix(".html")), str(Path(output_path).with_suffix(".csv"))
     generated_at = datetime.now(ZoneInfo("America/Bogota")).isoformat()
     Path(html_path).write_text(quality.report_document(rows, generated_at), encoding="utf-8")
-    with open(csv_path, "w", encoding="utf-8-sig", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=quality.RESULT_COLUMNS)
-        writer.writeheader()
-        # Neutralize formula injection when the report is opened in a spreadsheet.
-        for row in rows:
-            writer.writerow({k: ("'" + v if isinstance(v, str) and v.startswith(("=", "+", "-", "@")) else v) for k, v in row.items()})
+    write_csv(csv_path, rows, quality.RESULT_LABELS, quality.VALUE_LABELS)
+    report_path = str(Path(output_path).with_suffix(".json"))
+    Path(report_path).write_text(json.dumps(quality.build_report(rows, generated_at), ensure_ascii=False, allow_nan=False), encoding="utf-8")
     counts = {status: sum(row.get("status") == status for row in rows) for status in quality.STATUS_LABELS}
     attention = [row for row in rows if row.get("status") in {"failed", "warning", "unavailable", "error"}]
     email_rows = attention if config.get("email_only_issues", True) else rows
     summary = " · ".join(f"{quality.STATUS_LABELS[status]}: {count}" for status, count in counts.items() if count)
     _emit_xcom(ctx, "html_path", html_path)
+    _emit_xcom(ctx, "report_path", report_path)
     _emit_xcom(ctx, "csv_path", csv_path)
     _emit_xcom(ctx, "quality_summary", counts)
-    _emit_xcom(ctx, "html_table", f"<p>{summary}</p>" + quality.report_table(email_rows, limit=200))
+    _emit_xcom(ctx, "html_table", quality.email_report(rows, generated_at, only_issues=bool(config.get("email_only_issues", True))))
     _emit_xcom(ctx, "text_table", summary + "\n" + "\n".join(f"{r['table']} · {r.get('column', '—')} · {r['control']}: {quality.STATUS_LABELS[r['status']]}" for r in email_rows[:200]))
     _emit_xcom(ctx, "quality_passed", not (counts["failed"] or counts["error"] or counts["unavailable"]))
-    ctx.log("stdout", f"[Data Quality LZ] {summary}. Reporte completo: {html_path}")
+    ctx.log("stdout", f"[Data Quality LZ] {summary}. Informe: {html_path}. Detalle completo: {csv_path}")
     # Preserve reports even when a critical rule fails, so failure emails have evidence.
     return 1 if counts["failed"] or counts["error"] or (counts["unavailable"] and config.get("fail_on_incomplete", True)) else 0

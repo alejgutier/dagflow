@@ -6,14 +6,11 @@ import type { EtlDatasetOption, NodeFormState } from "../nodeConfig/types";
 import { normalizeLoopIterationMode } from "../nodeConfig/sensorLoopConfig";
 import {
   bogotaYearMonth,
-  fixedMonthlyEnd,
   formatMonthlyPeriod,
   monthlyLoopPreview,
-  monthlyRangeEndMode,
-  normalizeMonthlyStart,
   usesMonthlyRange,
-  type MonthlyRangeEndMode,
 } from "../nodeConfig/loopPeriods";
+import { MonthlyBoundaryInput } from "./MonthlyBoundaryInput";
 
 type Translate = (es: string, en: string) => string;
 
@@ -66,9 +63,6 @@ export function LoopStartConfig({
   const listValues = parseItems(state.config.items);
   const monthlyRange = usesMonthlyRange(state.config);
   const monthlyPreview = monthlyRange ? monthlyLoopPreview(state.config) : null;
-  const monthlyStart = normalizeMonthlyStart(state.config.date_start);
-  const monthlyEndMode = monthlyRangeEndMode(state.config.date_end);
-  const monthlyFixedEnd = fixedMonthlyEnd(state.config.date_end);
   const dateValues = monthlyPreview?.values ?? parseItems(state.config.dates);
   const monthlyFirstLabel = monthlyPreview?.values[0] ? formatMonthlyPeriod(monthlyPreview.values[0]) : "—";
   const monthlyLastLabel = monthlyPreview?.values.at(-1) ? formatMonthlyPeriod(monthlyPreview.values.at(-1)!) : "—";
@@ -192,16 +186,6 @@ export function LoopStartConfig({
           : {}),
       },
     }));
-  };
-  const selectMonthlyEndMode = (nextMode: MonthlyRangeEndMode) => {
-    setCfg(
-      "date_end",
-      nextMode === "current"
-        ? "now()"
-        : nextMode === "previous"
-          ? "previous_month()"
-          : monthlyFixedEnd,
-    );
   };
 
   return (
@@ -496,46 +480,15 @@ export function LoopStartConfig({
           </label>}
           {monthlyRange ? <div className="space-y-4">
             <div className="grid gap-3 lg:grid-cols-2">
-              <label className="rounded-lg border border-line bg-bg-input/40 p-3 text-xs font-semibold">
+              <div className="rounded-lg border border-line bg-bg-input/40 p-3 text-xs font-semibold">
                 <span className="block text-[11px] font-bold uppercase tracking-[0.12em] text-ink-muted">{tr("Desde", "From")}</span>
                 <span className="mt-1 block text-xs font-normal leading-5 text-ink-secondary">{tr("Primer período que se procesará.", "First period to process.")}</span>
-                <input
-                  type="month"
-                  className="input mt-2"
-                  aria-label={tr("Período inicial", "Start period")}
-                  value={monthlyStart}
-                  onChange={(event) => setCfg("date_start", event.target.value)}
-                />
-              </label>
+                <div className="mt-2"><MonthlyBoundaryInput label={tr("Período inicial", "Start period")} value={state.config.date_start ?? bogotaYearMonth()} onChange={(value) => setCfg("date_start", value)} /></div>
+              </div>
               <div className="rounded-lg border border-line bg-bg-input/40 p-3">
                 <span className="block text-[11px] font-bold uppercase tracking-[0.12em] text-ink-muted">{tr("Hasta (incluido)", "Through (inclusive)")}</span>
                 <span className="mt-1 block text-xs leading-5 text-ink-secondary">{tr("Elige si el cierre avanza solo o queda fijo.", "Choose whether the ending advances automatically or stays fixed.")}</span>
-                <div className="mt-2 grid grid-cols-3 gap-1 rounded-lg border border-line bg-bg-panel p-1" role="group" aria-label={tr("Final del rango", "Range end")}> 
-                  {([
-                    ["current", tr("Mes actual", "Current month")],
-                    ["previous", tr("Mes anterior", "Previous month")],
-                    ["fixed", tr("Período fijo", "Fixed period")],
-                  ] as Array<[MonthlyRangeEndMode, string]>).map(([value, label]) => (
-                    <button
-                      key={value}
-                      type="button"
-                      aria-pressed={monthlyEndMode === value}
-                      className={`rounded-md px-2 py-2 text-[11px] font-bold transition-colors ${monthlyEndMode === value ? "bg-brand-500 text-white shadow-sm" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
-                      onClick={() => selectMonthlyEndMode(value)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                {monthlyEndMode === "fixed" && (
-                  <input
-                    type="month"
-                    className="input mt-2"
-                    aria-label={tr("Período final", "End period")}
-                    value={monthlyFixedEnd}
-                    onChange={(event) => setCfg("date_end", event.target.value)}
-                  />
-                )}
+                <div className="mt-2"><MonthlyBoundaryInput label={tr("Período final", "End period")} value={state.config.date_end ?? "now()"} onChange={(value) => setCfg("date_end", value)} /></div>
               </div>
             </div>
             {monthlyPreview?.error ? (
@@ -558,11 +511,7 @@ export function LoopStartConfig({
                 </span>
               </div>
               <p className="mt-2 text-xs leading-5 text-ink-secondary">
-                {monthlyEndMode === "current"
-                  ? tr("El final se actualizará automáticamente al mes vigente en Bogotá.", "The ending updates automatically to the current month in Bogota.")
-                  : monthlyEndMode === "previous"
-                    ? tr("El final se actualizará al último mes completamente cerrado en Bogotá.", "The ending updates to the last fully completed month in Bogota.")
-                    : tr("El inicio y el final permanecerán fijos en las próximas ejecuciones.", "The start and end remain fixed in future runs.")}
+                {tr("Vista previa con la fecha de Bogotá. Los límites dinámicos se recalculan al ejecutar; ambos meses están incluidos.", "Preview using Bogota's date. Dynamic boundaries are recalculated at run time; both months are included.")}
               </p>
             </div>}
             {!monthlyPreview?.error && !dateValues.length && <p className="helper">{tr("El mes inicial aún no ha llegado: esta ejecución no tendrá vueltas.", "The starting month has not arrived: this run has no iterations.")}</p>}

@@ -2,17 +2,24 @@
 export const usesMonthlyRange = (config: Record<string, unknown>) =>
   ["dates", "date_list"].includes(String(config.iteration_mode).toLowerCase()) && config.date_mode === "monthly_range";
 
-export type MonthlyRangeEndMode = "current" | "previous" | "fixed";
+export type MonthlyRangeEndMode = "current" | "previous" | "fixed" | "relative";
+
+export type RelativePeriod = { mode: "relative"; offset: number | string; unit: "days" | "months" };
+export function isRelativePeriod(value: unknown): value is RelativePeriod {
+  return !!value && typeof value === "object" && (value as RelativePeriod).mode === "relative";
+}
 
 function bogotaParts(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/Bogota",
     year: "numeric",
     month: "2-digit",
+    day: "2-digit",
   }).formatToParts(now);
   return {
     year: Number(parts.find((part) => part.type === "year")?.value),
     month: Number(parts.find((part) => part.type === "month")?.value),
+    day: Number(parts.find((part) => part.type === "day")?.value),
   };
 }
 
@@ -23,6 +30,7 @@ export function bogotaYearMonth(now = new Date()) {
 
 /** Convert persisted compact values and the old month-only format for display/save. */
 export function normalizeMonthlyStart(value: unknown, now = new Date()) {
+  if (isRelativePeriod(value)) return value;
   const raw = String(value ?? "").trim();
   if (/^\d{4}-\d{2}$/.test(raw)) return raw;
   if (/^\d{6}$/.test(raw)) return `${raw.slice(0, 4)}-${raw.slice(4)}`;
@@ -37,6 +45,7 @@ export function normalizeMonthlyStart(value: unknown, now = new Date()) {
 }
 
 export function monthlyRangeEndMode(value: unknown): MonthlyRangeEndMode {
+  if (isRelativePeriod(value)) return "relative";
   const raw = String(value ?? "now()").trim().toLowerCase();
   if (["now()", "today()"].includes(raw)) return "current";
   if (raw === "previous_month()") return "previous";
@@ -75,9 +84,22 @@ export function formatMonthlyPeriod(value: string, locale = "es-CO") {
 }
 
 export function monthlyLoopPreview(config: Record<string, unknown>, now = new Date()): { values: string[]; error?: string } {
-  const { year, month } = bogotaParts(now);
+  const { year, month, day } = bogotaParts(now);
   const current = year * 12 + month - 1;
   const index = (value: unknown): number | null => {
+    if (isRelativePeriod(value)) {
+      if (!/^\d{1,7}$/.test(String(value.offset)) || !["days", "months"].includes(value.unit)) return null;
+      const offset = Number(value.offset);
+      const result = value.unit === "months"
+        ? current - offset
+        : (() => {
+            const shifted = new Date(0);
+            shifted.setUTCFullYear(year, month - 1, day);
+            shifted.setUTCDate(shifted.getUTCDate() - offset);
+            return shifted.getUTCFullYear() * 12 + shifted.getUTCMonth();
+          })();
+      return result >= 12 && result <= 119999 ? result : null;
+    }
     const raw = String(value).trim().toLowerCase();
     if (["now()", "today()"].includes(raw)) return current;
     if (raw === "previous_month()") return current - 1;
@@ -87,7 +109,7 @@ export function monthlyLoopPreview(config: Record<string, unknown>, now = new Da
     return y >= 1 && y <= 9999 && m >= 1 && m <= 12 ? y * 12 + m - 1 : null;
   };
   const start = index(config.date_start ?? bogotaYearMonth(now)), end = index(config.date_end ?? "now()");
-  if (start === null || end === null) return { values: [], error: "Selecciona un año y un mes válidos." };
+  if (start === null || end === null) return { values: [], error: "Selecciona un período válido o una cantidad entera de días o meses desde hoy." };
   const limit = Number(config.max_iterations ?? 500);
   if (!Number.isInteger(limit) || limit < 1 || limit > 5000) return { values: [], error: "Máximo de iteraciones: usa un entero entre 1 y 5000." };
   const count = Math.max(0, end - start + 1);

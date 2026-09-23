@@ -529,6 +529,17 @@ export function NodeConfigModal({
       },
     }));
   const singleInputPathKey = etlSingleInputPathKey(type);
+  useEffect(() => {
+    if (!open || etlInputOptions.length !== 1) return;
+    const sourceId = etlInputOptions[0].nodeId;
+    setState((previous) => {
+      const config = previous.config;
+      if (config.input_node_key || config.dataset_node_key || (singleInputPathKey && config[singleInputPathKey])) return previous;
+      if (type === "loop_start") return { ...previous, config: { ...config, input_node_key: sourceId, dataset_node_key: sourceId } };
+      if (!singleInputPathKey) return previous;
+      return { ...previous, config: { ...config, input_node_key: sourceId, [singleInputPathKey]: etlOutputToken(sourceId) } };
+    });
+  }, [open, etlInputOptions, singleInputPathKey, type]);
   const selectedSingleInputNodeId = singleInputPathKey
     ? String(
         state.config.input_node_key ??

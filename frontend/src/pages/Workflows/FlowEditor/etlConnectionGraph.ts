@@ -29,39 +29,41 @@ export function resolveEtlDatasetSource(
   nodeId: string | null | undefined,
   seen = new Set<string>(),
 ): ResolvedEtlDatasetSource | null {
-  if (!nodeId || seen.has(nodeId)) return null;
-  seen.add(nodeId);
-  const node = nodes.find((item) => item.id === nodeId);
-  const data = node?.data as SfNodeData | undefined;
-  if (!node || !data) return null;
-  if (isDatasetProducerNodeType(data.type)) {
-    return {
-      nodeId,
-      label: data.label || nodeId,
-      type: data.type,
-      config: data.config ?? {},
-    };
-  }
-  if (data.type !== "loop_start") return null;
-  const configuredSource = String(data.config?.input_node_key ?? data.config?.dataset_node_key ?? "").trim();
-  if (configuredSource && configuredSource !== nodeId) {
-    const resolved = resolveEtlDatasetSource(nodes, edges, configuredSource, seen);
-    if (resolved) return resolved;
-  }
-  for (const edge of edges.filter((item) => item.target === nodeId)) {
-    const resolved = resolveEtlDatasetSource(nodes, edges, edge.source, seen);
-    if (resolved) return resolved;
-  }
-  return null;
+  const sources = resolveEtlDatasetSources(nodes, edges, nodeId, seen);
+  // A control join synchronizes execution; it never merges two dataframes.
+  return sources.length === 1 ? sources[0] : null;
 }
 
-export function patchLoopStartDatasetConfig(nodes: Node[], connection: Connection): Node[] {
+export function resolveEtlDatasetSources(
+  nodes: Node[], edges: Pick<Edge, "source" | "target">[], nodeId: string | null | undefined,
+  seen = new Set<string>(),
+): ResolvedEtlDatasetSource[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const parents = new Map<string, string[]>();
+  for (const edge of edges) parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
+  const sources = new Map<string, ResolvedEtlDatasetSource>();
+  const pending = nodeId ? [nodeId] : [];
+  while (pending.length) {
+    const id = pending.shift()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const data = byId.get(id)?.data as SfNodeData | undefined;
+    if (!data) continue;
+    if (isDatasetProducerNodeType(data.type)) {
+      sources.set(id, { nodeId: id, label: data.label || id, type: data.type, config: data.config ?? {} });
+    } else {
+      pending.push(...(parents.get(id) ?? []));
+    }
+  }
+  return [...sources.values()];
+}
+
+export function patchLoopStartDatasetConfig(nodes: Node[], connection: Connection, edges: Pick<Edge, "source" | "target">[] = []): Node[] {
   if (!connection.source || !connection.target) return nodes;
   const target = nodes.find((node) => node.id === connection.target);
   const targetData = target?.data as SfNodeData | undefined;
-  const source = nodes.find((node) => node.id === connection.source);
-  const sourceData = source?.data as SfNodeData | undefined;
-  if (!targetData || targetData.type !== "loop_start" || !sourceData || !isDatasetProducerNodeType(sourceData.type)) {
+  const source = resolveEtlDatasetSource(nodes, edges, connection.source);
+  if (!targetData || targetData.type !== "loop_start" || !source) {
     return nodes;
   }
   return nodes.map((node) => {
@@ -73,8 +75,8 @@ export function patchLoopStartDatasetConfig(nodes: Node[], connection: Connectio
         ...data,
         config: {
           ...(data.config ?? {}),
-          input_node_key: connection.source,
-          dataset_node_key: connection.source,
+          input_node_key: source.nodeId,
+          dataset_node_key: source.nodeId,
         },
       } as SfNodeData,
     };

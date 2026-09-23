@@ -76,12 +76,15 @@ from ..services.schedule_conditions import (
 from ..services.table_ingestion_stats import (
     detect_latest_ingestion,
     filter_rows as filter_ingestion_rows,
-    freshness_fields,
+    freshness_details,
     normalize_table_list,
     report_document as ingestion_report_document,
     rows_as_html_table,
     rows_as_text_table,
+    RESULT_LABELS as INGESTION_RESULT_LABELS,
+    VALUE_LABELS as INGESTION_VALUE_LABELS,
 )
+from ..services.report_presentation import write_csv as write_report_csv
 from ..services.corporate_identity import (
     ATTACHMENT_SAFE_EMAIL_DOMAINS,
     CorporateIdentityError,
@@ -96,7 +99,7 @@ from ..services.variable_resolver import (
     resolve_variables,
     resolve_workflow_parameters,
 )
-from ..services.workflow_parameters import effective_workflow_parameters
+from ..services.workflow_parameters import effective_workflow_parameters, app_timezone
 from ..services.python_script_runtime import python_script_runtime
 from ..services.project_source_snapshot import (
     PROJECT_SOURCE_SNAPSHOT_XCOM,
@@ -3563,6 +3566,9 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
 
     timeout_seconds = _positive_int(config.get("query_timeout_seconds"), 60, minimum=1)
     reference_date = config.get("reference_date") or config.get("freshness_reference_date") or ""
+    period_reference = str(config.get("period_reference") or "closed")
+    if period_reference not in ("closed", "current"):
+        raise ValueError("Selecciona último período cerrado o período en curso.")
     fail_on_table_error = bool(config.get("fail_on_table_error", False))
     consolidated: list[dict[str, Any]] = []
     ctx.log("system", f"[dagflow] Consultando SHOW TABLE STATS para {len(tables)} tabla(s).")
@@ -3590,6 +3596,9 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
                     "date_granularity": "unknown",
                     "freshness_status": "error",
                     "lag_days": None,
+                    "lag_value": None,
+                    "lag_unit": None,
+                    "expected_period": None,
                     "partition_count": 0,
                     "stats_row_count": 0,
                     "error": message,
@@ -3600,7 +3609,7 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
                 return result.exit_code or 1
             continue
         detection = detect_latest_ingestion(result.rows, result.columns)
-        freshness_status, lag_days = freshness_fields(detection.latest_ingestion, reference_date)
+        freshness = freshness_details(detection.latest_ingestion, reference_date, period_reference=period_reference)
         consolidated.append(
             {
                 "table": table,
@@ -3608,8 +3617,7 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
                 "date_columns": ", ".join(detection.date_columns),
                 "last_ingestion": detection.latest_ingestion,
                 "date_granularity": detection.date_granularity,
-                "freshness_status": freshness_status,
-                "lag_days": lag_days,
+                **freshness,
                 "partition_count": detection.partition_count,
                 "stats_row_count": len(result.rows),
                 "error": "",
@@ -3635,6 +3643,9 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
         "date_granularity",
         "freshness_status",
         "lag_days",
+        "lag_value",
+        "lag_unit",
+        "expected_period",
         "partition_count",
         "stats_row_count",
         "error",
@@ -3652,14 +3663,18 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
     Path(html_path).write_text(
         ingestion_report_document(
             filtered,
-            generated_at=_utc_timestamp(),
+            generated_at=datetime.now(app_timezone()).isoformat(),
             reference_date=str(reference_date),
+            period_reference=period_reference,
         ),
         encoding="utf-8",
     )
-    html_table = rows_as_html_table(filtered)
+    csv_path = str(Path(output_path).with_suffix(".csv"))
+    write_report_csv(csv_path, filtered, INGESTION_RESULT_LABELS, INGESTION_VALUE_LABELS)
+    html_table = rows_as_html_table(filtered, reference_date=str(reference_date), period_reference=period_reference)
     text_table = rows_as_text_table(filtered)
     _emit_xcom(ctx, "html_path", html_path)
+    _emit_xcom(ctx, "csv_path", csv_path)
     _emit_xcom(ctx, "html_table", html_table)
     _emit_xcom(ctx, "text_table", text_table)
     _emit_xcom(ctx, "table_stats_rows", filtered)
@@ -6371,11 +6386,11 @@ def _email_body_with_selected_tables(
             continue
         label = f"{'Data Quality LZ' if coerce_node_type(source_node.type) == NodeType.DATA_QUALITY_LZ else 'Estado de ingestas'} · {source_node.name}"
         if html_mode:
-            sections.append(
+            sections.append(str(xcom.value) if 'data-dagflow-report="v2"' in str(xcom.value) else (
                 '<section style="margin-top:20px">'
                 f'<h3 style="font-family:Arial,sans-serif;color:#172033">{html.escape(label)}</h3>'
                 f"{xcom.value}</section>"
-            )
+            ))
         else:
             sections.append(f"{label}\n{str(xcom.value).strip()}")
 

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { PreviewDataTable } from "./PreviewDataTable";
+import { QualityLzReportPreview, type QualityLzReport } from "./QualityLzReportPreview";
 import {
   filterPreviewRows,
   previewCellValue,
@@ -6605,7 +6606,7 @@ function SpecializedEtlReportPreview({ report }: { report: Record<string, unknow
 
 export function hasSpecializedEtlReportPreview(report: unknown): boolean {
   if (!isPlainRecord(report)) return false;
-  return isBacktestingReport(report) || specializedEtlReportKind(report) !== null;
+  return report.kind === "data_quality_lz" || isBacktestingReport(report) || specializedEtlReportKind(report) !== null;
 }
 
 export function EtlReportPreview({
@@ -6620,6 +6621,7 @@ export function EtlReportPreview({
   reportName?: string;
 }) {
   if (!isPlainRecord(report)) return null;
+  if (report.kind === "data_quality_lz") return <QualityLzReportPreview report={report as QualityLzReport} />;
   if (isBacktestingReport(report)) {
     return (
       <ModelBacktestingReportPreview

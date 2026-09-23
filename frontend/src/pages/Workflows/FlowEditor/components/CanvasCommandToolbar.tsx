@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { CanvasSensorToolbar } from "./CanvasSensorToolbar";
+import { ResponsiveCanvasToolbar } from "./ResponsiveCanvasToolbar";
 import type { WorkflowSensorSummary } from "../../../../lib/types";
 
 interface SensorSummary {
@@ -148,8 +149,35 @@ export function CanvasCommandToolbar({
   onToggleEdgeLabels,
 }: CanvasCommandToolbarProps) {
   const tr = useTr();
+  const selected = selectedNodeCount > 0 && hasSelectedRunnableNodes;
+  const superNode = !selected && isEditingSuperNode && !!activeSuperNodeId;
+  const primary = <>
+    {selected && <span className="command-chip" title={`${selectedNodeCount} ${selectedNodesLabel}`}>{selectedNodeCount}</span>}
+    {(selected || superNode) && <>
+      <button type="button" className="command-btn command-btn-success" aria-label={tr("Ejecutar selección", "Run selection")}
+        title={tr("Ejecutar selección", "Run selection")} onClick={selected ? onRunSelectedAction : onRunActiveSuperNode}
+        disabled={selected ? selectedActionRunPending : activeSuperNodeRunDisabled}>
+        {(selected ? selectedActionRunPending : activeSuperNodeRunPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}<span>{tr("Ejecutar", "Run")}</span>
+      </button>
+      <button type="button" className="command-btn command-btn-warning" aria-label={tr("Reiniciar selección", "Reset selection")}
+        title={tr("Reiniciar selección y nodos posteriores", "Reset selection and downstream nodes")} onClick={selected ? onResetSelectedAction : onResetActiveSuperNode}
+        disabled={selected ? selectedActionResetPending : activeSuperNodeResetDisabled}>
+        {(selected ? selectedActionResetPending : activeSuperNodeResetPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}<span>{tr("Reiniciar", "Reset")}</span>
+      </button>
+      <button type="button" className="command-btn command-btn-danger" aria-label={tr("Detener selección", "Stop selection")}
+        title={selected ? selectedActionStopTitle : activeSuperNodeStopTitle} onClick={selected ? onStopSelectedAction : onStopActiveSuperNode}
+        disabled={selected ? selectedActionStopDisabled : activeSuperNodeStopDisabled}>
+        {(selected ? selectedActionStopPending : activeSuperNodeStopPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5" />}<span>{tr("Detener", "Stop")}</span>
+      </button>
+    </>}
+    {!selected && !superNode && <>
+      <button type="button" className="command-btn command-btn-icon" onClick={onUndoCanvas} disabled={!canUndoCanvas} title={tr("Deshacer", "Undo")} aria-label={tr("Deshacer", "Undo")}><Undo2 className="h-3.5 w-3.5" /></button>
+      <button type="button" className="command-btn" onClick={onAutoLayout} title={tr("Ordenar nodos", "Arrange nodes")} aria-label={tr("Ordenar nodos", "Arrange nodes")}><GitBranch className="h-3.5 w-3.5" /><span>{tr("Ordenar", "Arrange")}</span></button>
+    </>}
+  </>;
   return (
-    <div className="toolbar-surface command-rail command-rail-scroll flex h-10 min-w-0 max-w-full flex-1 flex-nowrap items-center gap-1 overflow-x-auto overflow-y-hidden p-1">
+    <ResponsiveCanvasToolbar primary={primary}>
+    <div className="toolbar-surface command-rail canvas-all-actions flex min-h-10 min-w-0 max-w-full flex-1 flex-wrap items-center gap-1 p-1">
       <div className="command-group">
         {isEditingSuperNode ? (
           <button
@@ -394,5 +422,6 @@ export function CanvasCommandToolbar({
         </button>
       </div>
     </div>
+    </ResponsiveCanvasToolbar>
   );
 }

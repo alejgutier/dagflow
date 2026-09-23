@@ -217,7 +217,7 @@ import {
   patchEtlConnectionConfig,
   patchLoopStartDatasetConfig,
   resetEtlConfigsForSchemaChange,
-  resolveEtlDatasetSource,
+  resolveEtlDatasetSources,
   targetHandleForEtlEdge,
 } from "./etlConnectionGraph";
 import {
@@ -2852,7 +2852,7 @@ function FlowEditorInner({
     const affected = downstreamAffectedNodeKeys(resetRoots, nextEdges);
     const patchedNodes = targetData && acceptsEtlDatasetInput(targetData.type)
       ? patchEtlConnectionConfig(currentNodes, normalizedConnection, nextEdges)
-      : patchLoopStartDatasetConfig(currentNodes, normalizedConnection);
+      : patchLoopStartDatasetConfig(currentNodes, normalizedConnection, nextEdges);
     const nextNodes = affected.size > 0
       ? resetEtlConfigsForSchemaChange(patchedNodes, nextEdges, affected)
       : patchedNodes;
@@ -2933,7 +2933,7 @@ function FlowEditorInner({
       : c;
     const nextNodes = targetNodeType && acceptsEtlDatasetInput(targetNodeType)
       ? patchEtlConnectionConfig(currentNodes, normalizedConnection, nextEdges)
-      : patchLoopStartDatasetConfig(currentNodes, normalizedConnection);
+      : patchLoopStartDatasetConfig(currentNodes, normalizedConnection, nextEdges);
     setSuperNodeGraph(nextNodes, nextEdges, true);
   }, [activeSuperNodeId, setSuperNodeGraph]);
 
@@ -5065,9 +5065,9 @@ function FlowEditorInner({
       .map((edge) => edge.source);
     const seen = new Set<string>();
     return upstreamIds
-      .map<EtlDatasetOption | null>((nodeId) => {
-        const resolved = resolveEtlDatasetSource(canvasNodesRaw, canvasEdgesRaw, nodeId);
-        if (!resolved || seen.has(resolved.nodeId)) return null;
+      .flatMap((nodeId) => resolveEtlDatasetSources(canvasNodesRaw, canvasEdgesRaw, nodeId))
+      .map<EtlDatasetOption | null>((resolved) => {
+        if (seen.has(resolved.nodeId)) return null;
         seen.add(resolved.nodeId);
         return {
           nodeId: resolved.nodeId,
@@ -5669,7 +5669,7 @@ function FlowEditorInner({
       }
     >
       <div className="orchestration-topbar">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="canvas-editor-identity flex min-w-0 items-center gap-3">
           <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-bg-input text-brand-500 shadow-sm">
             <GitBranch className="h-3.5 w-3.5" />
           </div>
@@ -5700,7 +5700,7 @@ function FlowEditorInner({
             </div>
           </div>
         </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+        <div className="canvas-editor-actions flex min-w-0 flex-1 items-center justify-end gap-2">
           {missionControlMetrics ? (
             <FlowMissionControl
               {...missionControlMetrics}
@@ -5714,10 +5714,11 @@ function FlowEditorInner({
             className={isCanvasFullscreen ? "command-btn command-btn-active shrink-0" : "command-btn shrink-0"}
             onClick={() => setIsCanvasFullscreen((value) => !value)}
             aria-pressed={isCanvasFullscreen}
+            aria-label={isCanvasFullscreen ? t("flow.exitFullscreen") : t("flow.enterFullscreen")}
             title={isCanvasFullscreen ? t("flow.exitFullscreen") : t("flow.enterFullscreen")}
           >
             {isCanvasFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            <span>{isCanvasFullscreen ? tr("Salir de foco", "Exit focus") : tr("Modo foco", "Focus mode")}</span>
+            <span className="canvas-focus-label">{isCanvasFullscreen ? tr("Salir de foco", "Exit focus") : tr("Modo foco", "Focus mode")}</span>
           </button>
           <CanvasAutoSaveStatus
             readOnly={editorReadOnly}

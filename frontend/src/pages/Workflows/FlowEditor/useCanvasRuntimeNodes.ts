@@ -336,7 +336,9 @@ export function useCanvasRuntimeNodes({
                 sensor_last_check_at: sensorRuntime?.last_check_at ?? null,
                 sensor_next_check_at: sensorRuntime?.next_check_at ?? null,
               }),
-          ...(isEtl
+          // External dataset producers (Query LZ, ingestion and SQL quality)
+          // publish the same cache/preview contract as ETL nodes.
+          ...(isEtl || isDatasetNode
             ? {
                 execution_status: inferredFlowStatus
                   ? flowMappedExecutionStatus ?? (nodeIsRunning ? "running" : "idle")

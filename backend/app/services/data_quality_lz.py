@@ -6,7 +6,6 @@ operate on the small profiles in Python, never on the underlying records.
 from __future__ import annotations
 
 import hashlib
-import html
 import json
 import math
 import re
@@ -16,6 +15,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping
 
 from .table_ingestion_stats import partition_columns_before_rows
+from .data_quality_periods import calendar_periods, range_mode
+from .data_quality_reports import (
+    STATUS_LABELS, RESULT_LABELS, VALUE_LABELS, SUMMARY_COLUMNS,
+    report_table, report_document, email_report, build_report,
+)
 
 VERSION = 1
 MAX_TABLES = 100
@@ -35,14 +39,10 @@ NUMERIC_METRICS = {"mean", "stddev", "min", "max", "zero_pct", "negative_pct", "
 SIMPLE_METRICS = {"row_count", "null_pct", "mean", "stddev", "min", "max", "zero_pct", "negative_pct", "ndv"}
 SIMPLE_DEFAULTS = {"change_limit": 10, "null_limit": 2, "zero_limit": 2, "negative_limit": 0}
 MODES = {"value_max", "change_pct", "change_pp", "change_abs"}
-STATUS_LABELS = {
-    "ok": "Cumple", "warning": "Advertencia", "failed": "Incumple",
-    "unavailable": "Sin comparación", "error": "Error de consulta", "observed": "Informativo",
-}
 RESULT_COLUMNS = [
     "table", "column", "control", "current_period", "reference_period", "current_value",
     "reference_value", "change", "comparison", "limit", "status", "action",
-    "current_rows", "reference_rows", "reference_reused", "detail",
+    "current_rows", "reference_rows", "reference_reused", "detail", "direction", "analysis_mode",
 ]
 
 
@@ -80,6 +80,7 @@ def number(value: Any, label: str, *, minimum: float | None = None) -> float:
 
 
 def validate_config(config: Mapping[str, Any]) -> None:
+    calendar_periods(config)
     if not config.get("connection_id"):
         raise ValueError("Selecciona una conexión Impala ODBC.")
     batch_size = number(config.get("batch_size", 25), "Columnas por bloque", minimum=1)
@@ -107,7 +108,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
         if not isinstance(table, dict):
             raise ValueError("La configuración de cada tabla debe incluir periodos y controles.")
         name = table_identifier(table.get("name"))
-        for scope_name in ("current", "reference"):
+        for scope_name in (() if range_mode(config) else ("current", "reference")):
             scope = table.get(scope_name)
             if scope_name == "reference" and scope is None:
                 continue
@@ -148,7 +149,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
                 raise ValueError("Dirección de cambio no válida.")
             if mode == "change_pp" and not metric.endswith("_pct"):
                 raise ValueError("Los puntos porcentuales solo aplican a porcentajes.")
-            if mode != "value_max" and table.get("reference") is None:
+            if mode != "value_max" and table.get("reference") is None and not range_mode(config):
                 raise ValueError(f"{name}: este control necesita un periodo de referencia.")
             if rule.get("action", "warn") != "report":
                 number(rule.get("limit"), "Umbral", minimum=0)
@@ -175,7 +176,7 @@ def simple_table_names(config: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys(name.strip().lower() for name in names if name.strip()))
 
 
-def automatic_periods(rows: list[dict[str, Any]], columns: list[str]) -> list[dict[str, Any]]:
+def automatic_periods(rows: list[dict[str, Any]], columns: list[str], *, limit: int | None = 2) -> list[dict[str, Any]]:
     """Last two distinct dates actually present in verified partition metadata.
 
     Do not downgrade invalid/missing month/day values to a broader year/month.
@@ -227,7 +228,7 @@ def automatic_periods(rows: list[dict[str, Any]], columns: list[str]) -> list[di
         {"column": column, "op": "=" if len(values) == 1 else "in",
          "value": next(iter(values)) if len(values) == 1 else sorted(values)}
         for column, values in dates[label].items()
-    ]} for label in sorted(dates, reverse=True)[:2]]
+    ]} for label in sorted(dates, reverse=True)[:limit]]
 
 
 def _has_stats_rows_header(columns: list[str]) -> bool:
@@ -242,11 +243,11 @@ def resolve_simple_table(config: Mapping[str, Any], name: str, schema: dict[str,
     periods = automatic_periods(stats_rows, stats_columns)
     checks = list(dict.fromkeys(config.get("simple_checks", ["row_count", "null_pct"])))
     compare = any(not metric.endswith("_pct") for metric in checks)
-    if not periods:
+    if not periods and not range_mode(config):
         if partitions or protected_table(name) or compare:
             raise ValueError(f"{name}: no se identificaron fechas para comparar. Usa Personalizado para elegir los periodos; no se leyó toda la tabla.")
         periods = [{"label": "Tabla completa", "filters": []}]
-    if compare and len(periods) < 2:
+    if compare and len(periods) < 2 and not range_mode(config):
         raise ValueError(f"{name}: solo hay un periodo disponible. Desmarca los controles de cambio o elige una referencia en Personalizado.")
     scalar = [column for column, kind in schema.items() if column not in partition_set and not re.match(r"^(array|map|struct)\b", kind)]
     identifiers = re.compile(r"(^|_)(id|codigo|cod|nit|cedula|documento|year|month|day|anio|mes|dia)($|_)", re.I)
@@ -259,8 +260,8 @@ def resolve_simple_table(config: Mapping[str, Any], name: str, schema: dict[str,
         key = {"null_pct": "null_limit", "zero_pct": "zero_limit", "negative_pct": "negative_limit"}.get(metric, "change_limit")
         rules.append({"metric": metric, "columns": columns, "mode": "value_max" if metric.endswith("_pct") else "change_pct",
                       "limit": config.get(f"simple_{key}", SIMPLE_DEFAULTS[key]), "action": config.get("simple_action", "warn"), "direction": "both"})
-    table = {"name": name, "current": periods[0], "reference": periods[1] if compare else None, "rules": rules}
-    validate_config({"connection_id": config["connection_id"], "configuration_mode": "custom", "tables": [table]})
+    table = {"name": name, "current": periods[0] if periods else {}, "reference": periods[1] if compare and len(periods) > 1 else None, "rules": rules}
+    validate_config({**config, "configuration_mode": "custom", "tables": [table]})
     return table
 
 
@@ -502,33 +503,6 @@ def evaluate(table: dict[str, Any], rules: list[tuple[dict[str, Any], Metric]], 
             "comparison": mode, "limit": limit, "status": status, "action": action,
             "current_rows": current["rows"], "reference_rows": reference["rows"] if reference else None,
             "reference_reused": reused, "detail": detail,
+            "direction": rule.get("direction", "both"),
         })
     return rows
-
-
-def report_table(rows: list[dict[str, Any]], *, limit: int | None = None) -> str:
-    labels = [("table", "Tabla"), ("column", "Columna"), ("control", "Control"), ("current_period", "Periodo actual"), ("reference_period", "Periodo referencia"),
-              ("reference_value", "Referencia"), ("current_value", "Actual"), ("change", "Cambio / valor evaluado"),
-              ("comparison", "Comparación"), ("limit", "Umbral"), ("status", "Resultado"), ("detail", "Detalle")]
-    body = []
-    for row in rows[:limit] if limit else rows:
-        cells = []
-        for key, _ in labels:
-            value = row.get(key)
-            if key == "status":
-                value = STATUS_LABELS.get(str(value), value)
-            if key == "comparison":
-                value = {"value_max": "Máximo permitido", "change_pct": "Cambio (%)", "change_pp": "Cambio (p.p.)", "change_abs": "Cambio absoluto"}.get(str(value), value)
-            if isinstance(value, float):
-                value = f"{value:,.4f}".rstrip("0").rstrip(".")
-            cells.append(f'<td style="padding:8px;border-bottom:1px solid #cbd5e1">{html.escape(str(value if value is not None else "—"))}</td>')
-        body.append("<tr>" + "".join(cells) + "</tr>")
-    header = "".join(f'<th style="padding:8px;text-align:left;background:#e2e8f0">{label}</th>' for _, label in labels)
-    notice = f"<p>Mostrando {limit} de {len(rows)} controles. Consulta el reporte completo.</p>" if limit and len(rows) > limit else ""
-    return notice + '<table style="border-collapse:collapse;font:13px Arial,sans-serif;color:#172033"><thead><tr>' + header + "</tr></thead><tbody>" + "".join(body) + "</tbody></table>"
-
-
-def report_document(rows: list[dict[str, Any]], generated_at: str) -> str:
-    counts = {status: sum(r.get("status") == status for r in rows) for status in STATUS_LABELS}
-    summary = " · ".join(f"{STATUS_LABELS[status]}: {count}" for status, count in counts.items() if count)
-    return '<!doctype html><html lang="es"><meta charset="utf-8"><title>Data Quality LZ</title><body style="font-family:Arial;padding:24px"><h1>Data Quality LZ</h1>' + f"<p>{html.escape(generated_at)}</p><p>{html.escape(summary)}</p><p>Porcentajes de ceros, negativos, rangos y categorías: sobre valores no nulos. Nulidad: sobre todos los registros. NDV es aproximado. Una comparación sin datos nunca equivale a un control aprobado.</p>" + report_table(rows) + "</body></html>"

@@ -100,7 +100,7 @@ export const NODE_CONTRACTS: Partial<Record<NodeType, NodeContract>> = {
   flow_control: contract(),
   human_approval: contract({ runtimeScope: "external" }),
   table_ingestion_stats: contract({ outputDataset: true, preview: "table", runtimeScope: "external" }),
-  data_quality_lz: contract({ outputDataset: true, preview: "table", runtimeScope: "external" }),
+  data_quality_lz: contract({ outputDataset: true, preview: "report", runtimeScope: "external" }),
   super_node: contract(),
   loop_start: contract(),
   loop_end: contract(),

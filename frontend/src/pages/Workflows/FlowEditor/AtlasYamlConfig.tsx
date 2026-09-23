@@ -650,7 +650,7 @@ export function AtlasYamlConfig({
     setDismissedCandidates(new Set());
     try {
       const session = await AtlasYamlApi.launchDesktop({
-        python_executable: String(config.python_executable ?? "").trim() || null,
+        python_executable: String(config.atlas_ui_python_executable ?? config.python_executable ?? "").trim() || null,
         yaml_path: yamlTextOverride ? null : yamlPath.trim() || null,
         workspace_directory: String(config.atlas_workspace_directory ?? "").trim() || null,
       });
@@ -963,6 +963,16 @@ export function AtlasYamlConfig({
           {atlasDesktopError}
         </div>
       )}
+
+      <details className="rounded-lg border border-line bg-bg-panel p-3" open={atlasDesktopError ? true : undefined}>
+        <summary className="cursor-pointer text-xs font-semibold text-ink-secondary">{tr("Entorno de Atlas", "Atlas environment")}</summary>
+        <p className="mt-2 text-xs leading-5 text-ink-secondary">{tr("Detección automática del entorno donde está instalado Atlas. Si usas otro entorno, elige su Python. La interfaz se abre en una ventana independiente.", "Automatically detects the environment where Atlas is installed. If you use another environment, choose its Python. The interface opens in a separate window.")}</p>
+        <label className="label mt-2">{tr("Python de la interfaz (opcional)", "Interface Python (optional)")}</label>
+        <input className="input mt-1" aria-label={tr("Python de la interfaz de Atlas", "Atlas interface Python")}
+          placeholder={tr("Automático · C:\\entorno\\Scripts\\python.exe", "Automatic · C:\\environment\\Scripts\\python.exe")}
+          value={String(config.atlas_ui_python_executable ?? "")}
+          onChange={(event) => setCfg("atlas_ui_python_executable", event.target.value)} />
+      </details>
 
       <div>
         <label className="label">{tr("Ruta del YAML", "YAML path")}</label>
