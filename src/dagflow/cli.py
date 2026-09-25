@@ -712,9 +712,7 @@ def main(argv: list[str] | None = None) -> None:
             if not args.no_browser:
                 webbrowser.open(url)
             if tray is not None:
-                tray.mark_ready(
-                    f"Motor local activo en {url}. Puedes abrir Dagflow o cambiar el puerto."
-                )
+                tray.mark_ready()
         elif server_errors:
             if tray is not None:
                 tray.show_error("El motor local devolvió un error durante el arranque.")

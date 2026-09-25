@@ -154,6 +154,9 @@ export function guideRequiredItems(
       return [
         item("Conexión origen", "Source connection", Boolean(config.source_connection_id)),
         item("Tabla origen", "Source table", guideHasText(config.source_table)),
+        ...(config.operation === "list_partitions" ? [] : [
+          item("Contraseña OnPrem de Bóveda", "OnPrem password from Vault", Boolean(config.onprem_password_secret_id)),
+        ]),
       ];
     case "sparky":
       return [

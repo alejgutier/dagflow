@@ -610,8 +610,8 @@ export function UsersAdmin() {
         title={tr("Usuarios", "Users")}
         subtitle={tr("Administra usuarios de red, permisos de administrador y presencia en la aplicación.", "Manage network users, administrator permissions, and app presence.")}
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" />
+          <button className="new-entity-btn" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" />
             <T es={"Nuevo usuario"} en={"New user"} />
           </button>
         }
@@ -628,8 +628,8 @@ export function UsersAdmin() {
           title={tr("Sin usuarios", "No users")}
           description={tr("Crea el primer usuario administrado desde este módulo.", "Create the first managed user from this module.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear usuario"} en={"Create user"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear usuario"} en={"Create user"} />
             </button>
           }
         />

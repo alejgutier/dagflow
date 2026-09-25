@@ -27,7 +27,7 @@ export function HarborConfig({
   const harborNeedsTarget = harborOperation === "migrate_to_cdp" || harborOperation === "migrate_to_onprem";
   const harborIsDownload = harborOperation === "download_onprem" || harborOperation === "download_cdp";
   const harborNeedsProcessZone = true;
-  const harborNeedsPassword = harborOperation !== "download_cdp";
+  const harborNeedsPassword = harborOperation !== "list_partitions";
   const harborSourceEnv =
     harborOperation === "migrate_to_cdp" || harborOperation === "download_onprem" ? "OnPremise" : "CDP";
   const harborTargetEnv = harborOperation === "migrate_to_cdp" ? "CDP" : "OnPremise";

@@ -171,8 +171,8 @@ export function PoolsList() {
         title={tr("Pools de ejecución", "Execution pools")}
         subtitle={tr("Límites de concurrencia para proteger recursos compartidos.", "Concurrency limits to protect shared resources.")}
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" /> <T es={"Nuevo pool"} en={"New pool"} />
+          <button className="new-entity-btn" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" /> <T es={"Nuevo pool"} en={"New pool"} />
           </button>
         }
       />
@@ -182,8 +182,8 @@ export function PoolsList() {
           title={tr("Sin pools", "No pools")}
           description={tr("Crea pools para limitar cuántos nodos pueden usar un recurso al mismo tiempo.", "Create pools to limit how many nodes can use a resource at the same time.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear pool"} en={"Create pool"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear pool"} en={"Create pool"} />
             </button>
           }
         />

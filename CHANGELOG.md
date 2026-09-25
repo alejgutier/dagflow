@@ -4,7 +4,7 @@
 
 **Primera publicación:** 18 de septiembre de 2026.
 
-La versión 1.0.2 reúne 190 mejoras, incluidas las incorporadas después de su
+La versión 1.0.2 reúne 194 mejoras, incluidas las incorporadas después de su
 primera publicación. El resumen está al final; los cambios se detallan por tema
 y cada número describe una mejora concreta.
 
@@ -469,6 +469,23 @@ de una carga fallida sigue en investigación.
 190. La configuración de Send Email separa la elección del tipo de correo, los destinatarios y
      el mensaje. En el modo por resultado, cada tarjeta permite seleccionar y activar el correo
      de éxito o de fallo; las ayudas repetidas se reducen y CC/CCO se identifican con claridad.
+191. Harbor permite elegir la contraseña OnPrem de Bóveda al descargar desde CDP. La misma
+     selección se usa durante la ejecución local y en los proyectos exportados.
+
+### Interfaz de flujos
+
+192. Las acciones para crear flujos, proyectos, conexiones y otros recursos comparten un botón
+     de 44 px, con icono y tipografía legibles y estados de foco, pulsación y deshabilitado
+     consistentes en ambos temas.
+
+### Inicio en Windows
+
+193. La ventana de inicio separa mejor el título de la versión y muestra la fecha
+     «25 de septiembre de 2026».
+194. El pie de la ventana de Windows muestra un estado más fácil de reconocer, destaca
+     «Abrir en el navegador» y agrupa el puerto con «Aplicar y reiniciar». Al estar listo,
+     reemplaza la barra de progreso por una confirmación visual; durante el inicio y ante
+     errores, el estado sigue visible.
 
 ### Resumen de la versión 1.0.2
 
@@ -539,9 +556,9 @@ pasos secuenciales con comandos y carpetas permitidos explícitamente.
 **Correo y Harbor.** Send Email admite adjuntos locales validados y permite
 definir por separado contenido, destinatarios y archivos para éxito y fallo,
 con una configuración más clara y sin perder las configuraciones anteriores.
-Harbor presenta los resultados
-`partial` y `skipped` como trabajo incompleto, conserva su configuración
-entre operaciones y comunica el motivo disponible de un reintento omitido.
+Harbor presenta los resultados `partial` y `skipped` como trabajo incompleto,
+conserva su configuración entre operaciones y comunica el motivo disponible de
+un reintento omitido. La descarga desde CDP admite la misma contraseña OnPrem de Bóveda.
 
 **Atlas Generator.** La interfaz PyQt6 se abre desde el nodo en un proceso
 separado. Dagflow detecta el entorno de Atlas, permite seleccionar otro Python

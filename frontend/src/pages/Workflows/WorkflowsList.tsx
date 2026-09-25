@@ -2168,8 +2168,14 @@ export function WorkflowsList() {
               <LayoutTemplate className="h-4 w-4" />
               {t("workflows.templates")}
             </button>
-            <button className="btn-primary" onClick={() => createQuick.mutate()} disabled={createQuick.isPending}>
-              <Plus className="h-4 w-4" /> {createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.new")}
+            <button
+              type="button"
+              className="new-entity-btn"
+              onClick={() => createQuick.mutate()}
+              disabled={createQuick.isPending}
+            >
+              <Plus aria-hidden="true" />
+              <span>{createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.new")}</span>
             </button>
           </>
         }
@@ -2509,8 +2515,8 @@ export function WorkflowsList() {
         <EmptyState
           title={t("workflows.emptyTitle")}
           action={
-            <button className="btn-primary" onClick={() => createQuick.mutate()} disabled={createQuick.isPending}>
-              <Plus className="h-4 w-4" /> {createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.createFirst")}
+            <button className="new-entity-btn" onClick={() => createQuick.mutate()} disabled={createQuick.isPending}>
+              <Plus aria-hidden="true" /> {createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.createFirst")}
             </button>
           }
         />
