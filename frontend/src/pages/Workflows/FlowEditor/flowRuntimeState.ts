@@ -64,6 +64,18 @@ export interface FlowRuntimeNodeData extends Record<string, unknown> {
   flow_execution_error?: string | null;
   flow_execution_active?: boolean;
   flow_execution_progress?: number | null;
+  flow_quality_progress?: {
+    completed: number;
+    total: number;
+    table_index?: number;
+    table_total?: number;
+    table_name?: string;
+    checks_completed?: number;
+    checks_total?: number;
+    period_index?: number;
+    period_total?: number;
+    period_label?: string;
+  } | null;
   flow_execution_return_code?: number | null;
   flow_execution_attempt?: number | null;
   sensor_last_check_at?: string | null;
@@ -188,6 +200,7 @@ export function clearCanvasNodeRuntimeData<T extends FlowRuntimeNodeData>(data: 
     flow_execution_error: undefined,
     flow_execution_active: false,
     flow_execution_progress: null,
+    flow_quality_progress: null,
     flow_execution_return_code: null,
     flow_execution_attempt: null,
     sensor_last_check_at: undefined,

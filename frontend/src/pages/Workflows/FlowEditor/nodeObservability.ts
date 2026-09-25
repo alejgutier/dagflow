@@ -15,6 +15,7 @@ export interface NodeConsoleSnapshot {
   runLabel: string;
   runDescription: string;
   live: boolean;
+  outputOnly: boolean;
   lines: ConsoleLine[];
   visibleLogs: ExecutionLog[];
 }
@@ -92,9 +93,10 @@ export function isNodeConsoleLog(log: ExecutionLog, nodeId: string) {
 }
 
 export function consoleStatusClass(status: ExecutionStatus | null, live: boolean) {
-  if (live || status === "running") return "text-sky-300";
+  if (live || status === "running") return "status-text-running";
   if (status === "success") return "text-emerald-300";
-  if (status === "failed" || status === "cancelled") return "text-rose-300";
+  if (status === "failed") return "text-rose-300";
+  if (status === "cancelled") return "status-text-cancelled";
   if (status) return "text-amber-300";
   return "text-amber-300";
 }
@@ -114,6 +116,7 @@ export function buildNodeConsoleSnapshot({
   streamConnected,
   status,
   returnCode,
+  outputOnly = false,
 }: {
   nodeKey: string | null;
   nodeLabel: string;
@@ -125,6 +128,7 @@ export function buildNodeConsoleSnapshot({
   streamConnected: boolean;
   status: ExecutionStatus | null;
   returnCode?: number | null;
+  outputOnly?: boolean;
 }): NodeConsoleSnapshot {
   const live = streamConnected || isLiveExecutionStatus(status);
   const statusLabel = live
@@ -141,7 +145,14 @@ export function buildNodeConsoleSnapshot({
       : "Última ejecución registrada para este nodo."
     : "Abre esta consola y ejecuta el nodo desde el canvas; los logs aparecerán aquí.";
   const visibleLogs = dedupeConsoleLogs(
-    logs.filter((log) => nodeKey && isNodeConsoleLog(log, nodeKey)),
+    logs.filter((log) =>
+      nodeKey && isNodeConsoleLog(log, nodeKey) && (
+        !outputOnly || (
+          (log.stream === "stdout" || (status === "failed" && log.stream === "stderr")) &&
+          !String(log.line ?? "").trimStart().startsWith("::dagflow:")
+        )
+      ),
+    ),
   );
   return {
     statusLabel,
@@ -149,6 +160,7 @@ export function buildNodeConsoleSnapshot({
     runLabel,
     runDescription,
     live,
+    outputOnly,
     visibleLogs,
     lines: buildNodeConsoleLines({
       nodeKey,
@@ -159,6 +171,7 @@ export function buildNodeConsoleSnapshot({
       live,
       status,
       returnCode,
+      outputOnly,
     }),
   };
 }
@@ -172,6 +185,7 @@ export function buildNodeConsoleLines({
   live,
   status,
   returnCode,
+  outputOnly = false,
 }: {
   nodeKey: string | null;
   executionId: number | null;
@@ -181,28 +195,33 @@ export function buildNodeConsoleLines({
   live: boolean;
   status: ExecutionStatus | null;
   returnCode?: number | null;
+  outputOnly?: boolean;
 }): ConsoleLine[] {
   const lines: ConsoleLine[] = [];
   const key = nodeKey ?? "node";
-  lines.push(
-    ...splitConsoleText(
-      executionId ? `$ dagflow node console ${key} --execution ${executionId}` : `$ dagflow node console ${key}`,
-      "command",
-      "node-console-command",
-    ),
-  );
+  if (!outputOnly) {
+    lines.push(
+      ...splitConsoleText(
+        executionId ? `$ dagflow node console ${key} --execution ${executionId}` : `$ dagflow node console ${key}`,
+        "command",
+        "node-console-command",
+      ),
+    );
+  }
   if (!executionId) {
     lines.push({
       id: "node-console-waiting",
-      text: "Sin ejecución asociada todavía. Ejecuta el nodo desde el canvas para ver la salida en vivo.",
+      text: outputOnly
+        ? "Ejecuta el nodo para ver lo que imprime el script."
+        : "Sin ejecución asociada todavía. Ejecuta el nodo desde el canvas para ver la salida en vivo.",
       tone: "muted",
     });
   }
   if (loading) {
     lines.push({
       id: "node-console-loading",
-      text: "Leyendo historial de logs...",
-      tone: "system",
+      text: outputOnly ? "Cargando salida del script..." : "Leyendo historial de logs...",
+      tone: outputOnly ? "muted" : "system",
     });
   }
   if (error) {
@@ -252,11 +271,13 @@ export function buildNodeConsoleLines({
   if (executionId && !loading && visibleLogs.length === 0) {
     lines.push({
       id: "node-console-empty-execution",
-      text: live ? "Conectado. Esperando salida del runtime del nodo..." : "Esta ejecución no tiene logs visibles para el nodo.",
+      text: outputOnly
+        ? live ? "Esperando salida del script..." : "El script no imprimió ninguna línea."
+        : live ? "Conectado. Esperando salida del runtime del nodo..." : "Esta ejecución no tiene logs visibles para el nodo.",
       tone: "muted",
     });
   }
-  if (status && isTerminalExecutionStatus(status)) {
+  if (!outputOnly && status && isTerminalExecutionStatus(status)) {
     const rc = returnCode !== null && returnCode !== undefined ? ` rc=${returnCode}` : "";
     lines.push({
       id: "node-console-finished",

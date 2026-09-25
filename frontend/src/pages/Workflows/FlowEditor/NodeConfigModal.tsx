@@ -236,6 +236,7 @@ export function NodeConfigModal({
   nodeKey,
   nodeDatabaseId,
   runtimeExecutionId,
+  onPreviewLoopEnd,
   type,
   initial,
   workflowId,
@@ -260,6 +261,7 @@ export function NodeConfigModal({
   nodeKey?: string | null;
   nodeDatabaseId?: number | null;
   runtimeExecutionId?: number | null;
+  onPreviewLoopEnd?: () => void;
   type: NodeType;
   initial: NodeFormState;
   workflowId?: number;
@@ -429,7 +431,7 @@ export function NodeConfigModal({
           payload.source === "azure_devops" && payload.azure_pat.trim()
             ? payload.azure_pat.trim()
             : null,
-        entry_point: normalizeExecutionEntryPoint(payload.entry_point, payload.run_as_module),
+        entry_point: normalizeExecutionEntryPoint(payload.entry_point, payload.run_as_module) || null,
         run_as_module: payload.run_as_module,
         default_args: payload.default_args.trim() || null,
         install_requirements: true,
@@ -1094,7 +1096,12 @@ export function NodeConfigModal({
         "The name could not be inferred from the selected project.",
       );
     }
-    if (!newProject.entry_point.trim()) return tr("El entry point es obligatorio", "Entry point is required");
+    if (state.config.execution_mode !== "file" && !newProject.entry_point.trim()) {
+      return tr("El punto de entrada es obligatorio en este modo.", "An entry point is required in this mode.");
+    }
+    if (state.config.execution_mode === "file" && !String(state.config.main_file ?? "").trim()) {
+      return tr("Selecciona el archivo principal .py.", "Choose the main .py file.");
+    }
     return null;
   };
 
@@ -1773,6 +1780,7 @@ export function NodeConfigModal({
             createProjectError={createProjectError}
             newProject={newProject}
             setCfg={setCfg}
+            setCfgMany={setCfgMany}
             setShowCreateProject={setShowCreateProject}
             setCreateProjectError={setCreateProjectError}
             setProjectField={setProjectField}
@@ -1956,7 +1964,7 @@ export function NodeConfigModal({
           />
         )}
 
-        {type === "loop_end" && <LoopEndConfig tr={tr} />}
+        {type === "loop_end" && <LoopEndConfig tr={tr} executionId={runtimeExecutionId} nodeKey={nodeKey} onPreview={onPreviewLoopEnd} />}
 
         {type === "sensor" && (
           <SensorConfig

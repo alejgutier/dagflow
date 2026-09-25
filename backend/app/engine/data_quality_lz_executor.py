@@ -23,7 +23,57 @@ class QualityCancelled(Exception):
     pass
 
 
-def execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, budget, labels):
+class QualityProgress:
+    """Count completed configured controls, not queries started or columns scanned."""
+
+    def __init__(self, ctx, total: int, table_total: int):
+        self.ctx = ctx
+        self.total = total
+        self.completed = 0
+        self.table_index = 0
+        self.table_total = table_total
+        self.table_name = ""
+        self.checks_completed = 0
+        self.checks_total = 0
+        self.period_index = 0
+        self.period_total = 0
+        self.period_label = ""
+        self.emit()
+
+    def emit(self):
+        payload = {
+            "completed": self.completed, "total": self.total,
+            "table_index": self.table_index, "table_total": self.table_total,
+            "table_name": self.table_name,
+            "checks_completed": self.checks_completed, "checks_total": self.checks_total,
+            "period_index": self.period_index, "period_total": self.period_total,
+            "period_label": self.period_label,
+        }
+        self.ctx.log("stdout", "::dagflow:xcom " + json.dumps({"key": "quality_progress", "value": payload}, separators=(",", ":")))
+
+    def begin_table(self, index: int, name: str, checks_total: int, period_total: int):
+        self.table_index = index
+        self.table_name = name
+        self.checks_completed = 0
+        self.checks_total = checks_total
+        self.period_index = 0
+        self.period_total = period_total
+        self.period_label = ""
+        self.emit()
+
+    def begin_period(self, index: int, label: str):
+        self.period_index = index
+        self.period_label = label
+        self.checks_completed = 0
+        self.emit()
+
+    def finish(self, count: int):
+        self.completed = min(self.total, self.completed + count)
+        self.checks_completed = min(self.checks_total, self.checks_completed + count)
+        self.emit()
+
+
+def execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, budget, labels, progress=None):
     scopes = periods.partition_scopes(config, stats_rows, stats_columns, schema, requested=labels)
     name = table["name"]
     partitions = quality.partition_columns_before_rows(stats_columns)
@@ -45,6 +95,8 @@ def execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, 
     for index, (scope, where) in enumerate(plans):
         if ctx.cancel_event.is_set():
             raise QualityCancelled()
+        if progress is not None:
+            progress.begin_period(index + 1, scope["label"])
         common = {"table": name, "column": "—", "control": "Cobertura del período", "current_period": scope["label"],
                   "reference_period": previous_scope["label"] if previous_scope else None, "analysis_mode": "range", "action": "fail"}
         current = None
@@ -64,6 +116,8 @@ def execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, 
                     elif previous_scope and previous is None and row["detail"] == "Sin referencia comparable.":
                         row["detail"] = "El período inmediatamente anterior no tiene métricas válidas. No se compara con un corte más antiguo."
                 rows.extend(evaluated)
+                if progress is not None:
+                    progress.finish(len(table["rules"]))
         except QualityCancelled:
             raise
         except Exception as exc:
@@ -98,37 +152,42 @@ def execute(ctx, node) -> int:
         if ctx.cancel_event.is_set():
             raise QualityCancelled()
         ctx.log("system", f"[Data Quality LZ] SQL: {sql}")
+        started_at = time.monotonic()
         timeout = int(config.get("query_timeout_seconds", 300))
         dsn_key = hashlib.sha256(dsn.strip().lower().encode()).hexdigest()
         lock_key = None
         deadline = time.monotonic() + timeout
         waiting_logged = False
-        while lock_key is None:
-            if ctx.cancel_event.is_set():
-                raise QualityCancelled()
-            for slot in range(2):
-                candidate = f"quality_lz:{dsn_key}:{slot}"
-                acquired, _ = acquire_runtime_lock(
-                    ctx.db, lock_key=candidate, owner_type="data_quality_lz",
-                    execution_id=ctx.execution_id, node_key=node.node_key, ttl_seconds=timeout + 120,
-                )
-                if acquired:
-                    lock_key = candidate
-                    break
-            if lock_key is None:
-                if not waiting_logged:
-                    ctx.log("system", "[Data Quality LZ] Esperando capacidad: máximo dos consultas de calidad por DSN.")
-                    waiting_logged = True
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("Se agotó el tiempo esperando capacidad de la conexión Impala.")
-                time.sleep(0.25)
         try:
+            while lock_key is None:
+                if ctx.cancel_event.is_set():
+                    raise QualityCancelled()
+                for slot in range(2):
+                    candidate = f"quality_lz:{dsn_key}:{slot}"
+                    acquired, _ = acquire_runtime_lock(
+                        ctx.db, lock_key=candidate, owner_type="data_quality_lz",
+                        execution_id=ctx.execution_id, node_key=node.node_key, ttl_seconds=timeout + 120,
+                    )
+                    if acquired:
+                        lock_key = candidate
+                        break
+                if lock_key is None:
+                    if not waiting_logged:
+                        ctx.log("system", "[Data Quality LZ] Esperando capacidad: máximo dos consultas de calidad por DSN.")
+                        waiting_logged = True
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Se agotó el tiempo esperando capacidad de la conexión Impala.")
+                    time.sleep(0.25)
             result = odbc_runner.fetch_rows(
                 dsn, sql, timeout_seconds=timeout,
                 execution_id=ctx.execution_id, node_key=node.node_key, cancel_event=ctx.cancel_event,
             )
         finally:
-            release_runtime_lock(ctx.db, lock_key=lock_key, execution_id=ctx.execution_id, node_key=node.node_key)
+            try:
+                if lock_key is not None:
+                    release_runtime_lock(ctx.db, lock_key=lock_key, execution_id=ctx.execution_id, node_key=node.node_key)
+            finally:
+                ctx.log("system", f"[Data Quality LZ] SQL duración: {round((time.monotonic() - started_at) * 1000)} ms")
         if ctx.cancel_event.is_set() or result.exit_code == CANCELLED_RETURN_CODE:
             raise QualityCancelled()
         if not result.ok:
@@ -138,9 +197,16 @@ def execute(ctx, node) -> int:
     rows = []
     range_budget = {"queries": 0, "results": 0}
     tables = [{"name": name} for name in quality.simple_table_names(config)] if quality.simple_mode(config) else config["tables"]
+    checks_per_table = (len(set(config.get("simple_checks", ["row_count", "null_pct"]))) if quality.simple_mode(config)
+                        else None)
+    total_controls = sum((checks_per_table if checks_per_table is not None else len(table["rules"]))
+                         * (len(range_labels) if periods.range_mode(config) else 1) for table in tables)
+    progress = QualityProgress(ctx, total_controls, len(tables))
     for index, table in enumerate(tables, 1):
         name = quality.table_identifier(table["name"])
         sql_name = quality.sql_table_identifier(name)
+        progress.begin_table(index, name, checks_per_table if checks_per_table is not None else len(table["rules"]),
+                             len(range_labels) if periods.range_mode(config) else 0)
         ctx.log("system", f"[Data Quality LZ] Tabla {index}/{len(tables)}: {name}")
         try:
             schema = quality.describe_columns(fetch(f"DESCRIBE {sql_name}").rows)
@@ -161,7 +227,7 @@ def execute(ctx, node) -> int:
                 if not periods.range_mode(config):
                     ctx.log("system", f"[Data Quality LZ] {name}: actual {table['current']['label']}; referencia {(table.get('reference') or {}).get('label', 'no requerida')}.")
             if periods.range_mode(config):
-                rows.extend(execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, range_budget, range_labels))
+                rows.extend(execute_range(ctx, config, table, schema, stats_rows, stats_columns, fetch, range_budget, range_labels, progress))
                 continue
             scopes = {key: quality.scope_sql(name, table[key], schema, partitions)
                       for key in ("current", "reference") if table.get(key) is not None}
@@ -198,6 +264,7 @@ def execute(ctx, node) -> int:
                 ))
                 ctx.db.commit()
             rows.extend(quality.evaluate(table, rules, profiles["current"], profiles.get("reference"), reused=reused))
+            progress.finish(len(table["rules"]))
         except QualityCancelled:
             return CANCELLED_RETURN_CODE
         except Exception as exc:

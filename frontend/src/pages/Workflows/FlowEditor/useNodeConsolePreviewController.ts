@@ -48,7 +48,9 @@ function consoleNodeLabels(node?: Node | null) {
   const targetLabel = String(config.target_table ?? "").trim() || "sin tabla";
   const sourceLabel = data?.type === "sparky"
     ? `${String(config.upload_mode ?? "dataframe").toUpperCase()} -> ${targetLabel}`
-    : `${data?.type ?? "nodo"} · logs de ejecución`;
+    : data?.type === "python_script"
+      ? "Python script · salida del programa"
+      : `${data?.type ?? "nodo"} · logs de ejecución`;
   return { nodeLabel, sourceLabel };
 }
 
@@ -314,6 +316,7 @@ export function useNodeConsolePreviewController({
     [nodes, nodeId],
   );
   const { nodeLabel, sourceLabel } = useMemo(() => consoleNodeLabels(activeNode), [activeNode]);
+  const outputOnly = (activeNode?.data as ConsoleNodeData | undefined)?.type === "python_script";
   const snapshot = useMemo(() => {
     return buildNodeConsoleSnapshot({
       nodeKey: nodeId,
@@ -326,6 +329,7 @@ export function useNodeConsolePreviewController({
       streamConnected,
       status,
       returnCode: nodeExecution?.return_code ?? null,
+      outputOnly,
     });
   }, [
     executionId,
@@ -335,6 +339,7 @@ export function useNodeConsolePreviewController({
     nodeId,
     nodeLabel,
     nodeExecution?.return_code,
+    outputOnly,
     recentExecutionFetching,
     streamConnected,
     status,

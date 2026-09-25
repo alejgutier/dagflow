@@ -58,6 +58,7 @@ from ..services.native_dialog import (
 )
 from ..engine import source_manager
 from ..engine.external_python import resolve_python
+from ..services.python_script_runtime import prepare_python_script_source
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -1007,7 +1008,7 @@ def compile_python_file(
     if payload.path.strip():
         filename = str(_python_editor_path(payload.path, must_exist=False, create_parent=False))
     try:
-        compile(content, filename, "exec")
+        compile(prepare_python_script_source(content), filename, "exec")
     except SyntaxError as exc:
         line_text = (exc.text or "").rstrip("\n")
         pointer = ""

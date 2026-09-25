@@ -346,8 +346,13 @@ Atlas» permite indicar el `python.exe` correcto; también se admite la variable
 `DAGFLOW_ATLAS_PYTHON`. Una selección explícita inválida se informa sin cambiarla
 silenciosamente por otra instalación.
 
-Si se distribuye únicamente el EXE, instala una vez las dependencias en el Python
-externo elegido, usando el repositorio de paquetes autorizado en la organización:
+Si no hay un entorno válido y no se eligió uno explícitamente, «Abrir Atlas»
+crea `atlas-ui-runtime` en la carpeta de workspaces e instala allí Atlas y
+PyQt6. La primera apertura requiere acceso al repositorio de paquetes y puede
+tardar varios minutos. Las siguientes aperturas reutilizan ese entorno.
+
+En instalaciones sin acceso al repositorio de paquetes, prepara un Python
+externo con las dependencias y selecciónalo en «Entorno de Atlas»:
 
 ```bat
 "C:\ruta\entorno\Scripts\python.exe" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"

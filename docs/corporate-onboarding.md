@@ -56,8 +56,9 @@ La instalacion inicial de Dagflow incluye `harbor-transporter` y
 `pip install -e .` sobre el proyecto restaurado.
 
 El EXE contiene el motor Atlas, pero la ventana «Abrir Atlas» usa un Python
-externo. Si se entrega solo el EXE, prepara Atlas y PyQt6 en ese entorno y, si
-la detección automática no lo encuentra, selecciónalo en «Entorno de Atlas».
+externo. Dagflow prepara automáticamente un entorno aislado la primera vez si
+hay acceso al repositorio de paquetes. En instalaciones sin acceso, prepara
+Atlas y PyQt6 en un Python externo y selecciónalo en «Entorno de Atlas».
 
 Sparky permanece aislado y se instala solo cuando el flujo lo use:
 

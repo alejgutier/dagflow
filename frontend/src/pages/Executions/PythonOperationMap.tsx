@@ -31,8 +31,8 @@ const PAGE_SIZE = 100;
 const ACTION_STYLE: Record<PythonOperationRecoveryAction, string> = {
   preserve: "border-emerald-500/35 bg-emerald-500/10 text-emerald-300",
   rerun: "border-sky-500/35 bg-sky-500/10 text-sky-300",
-  block: "border-rose-500/35 bg-rose-500/10 text-rose-300",
-  running: "border-amber-500/35 bg-amber-500/10 text-amber-300",
+  block: "status-action-blocked",
+  running: "status-badge-running",
 };
 
 function durationLabel(value: number | null, tr: (es: string, en: string) => string) {

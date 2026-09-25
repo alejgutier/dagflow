@@ -373,7 +373,7 @@ export function Dashboard() {
     failed > 0
       ? "border-rose-300 bg-rose-50 text-rose-800 dark:border-rose-400/45 dark:bg-rose-500/15 dark:text-rose-100"
       : running > 0
-        ? "border-brand-300 bg-brand-50 text-brand-700 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-300"
+        ? "status-badge-running"
         : "border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300";
   const healthColor =
     failed > 0
@@ -465,10 +465,10 @@ export function Dashboard() {
             </div>
             <div className="rounded-xl border border-line bg-bg-base/60 px-3 py-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-ink-secondary">
-                <span className="h-2 w-2 rounded-full bg-brand-400" />
+                <span className="status-dot-running h-2 w-2 rounded-full" />
                 {tr("En vivo", "Live")}
               </div>
-              <div className="mt-1 text-2xl font-bold text-brand-700 dark:text-brand-300">{running}</div>
+              <div className="status-text-running mt-1 text-2xl font-bold">{running}</div>
             </div>
             <div className="rounded-xl border border-line bg-bg-base/60 px-3 py-3">
               <div className="flex items-center gap-2 text-xs font-semibold text-ink-secondary">

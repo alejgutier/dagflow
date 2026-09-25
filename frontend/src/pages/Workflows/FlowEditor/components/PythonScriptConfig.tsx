@@ -220,6 +220,13 @@ function PythonRuntimeParameters({
               )}
             </span>
           </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+            <span>{tr("Dentro de un loop", "Inside a loop")}</span>
+            <code className="rounded border border-line bg-bg-panel px-1.5 py-0.5 text-ink-secondary">print(***loop.item)</code>
+            <span>{tr("usa el valor de la iteración actual; también puedes usar", "uses the current iteration value; you can also use")}</span>
+            <code className="rounded border border-line bg-bg-panel px-1.5 py-0.5 text-ink-secondary">param("loop.item")</code>
+            <span>{tr("Dagflow prepara el archivo al ejecutarlo.", "Dagflow prepares the file when running it.")}</span>
+          </div>
         </div>
       </div>
       <details className="group border-t border-violet-200/80 dark:border-violet-400/20">
@@ -231,7 +238,7 @@ function PythonRuntimeParameters({
         </summary>
         <div className="grid gap-3 border-t border-violet-200/80 px-3 py-3 dark:border-violet-400/20 lg:grid-cols-[minmax(280px,0.8fr)_minmax(0,1.2fr)]">
           <pre className="overflow-x-auto rounded-md border border-line bg-bg-panel px-3 py-2 font-mono text-xs leading-5 text-ink-primary">
-            <code>{tr("from dagflow_runtime import param, parameters\n\nperiodo = param(\"añomes\")", "from dagflow_runtime import param, parameters\n\nperiod = param(\"years\")")}</code>
+            <code>{tr("from dagflow_runtime import param, parameters\n\nperiodo = param(\"añomes\")\nitem = param(\"loop.item\")  # dentro de un loop", "from dagflow_runtime import param, parameters\n\nperiod = param(\"years\")\nitem = param(\"loop.item\")  # inside a loop")}</code>
           </pre>
           <div className="flex min-w-0 flex-wrap content-start gap-1.5">
             {keys.map((key) => (

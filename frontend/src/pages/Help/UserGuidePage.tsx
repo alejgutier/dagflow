@@ -1,19 +1,23 @@
 import { T, useTr } from "../../lib/i18n";
-import { ExternalLink, FileText, Printer, Sparkles } from "lucide-react";
+import { ExternalLink, FileText, History, Printer, Sparkles } from "lucide-react";
+import { useState } from "react";
 
 import { PageHeader } from "../../components/PageHeader";
 import { FIRST_FLOW_GUIDE_REQUEST_EVENT } from "../../lib/firstFlowGuide";
+import { ChangelogView } from "./ChangelogView";
 
 const MANUAL_URL = "/manual-usuario.html";
 
 export function UserGuidePage() {
   const tr = useTr();
+  const [activeTab, setActiveTab] = useState<"manual" | "changelog">("manual");
   return (
     <div className="min-h-[calc(100vh-2rem)]">
       <PageHeader
         title={tr("Ayuda y manual de usuario", "Help and user manual")}
-        subtitle={tr("Guía completa e interactiva para aprender Dagflow, consultar pasos operativos y resolver errores frecuentes.", "A complete interactive guide to learn Dagflow, follow operational steps, and resolve common errors.")}
+        subtitle={tr("Manual de uso y novedades de Dagflow.", "User manual and Dagflow release notes.")}
         actions={
+          activeTab === "manual" ? (
           <>
             <button
               type="button"
@@ -39,10 +43,22 @@ export function UserGuidePage() {
               <T es={"Imprimir"} en={"Print"} />
             </button>
           </>
+          ) : null
         }
       />
 
-      <section className="overflow-hidden rounded-lg border border-line bg-bg-panel shadow-card">
+      <nav className="mb-4 flex gap-2" aria-label={tr("Secciones de ayuda", "Help sections")}>
+        <button type="button" className={activeTab === "manual" ? "btn-primary" : "btn-secondary"} onClick={() => setActiveTab("manual")}>
+          <FileText className="h-4 w-4" />
+          <T es={"Manual"} en={"Manual"} />
+        </button>
+        <button type="button" className={activeTab === "changelog" ? "btn-primary" : "btn-secondary"} onClick={() => setActiveTab("changelog")}>
+          <History className="h-4 w-4" />
+          <T es={"Novedades"} en={"What's new"} />
+        </button>
+      </nav>
+
+      {activeTab === "changelog" ? <ChangelogView /> : <section className="overflow-hidden rounded-lg border border-line bg-bg-panel shadow-card">
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <FileText className="h-4 w-4 shrink-0 text-brand-500" />
@@ -60,7 +76,7 @@ export function UserGuidePage() {
           src={MANUAL_URL}
           className="h-[calc(100vh-13rem)] min-h-[620px] w-full bg-bg-base"
         />
-      </section>
+      </section>}
     </div>
   );
 }

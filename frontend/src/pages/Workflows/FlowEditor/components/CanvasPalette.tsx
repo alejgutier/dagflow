@@ -23,6 +23,8 @@ interface CanvasPaletteProps {
   onSearchChange: (value: string) => void;
   onActiveGroupChange: (groupId: string) => void;
   onNodeAdd: (type: (typeof PALETTE)[number]["type"]) => void;
+  onNodeDragStart: (type: (typeof PALETTE)[number]["type"]) => void;
+  onNodeDragEnd: (event: React.DragEvent) => void;
 }
 
 export function CanvasPalette({
@@ -37,6 +39,8 @@ export function CanvasPalette({
   onSearchChange,
   onActiveGroupChange,
   onNodeAdd,
+  onNodeDragStart,
+  onNodeDragEnd,
 }: CanvasPaletteProps) {
   const tr = useTr();
   return (
@@ -67,6 +71,8 @@ export function CanvasPalette({
             onSearchChange={onSearchChange}
             onActiveGroupChange={onActiveGroupChange}
             onNodeAdd={onNodeAdd}
+            onNodeDragStart={onNodeDragStart}
+            onNodeDragEnd={onNodeDragEnd}
           />
         )}
       </div>
@@ -159,9 +165,11 @@ function ExpandedPalette({
   onSearchChange,
   onActiveGroupChange,
   onNodeAdd,
+  onNodeDragStart,
+  onNodeDragEnd,
 }: Pick<
   CanvasPaletteProps,
-  "search" | "activeGroupId" | "visibleGroups" | "groupHelp" | "theme" | "t" | "onSearchChange" | "onActiveGroupChange" | "onNodeAdd"
+  "search" | "activeGroupId" | "visibleGroups" | "groupHelp" | "theme" | "t" | "onSearchChange" | "onActiveGroupChange" | "onNodeAdd" | "onNodeDragStart" | "onNodeDragEnd"
 >) {
   const tr = useTr();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -304,9 +312,11 @@ function ExpandedPalette({
                     onDragStart={(event) => {
                       event.dataTransfer.setData("application/dagflow-type", type);
                       event.dataTransfer.effectAllowed = "move";
+                      onNodeDragStart(type);
                     }}
+                    onDragEnd={onNodeDragEnd}
                     className="node-library-card"
-                    title={tr(`${t(labelKey)} · arrastra al lienzo o pulsa + para añadir`, `${t(labelKey)} · drag to the canvas or press + to add`)}
+                    title={tr(`${t(labelKey)} · arrastra al lienzo, suelta sobre una conexión para insertar o pulsa + para añadir`, `${t(labelKey)} · drag to the canvas, drop on a connection to insert, or press + to add`)}
                     style={{
                       ["--node-color" as any]: accent,
                       borderColor: theme === "dark" ? `${accent}33` : undefined,

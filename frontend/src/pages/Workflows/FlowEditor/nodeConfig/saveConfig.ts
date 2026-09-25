@@ -38,6 +38,11 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
 	  }
 	  if (type === "python_project") {
 	    const config = { ...cleaned.config };
+	    if (config.execution_mode === "file") {
+	      config.main_file = String(config.main_file ?? "").trim().replaceAll("\\", "/");
+	      delete config.orchestrator_steps;
+	      return { ...cleaned, config };
+	    }
 	    const snapshots = normalizeNodeOrchestratorStepSnapshots(config.orchestrator_steps);
 	    if (snapshots.length) config.orchestrator_steps = snapshots;
 	    else delete config.orchestrator_steps;

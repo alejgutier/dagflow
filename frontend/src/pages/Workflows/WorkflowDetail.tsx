@@ -1,6 +1,6 @@
 import { T, useTr } from "../../lib/i18n";
 import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Play,
@@ -49,6 +49,7 @@ import {
 import { useToast } from "../../components/Toast";
 import { PageLoading } from "../../components/PageLoading";
 import { formatDate, formatDuration, describeFrequency } from "../../lib/format";
+import { executionReturnState } from "../../lib/executionNavigation";
 import type {
   Execution,
   ExecutionDetail,
@@ -220,6 +221,7 @@ export function WorkflowDetail() {
   const { t, language } = useLanguage();
   const { id } = useParams();
   const wfId = Number(id);
+  const [searchParams, setSearchParams] = useSearchParams();
   const qc = useQueryClient();
   const toast = useToast();
   const tunneledAccess = isTunneledAccess();
@@ -235,7 +237,8 @@ export function WorkflowDetail() {
   const [renameName, setRenameName] = useState("");
   const [startedExecution, setStartedExecution] = useState<Execution | null>(null);
   const [deleteExecutionTarget, setDeleteExecutionTarget] = useState<Execution | null>(null);
-  const [activeTab, setActiveTab] = useState<"canvas" | "runs" | "dependencies">("canvas");
+  const requestedTab = searchParams.get("tab");
+  const activeTab = requestedTab === "runs" || requestedTab === "dependencies" ? requestedTab : "canvas";
   const [sensorMenuOpen, setSensorMenuOpen] = useState(false);
   const [resourceManagerOpen, setResourceManagerOpen] = useState(false);
   const [canvasResourceSummary, setCanvasResourceSummary] = useState<CanvasResourceSummary>({
@@ -732,7 +735,7 @@ export function WorkflowDetail() {
         </button>
 
         {parametersOpen && (
-          <div className="space-y-5 p-4">
+          <div className="space-y-3 p-3">
             <section>
               <div className="mb-2 flex items-center justify-between gap-3">
                 <div>
@@ -748,12 +751,11 @@ export function WorkflowDetail() {
                   <T es={"siempre activos"} en={"always active"} />
                 </span>
               </div>
-              <div className="grid gap-2 md:grid-cols-4">
+              <div className="grid gap-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
                 {systemParameters.map((item) => (
-                  <div key={item.key} className="rounded-lg border border-line bg-bg-base/70 px-3 py-2">
-                    <div className="font-mono text-xs font-semibold text-brand-300">${item.key}</div>
-                    <div className="mt-1 font-mono text-sm text-ink-primary">{item.value}</div>
-                    <div className="mt-1 truncate text-[11px] text-ink-muted">{item.label}</div>
+                  <div key={item.key} title={item.label} className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-line bg-bg-base/70 px-2 py-1">
+                    <span className="truncate font-mono text-[11px] font-semibold text-brand-300">${item.key}</span>
+                    <span className="truncate font-mono text-xs text-ink-primary">{item.value}</span>
                   </div>
                 ))}
               </div>
@@ -977,7 +979,12 @@ export function WorkflowDetail() {
                   ? "bg-brand-500/15 text-ink-primary shadow-sm"
                   : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary")
               }
-              onClick={() => setActiveTab(item.id as typeof activeTab)}
+              onClick={() => setSearchParams((current) => {
+                const next = new URLSearchParams(current);
+                if (item.id === "canvas") next.delete("tab");
+                else next.set("tab", item.id);
+                return next;
+              }, { replace: true })}
             >
               <Icon className="h-3.5 w-3.5" />
               {item.label}
@@ -1147,6 +1154,7 @@ export function WorkflowDetail() {
               </h2>
               <Link
                 to={`/executions?workflow_id=${w.id}`}
+                state={executionReturnState(w.id, "runs")}
                 className="text-xs text-brand-400 hover:underline"
               >
                 <T es={"Ver todas"} en={"See all"} />
@@ -1160,6 +1168,7 @@ export function WorkflowDetail() {
                 >
                   <Link
                     to={`/executions/${e.id}`}
+                    state={executionReturnState(w.id, "runs")}
                     className="flex min-w-0 flex-1 items-center justify-between gap-3"
                   >
                     <div>
@@ -1503,6 +1512,7 @@ export function WorkflowDetail() {
       <ExecutionStartedModal
         execution={startedExecution}
         onClose={() => setStartedExecution(null)}
+        navigationState={executionReturnState(wfId, activeTab === "runs" ? "runs" : "canvas")}
       />
       <ConfirmDialog
         open={deleteExecutionTarget !== null}

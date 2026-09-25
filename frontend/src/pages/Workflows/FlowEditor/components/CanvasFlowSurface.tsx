@@ -67,6 +67,8 @@ interface CanvasFlowSurfaceProps {
   onSelectionEnd?: FlowProps["onSelectionEnd"];
   onDrop?: FlowProps["onDrop"];
   onDragOver?: FlowProps["onDragOver"];
+  onDragLeave?: FlowProps["onDragLeave"];
+  insertionTargetEdgeId?: string | null;
   onViewLevelChange?: (level: CanvasViewLevel) => void;
 }
 
@@ -241,6 +243,8 @@ export function CanvasFlowSurface({
   onSelectionEnd,
   onDrop,
   onDragOver,
+  onDragLeave,
+  insertionTargetEdgeId,
   onViewLevelChange,
 }: CanvasFlowSurfaceProps) {
   const tr = useTr();
@@ -382,15 +386,18 @@ export function CanvasFlowSurface({
         executionActive?: boolean;
         deemphasized?: boolean;
       } | undefined;
+      const insertionTarget = edge.id === insertionTargetEdgeId;
       return {
         ...edge,
+        data: { ...edge.data, insertionTarget },
         className: [
           edge.className,
+          insertionTarget ? "is-insertion-target" : "",
           edgeData?.routeHighlighted ? "is-route-highlighted" : "",
           edgeData?.executionActive && !edgeData?.deemphasized ? "is-execution-active" : "",
           edgeData?.deemphasized ? "is-route-secondary" : "",
         ].filter(Boolean).join(" "),
-        label: shouldShowCanvasEdgeLabel({
+        label: insertionTarget ? undefined : shouldShowCanvasEdgeLabel({
           enabled: showEdgeLabels,
           zoom,
           label: edge.label,
@@ -400,7 +407,7 @@ export function CanvasFlowSurface({
         }) ? edge.label : undefined,
       };
     }),
-    [edges, showEdgeLabels, zoom],
+    [edges, insertionTargetEdgeId, showEdgeLabels, zoom],
   );
   const fitAllFromHud = useCallback(() => {
     void flowInstanceRef.current?.fitView({ padding: 0.18, duration: 220, maxZoom: 0.75 });
@@ -470,6 +477,7 @@ export function CanvasFlowSurface({
       }}
       onDrop={onDrop}
       onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
       nodesDraggable={!readOnly}
       nodesConnectable={!readOnly}
       snapToGrid
@@ -527,7 +535,7 @@ export function CanvasFlowSurface({
                 className="is-pending"
                 title={tr("Nodos sin una ejecución vigente; no son bloqueos de configuración", "Nodes without a current run; these are not configuration blockers")}
               >
-                {statusSummary.pending} {tr("sin ejecutar", "not run")}
+                {statusSummary.pending} {tr("pendientes", "pending")}
               </span>
             )}
             {offscreenNodeCount > 0 && (

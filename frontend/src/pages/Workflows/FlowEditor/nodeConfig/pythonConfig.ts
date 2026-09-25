@@ -262,9 +262,10 @@ export function pythonTerminalStatusLabel(
 }
 
 export function pythonTerminalStatusClass(status: ExecutionStatus | null, streaming: boolean, compileOk: boolean | undefined) {
-  if (streaming || status === "running") return "text-sky-300";
+  if (streaming || status === "running") return "status-text-running";
   if (status === "success") return "text-emerald-300";
-  if (status === "failed" || status === "cancelled") return "text-rose-300";
+  if (status === "failed") return "text-rose-300";
+  if (status === "cancelled") return "status-text-cancelled";
   if (status) return "text-amber-300";
   if (compileOk) return "text-emerald-300";
   return "text-amber-300";

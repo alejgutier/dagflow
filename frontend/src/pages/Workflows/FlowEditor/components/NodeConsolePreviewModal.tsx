@@ -18,6 +18,7 @@ export function NodeConsolePreviewModal({
   loading,
   fetching,
   lines,
+  outputOnly = false,
   scrollRef,
   onRefresh,
   onClose,
@@ -34,6 +35,7 @@ export function NodeConsolePreviewModal({
   loading: boolean;
   fetching: boolean;
   lines: ConsoleLine[];
+  outputOnly?: boolean;
   scrollRef: RefObject<HTMLDivElement>;
   onRefresh: () => void;
   onClose: () => void;
@@ -91,7 +93,7 @@ export function NodeConsolePreviewModal({
           </div>
         </div>
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6">
-          <div className="mb-4 rounded-lg border border-slate-800 bg-slate-900/70 p-3 font-sans">
+          {!outputOnly && <div className="mb-4 rounded-lg border border-slate-800 bg-slate-900/70 p-3 font-sans">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-semibold uppercase text-violet-200">{runLabel}</div>
@@ -104,7 +106,7 @@ export function NodeConsolePreviewModal({
                 </span>
               )}
             </div>
-          </div>
+          </div>}
           {lines.map((line) => (
             <div key={line.id} className={`whitespace-pre-wrap break-words ${consoleLineClass(line.tone)}`}>
               {line.text || " "}

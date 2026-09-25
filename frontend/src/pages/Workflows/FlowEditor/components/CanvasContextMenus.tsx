@@ -3,6 +3,7 @@ import {
   BarChart3,
   Boxes,
   Loader2,
+  ListFilter,
   Play,
   RotateCcw,
   StickyNote,
@@ -40,7 +41,9 @@ interface CanvasContextMenusProps {
   onDeleteEdge: () => void;
   onOpenEtlPreview: (nodeId: string, pathKey?: EtlPreviewPathKey) => void;
   onOpenSensorPreview: (nodeId: string) => void;
+  onOpenLoopEndPreview: (nodeId: string) => void;
   onOpenNodeConsolePreview: (nodeId: string) => void;
+  onOpenQualityQueries: (nodeId: string) => void;
   onAddLinkedCanvasNote: (nodeId: string) => void;
   onExtractSuperNodeContents: (nodeId: string) => void;
   onRunNode: (nodeId: string) => void;
@@ -69,7 +72,9 @@ export function CanvasContextMenus({
   onDeleteEdge,
   onOpenEtlPreview,
   onOpenSensorPreview,
+  onOpenLoopEndPreview,
   onOpenNodeConsolePreview,
+  onOpenQualityQueries,
   onAddLinkedCanvasNote,
   onExtractSuperNodeContents,
   onRunNode,
@@ -120,6 +125,16 @@ export function CanvasContextMenus({
               <T es={"Previsualizar"} en={"Preview"} />
             </button>
           )}
+          {nodeMenuType === "loop_end" && (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:bg-bg-hover"
+              onClick={() => onOpenLoopEndPreview(nodeMenu.nodeId)}
+            >
+              <NodePreviewIcon className="h-3.5 w-3.5 text-brand-500" />
+              <T es={"Previsualizar iteraciones"} en={"Preview iterations"} />
+            </button>
+          )}
           {(isEditingSuperNode || nodeMenuHasTerminalPreview) && (
             <button
               type="button"
@@ -138,6 +153,13 @@ export function CanvasContextMenus({
             >
               <BarChart3 className="h-3.5 w-3.5 text-amber-500" />
               <T es={"Reporte"} en={"Report"} />
+            </button>
+          )}
+          {!isEditingSuperNode && nodeMenuType === "data_quality_lz" && (
+            <button type="button" className="flex w-full items-center gap-2 border-t border-line px-3 py-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:bg-bg-hover"
+              onClick={() => onOpenQualityQueries(nodeMenu.nodeId)}>
+              <ListFilter className="h-3.5 w-3.5 text-sky-500" />
+              Queries
             </button>
           )}
           {!editorReadOnly && (
@@ -179,7 +201,9 @@ export function CanvasContextMenus({
                 className="flex w-full items-center gap-2 border-t border-line px-3 py-2 text-left text-xs font-semibold text-amber-700 transition-colors hover:bg-amber-500/10 dark:text-amber-300"
                 disabled={nodeMenuResetDisabled}
                 onClick={() => onResetNode(nodeMenu.nodeId)}
-                title={tr("Borra estado y cache desde este nodo hacia adelante; no toca anteriores", "Clear state and cache from this node forward; upstream nodes are unchanged")}
+                title={nodeMenuType === "human_approval"
+                  ? tr("Si la aprobación está pendiente, cancela su corrida y limpia el estado para iniciarla de nuevo.", "If approval is pending, cancel its run and clear state so it can start again.")
+                  : tr("Borra estado y cache desde este nodo hacia adelante; no toca anteriores", "Clear state and cache from this node forward; upstream nodes are unchanged")}
               >
                 {nodeMenuResetPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
                 <T es={"Reiniciar ejecución"} en={"Restart execution"} />

@@ -23,6 +23,7 @@ interface FlowMissionControlProps {
   durationLabel: string;
   completed: number;
   total: number;
+  progressPercent: number;
   executionId: number;
   executions: FlowMissionExecutionOption[];
   onOpenExecution: (executionId: number) => void;
@@ -48,7 +49,7 @@ function statusPresentation(status: ExecutionStatus, tr: (es: string, en: string
   return {
     label: status === "queued" || status === "pending" ? tr("Preparando", "Preparing") : tr("En ejecución", "Running"),
     Icon: Activity,
-    className: "is-running",
+    className: status === "queued" || status === "pending" ? "is-pending" : "is-running",
   };
 }
 
@@ -57,6 +58,7 @@ export function FlowMissionControl({
   durationLabel,
   completed,
   total,
+  progressPercent,
   executionId,
   executions,
   onOpenExecution,
@@ -70,11 +72,6 @@ export function FlowMissionControl({
   const presentation = statusPresentation(status, tr);
   const MissionIcon = presentation.Icon;
   const executionIsMoving = ["pending", "queued", "running"].includes(status);
-  const progressPercent = total > 0
-    ? Math.max(0, Math.min(100, Math.round((completed / total) * 100)))
-    : executionIsMoving
-      ? 0
-      : 100;
   const availableExecutions = Array.from(
     new Map(
       (executions.length > 0 ? executions : [{ id: executionId, status }])
@@ -234,6 +231,7 @@ export function FlowMissionControl({
       <div className="flow-mission-progress">
         <div className="flow-mission-progress-heading">
           <span><T es={"Progreso"} en={"Progress"} /></span>
+          <strong className="flow-mission-progress-percent">{progressPercent}%</strong>
         </div>
         <div
           className="flow-mission-progress-track"
@@ -251,7 +249,7 @@ export function FlowMissionControl({
         <strong><Clock3 />{durationLabel}</strong>
       </div>
       <div className="flow-mission-metric flow-mission-completed">
-        <span><T es={"Nodos ejecutados"} en={"Executed nodes"} /></span>
+        <span><T es={"Completados"} en={"Completed"} /></span>
         <strong>{completed} / {total}</strong>
       </div>
     </section>

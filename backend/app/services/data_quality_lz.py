@@ -395,17 +395,24 @@ def query_batches(table: str, where: str, metrics: list[Metric], batch_size: int
     ordered = sorted(metrics, key=lambda m: m.column)
     batch: list[Metric] = []
     columns: set[str] = set()
+    denominators: set[str] = set()
     size = 0
     for item in ordered + [None]:
-        item_size = len((item.expression + item.denominator).encode()) + 50 if item else 0
+        item_size = (len(item.expression.encode()) + 32 +
+                     (len(item.denominator.encode()) + 32 if item.denominator not in denominators else 0)) if item else 0
         overhead = len(where.encode()) + len(table.encode()) + 100
         if overhead + item_size > MAX_QUERY_BYTES:
             raise ValueError("Los filtros o categorías generan una consulta demasiado grande. Reduce sus valores.")
-        full = item is None or (len(batch) * 2 + 3 > MAX_EXPRESSIONS) or (size + item_size + overhead > MAX_QUERY_BYTES) or (item.column not in columns and len(columns) >= batch_size)
+        expression_count = 1 + len(batch) + len(denominators) + (1 if item else 0) + (1 if item and item.denominator not in denominators else 0)
+        full = item is None or expression_count > MAX_EXPRESSIONS or (size + item_size + overhead > MAX_QUERY_BYTES) or (item.column not in columns and len(columns) >= batch_size)
         if batch and full:
             expressions = ["COUNT(*) AS dq_rows"]
+            seen_denominators: set[str] = set()
             for i, m in enumerate(batch):
-                expressions.extend([f"{m.expression} AS dq_v{i}", f"{m.denominator} AS dq_n{i}"])
+                expressions.append(f"{m.expression} AS dq_v{i}")
+                if m.denominator not in seen_denominators:
+                    expressions.append(f"{m.denominator} AS dq_n{i}")
+                    seen_denominators.add(m.denominator)
             sql = "SELECT\n  " + ",\n  ".join(expressions) + f"\nFROM {sql_table_identifier(table)}"
             if where:
                 sql += f"\nWHERE {where}"
@@ -413,10 +420,11 @@ def query_batches(table: str, where: str, metrics: list[Metric], batch_size: int
             if tokens.count("select") != 1 or any(t in tokens for t in ("with", "case", "join", "union")) or query_lz_practice_issues(sql):
                 raise ValueError("El SQL generado no cumple las buenas prácticas de Query LZ.")
             yield sql, batch
-            batch, columns, size = [], set(), 0
+            batch, columns, denominators, size = [], set(), set(), 0
         if item is not None:
             batch.append(item)
             columns.add(item.column)
+            denominators.add(item.denominator)
             size += item_size
 
 
@@ -450,10 +458,13 @@ def collect_profile(table: str, where: str, metrics: list[Metric], batch_size: i
         if total is not None and count != total:
             raise ValueError("El volumen cambió entre bloques. Reintenta cuando el corte esté cerrado.")
         total = count
+        denominator_aliases: dict[str, str] = {}
         for i, metric in enumerate(batch):
-            if f"dq_v{i}" not in row or f"dq_n{i}" not in row:
+            denominator_aliases.setdefault(metric.denominator, f"dq_n{i}")
+            denominator_alias = denominator_aliases[metric.denominator]
+            if f"dq_v{i}" not in row or denominator_alias not in row:
                 raise ValueError("Respuesta agregada incompleta; no se publicaron métricas parciales.")
-            numerator, denominator = finite(row[f"dq_v{i}"]), finite(row[f"dq_n{i}"])
+            numerator, denominator = finite(row[f"dq_v{i}"]), finite(row[denominator_alias])
             value = numerator
             if metric.metric.endswith("_pct"):
                 value = 100.0 * numerator / denominator if numerator is not None and denominator else None

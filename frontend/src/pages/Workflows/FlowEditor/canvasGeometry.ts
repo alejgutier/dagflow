@@ -17,6 +17,8 @@ export const SUPER_NODE_PADDING_TOP = 70;
 export const SUPER_NODE_PADDING_BOTTOM = 56;
 export const DEFAULT_NODE_WIDTH = 228;
 export const DEFAULT_NODE_HEIGHT = 118;
+export const COMPACT_NODE_WIDTH = 120;
+export const COMPACT_NODE_HEIGHT = 112;
 export const CANVAS_FIT_VIEW_MAX_ZOOM = 1.15;
 export const CANVAS_DEFAULT_VIEWPORT = { x: 0, y: 0, zoom: 1 };
 
@@ -42,6 +44,15 @@ export function nodeVisualSize(node: Node): { width: number; height: number } {
   return {
     width: Number(measured?.width ?? nodeWithMeasurements.width ?? DEFAULT_NODE_WIDTH) || DEFAULT_NODE_WIDTH,
     height: Number(measured?.height ?? nodeWithMeasurements.height ?? DEFAULT_NODE_HEIGHT) || DEFAULT_NODE_HEIGHT,
+  };
+}
+
+/** Canvas nodes render in compact mode; a newly dropped node has no measurement yet. */
+export function compactNodeVisualSize(node: Node): { width: number; height: number } {
+  const measured = (node as Node & { measured?: { width?: number; height?: number } }).measured;
+  return {
+    width: Number(measured?.width ?? COMPACT_NODE_WIDTH) || COMPACT_NODE_WIDTH,
+    height: Number(measured?.height ?? COMPACT_NODE_HEIGHT) || COMPACT_NODE_HEIGHT,
   };
 }
 

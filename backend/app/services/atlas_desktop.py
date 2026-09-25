@@ -24,6 +24,7 @@ _MAX_WATCHED_YAML_FILES = 2_000
 _MAX_SCANNED_FILES = 20_000
 _MAX_WATCH_DEPTH = 6
 _SESSION_RETENTION_SECONDS = 6 * 60 * 60
+_runtime_install_lock = threading.Lock()
 
 
 class AtlasDesktopError(RuntimeError):
@@ -207,6 +208,48 @@ def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
     )
 
 
+def _prepare_managed_atlas_runtime() -> dict[str, str]:
+    """Install the GUI in its own persistent venv, never in the user's Python."""
+    try:
+        base_python = external_python.resolve_python()
+    except RuntimeError as exc:
+        raise AtlasDesktopError(
+            "Atlas necesita un Python externo para su ventana PyQt6. Instala Python o selecciona su entorno en «Entorno de Atlas»."
+        ) from exc
+    root = Path(settings.workspaces_dir).expanduser() / "atlas-ui-runtime"
+    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    with _runtime_install_lock:
+        if python.is_file():
+            try:
+                return _probe_atlas_python(str(python))
+            except AtlasDesktopError:
+                pass
+        try:
+            root.parent.mkdir(parents=True, exist_ok=True)
+            if not python.is_file():
+                created = subprocess.run(
+                    [base_python, "-m", "venv", str(root)], capture_output=True,
+                    text=True, timeout=120, check=False,
+                    env=_clean_gui_environment(), **_subprocess_window_options(),
+                )
+                if created.returncode != 0:
+                    raise AtlasDesktopError(f"No se pudo crear el entorno de Atlas: {(created.stderr or created.stdout)[-1200:]}")
+            installed = subprocess.run(
+                [str(python), "-m", "pip", "--disable-pip-version-check", "install",
+                 "atlas-generator>=1.1.6", "PyQt6>=6.10,<6.11"],
+                capture_output=True, text=True, timeout=600, check=False,
+                env=_clean_gui_environment(), **_subprocess_window_options(),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise AtlasDesktopError(f"No se pudo preparar la interfaz de Atlas: {exc}") from exc
+        if installed.returncode != 0:
+            raise AtlasDesktopError(
+                "No se pudo instalar Atlas/PyQt6 en el entorno aislado de Dagflow. "
+                f"Detalle: {(installed.stderr or installed.stdout)[-1200:]}"
+            )
+        return _probe_atlas_python(str(python))
+
+
 def _default_watch_directory(yaml_path: str | None, workspace_directory: str | None) -> Path:
     if workspace_directory and str(workspace_directory).strip():
         candidate = Path(str(workspace_directory)).expanduser()
@@ -274,7 +317,12 @@ def launch_atlas_desktop(
     yaml_path: str | None = None,
     workspace_directory: str | None = None,
 ) -> dict[str, Any]:
-    runtime = probe_atlas_desktop(python_executable)
+    try:
+        runtime = probe_atlas_desktop(python_executable)
+    except AtlasDesktopError:
+        if str(python_executable or "").strip() or os.environ.get("DAGFLOW_ATLAS_PYTHON"):
+            raise
+        runtime = _prepare_managed_atlas_runtime()
     watch_directory = _default_watch_directory(yaml_path, workspace_directory)
     started_epoch = time.time()
     started_at = datetime.now(app_timezone())

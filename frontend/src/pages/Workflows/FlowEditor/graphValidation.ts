@@ -403,13 +403,6 @@ export function validateFlowGraph({
     children.set(edge.source, [...(children.get(edge.source) ?? []), edge.target]);
     parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
   }
-  const visibleDependencyPairs = new Set<string>();
-  for (const edge of edges) {
-    if (!nodesById.has(edge.source) || !nodesById.has(edge.target)) continue;
-    if (isLoopBackEdge(edge, nodesById)) continue;
-    visibleDependencyPairs.add(`${edge.source}->${edge.target}`);
-  }
-
   for (const node of nodes) {
     const data = node.data as unknown as SfNodeData;
     const name = data.label;
@@ -422,12 +415,12 @@ export function validateFlowGraph({
           node_key: node.id,
           message: `El nodo '${name}' referencia XCom de '${dependencyKey}', pero ese nodo no existe en el canvas.`,
         });
-      } else if (!visibleDependencyPairs.has(`${dependencyKey}->${node.id}`)) {
+      } else if (!reachableFrom(dependencyKey, children).has(node.id)) {
         issues.push({
           severity: "error",
           code: "xcom_missing_visible_edge",
           node_key: node.id,
-          message: `El nodo '${name}' usa XCom de '${dependencyKey}', pero no hay una conexión visible ${dependencyKey} → ${node.id}. Conecta los nodos o limpia la referencia.`,
+          message: `El nodo '${name}' usa XCom de '${dependencyKey}', pero no hay una ruta visible ${dependencyKey} → ${node.id}. Conecta los nodos o limpia la referencia.`,
         });
       }
     }
@@ -454,7 +447,7 @@ export function validateFlowGraph({
         });
       }
       if (String(config.iteration_mode ?? "").trim().toLowerCase() === "dataset_column") {
-        const upstreamDatasetKeys = (parents.get(node.id) ?? []).filter((key) => {
+        const upstreamDatasetKeys = [...reachableFrom(node.id, parents)].filter((key) => {
           const parentData = nodesById.get(key)?.data as unknown as SfNodeData | undefined;
           return isDatasetNodeType(parentData?.type);
         });
@@ -505,6 +498,24 @@ export function validateFlowGraph({
         node_key: node.id,
         message: `El nodo '${name}' necesita un proyecto.`,
       });
+    }
+    if (data.type === "python_project" && config.execution_mode === "file") {
+      const mainFile = String(config.main_file ?? "").trim().replaceAll("\\", "/");
+      if (!mainFile) {
+        issues.push({
+          severity: "error",
+          code: "python_project_missing_main_file",
+          node_key: node.id,
+          message: `El nodo '${name}' necesita un archivo principal .py.`,
+        });
+      } else if (mainFile.startsWith("/") || /^[A-Za-z]:/.test(mainFile) || mainFile.split("/").includes("..") || !mainFile.toLowerCase().endsWith(".py")) {
+        issues.push({
+          severity: "error",
+          code: "python_project_invalid_main_file",
+          node_key: node.id,
+          message: `El nodo '${name}' necesita una ruta .py relativa al proyecto.`,
+        });
+      }
     }
     if (data.type === "python_script" && !hasPythonScriptPath(config)) {
       issues.push({

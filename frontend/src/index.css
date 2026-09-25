@@ -16,16 +16,16 @@
   color-scheme: light;
 
   /* Neutral surfaces keep content distinct from the orchestration canvas. */
-  --bg-base: 244 246 249;
+  --bg-base: 237 242 248;
   --bg-panel: 255 255 255;
-  --bg-sidebar: 247 248 250;
-  --bg-input: 248 250 252;
-  --bg-hover: 235 240 246;
+  --bg-sidebar: 247 250 253;
+  --bg-input: 244 248 253;
+  --bg-hover: 230 239 249;
 
   /* Borders */
-  --line: 216 223 232;
-  --line-strong: 168 184 204;
-  --line-subtle: 234 238 244;
+  --line: 203 216 232;
+  --line-strong: 153 175 199;
+  --line-subtle: 226 234 244;
 
   /* Text */
   --ink-primary: 15 23 42;       /* slate-900 */
@@ -41,39 +41,41 @@
   --color-text-primary: var(--ink-primary);
   --color-border: var(--line);
   --color-success: 5 128 90;
+  --node-progress-success: 20 125 96;
   --color-error: 200 44 56;
   --color-warning: 155 95 10;
   --color-node-success: 5 128 90;
   --color-node-error: 200 44 56;
   --color-node-running: 169 101 40;
+  --color-node-cancelled: 88 91 112;
   --shadow-rgb: 31 42 62;
   --scrollbar-track: 236 242 249;
   --scrollbar-thumb: 181 197 218;
   --scrollbar-thumb-hover: 111 127 150;
-  --flow-canvas: 241 245 249;
-  --flow-canvas-alt: 235 240 246;
-  --flow-dot: 88 105 128;
+  --flow-canvas: 235 244 253;
+  --flow-canvas-alt: 222 235 248;
+  --flow-dot: 94 125 164;
 }
 
 .dark {
   color-scheme: dark;
 
-  /* Dagflow Nocturne — perceptual elevation without pure black surfaces. */
-  --bg-base: 12 18 29;
-  --bg-panel: 22 32 48;
-  --bg-sidebar: 15 23 36;
-  --bg-input: 28 41 59;
-  --bg-hover: 37 53 74;
+  /* Clear elevation steps between the app chrome, controls, and canvas. */
+  --bg-base: 10 16 27;
+  --bg-panel: 30 43 62;
+  --bg-sidebar: 15 25 40;
+  --bg-input: 37 53 75;
+  --bg-hover: 49 69 95;
 
-  /* Borders — quieter than the surfaces; hierarchy comes from light. */
-  --line: 47 62 83;
-  --line-strong: 77 96 123;
-  --line-subtle: 34 47 66;
+  /* Borders remain visible without turning every card into an outline. */
+  --line: 59 80 108;
+  --line-strong: 92 116 148;
+  --line-subtle: 39 55 76;
 
   /* Text — off-white reduces halation on long dark-mode sessions. */
-  --ink-primary: 234 240 248;
-  --ink-secondary: 190 201 216;
-  --ink-muted: 158 174 195;
+  --ink-primary: 239 245 252;
+  --ink-secondary: 198 211 228;
+  --ink-muted: 166 185 207;
 
   /* Misc */
   --color-bg: var(--bg-base);
@@ -84,18 +86,20 @@
   --color-text-primary: var(--ink-primary);
   --color-border: var(--line);
   --color-success: 47 201 133;
+  --node-progress-success: 33 132 106;
   --color-error: 239 101 116;
   --color-warning: 226 173 71;
   --color-node-success: 47 201 133;
   --color-node-error: 239 101 116;
   --color-node-running: 213 137 69;
+  --color-node-cancelled: 177 181 202;
   --shadow-rgb: 0 0 0;
-  --scrollbar-track: 12 20 32;
-  --scrollbar-thumb: 55 72 98;
-  --scrollbar-thumb-hover: 83 105 139;
-  --flow-canvas: 11 21 35;
-  --flow-canvas-alt: 8 17 29;
-  --flow-dot: 70 91 119;
+  --scrollbar-track: 10 19 33;
+  --scrollbar-thumb: 64 84 110;
+  --scrollbar-thumb-hover: 97 120 151;
+  --flow-canvas: 10 23 40;
+  --flow-canvas-alt: 8 18 32;
+  --flow-dot: 83 108 139;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */
@@ -377,9 +381,18 @@
     background: rgb(var(--bg-panel));
     box-shadow: inset 2px 0 0 rgb(var(--color-accent) / 0.7);
   }
+  html:not(.dark) .workflow-parameters-card {
+    background: linear-gradient(105deg, rgb(255 255 255), rgb(247 250 254));
+    box-shadow:
+      inset 2px 0 0 rgb(var(--color-accent) / 0.74),
+      0 5px 18px -15px rgb(56 81 115 / 0.32);
+  }
   .dark .workflow-parameters-card {
-    background: rgb(var(--bg-panel));
-    box-shadow: inset 2px 0 0 rgb(var(--color-accent) / 0.7);
+    background: linear-gradient(105deg, rgb(var(--bg-panel)), rgb(25 38 57));
+    border-color: rgb(var(--line) / 0.78);
+    box-shadow:
+      inset 2px 0 0 rgb(var(--color-accent) / 0.86),
+      0 1px 0 rgb(255 255 255 / 0.04) inset;
   }
   .workflow-parameters-trigger {
     border-color: rgb(var(--color-accent) / 0.38);
@@ -410,6 +423,20 @@
       0 12px 28px -26px rgba(var(--shadow-rgb) / 0.52);
     border-left: 3px solid rgb(var(--color-accent) / 0.8);
   }
+  html:not(.dark) .workflow-detail-header {
+    background:
+      linear-gradient(100deg, rgb(var(--color-accent) / 0.095), transparent 30%),
+      linear-gradient(180deg, rgb(255 255 255), rgb(249 252 255));
+    border-color: rgb(var(--line) / 0.9);
+    border-left-color: rgb(var(--color-accent) / 0.86);
+  }
+  .dark .workflow-detail-header {
+    background:
+      linear-gradient(100deg, rgb(var(--color-accent) / 0.12), transparent 34%),
+      linear-gradient(180deg, rgb(37 52 73), rgb(26 39 58));
+    border-color: rgb(var(--line) / 0.76);
+    border-left-color: rgb(var(--color-accent) / 0.88);
+  }
   .workflow-title {
     font-size: 21px;
     font-weight: 750;
@@ -421,6 +448,14 @@
     border-color: rgb(var(--line) / 0.54);
     background: rgb(var(--bg-panel) / 0.64);
     box-shadow: 0 1px 0 rgb(255 255 255 / 0.035) inset;
+  }
+  html:not(.dark) .workflow-detail-tabs {
+    background: rgb(246 250 254);
+    border-color: rgb(var(--line) / 0.84);
+  }
+  .dark .workflow-detail-tabs {
+    background: rgb(20 32 49);
+    border-color: rgb(var(--line) / 0.7);
   }
   .canvas-autosave-error {
     @apply flex h-8 items-center gap-1.5 rounded-lg border px-2 text-[11px];
@@ -444,6 +479,20 @@
     @apply rounded-lg border border-line bg-bg-panel/90 shadow-card;
     backdrop-filter: blur(14px) saturate(135%);
     -webkit-backdrop-filter: blur(14px) saturate(135%);
+  }
+  html:not(.dark) .toolbar-surface {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.98), rgb(250 252 255 / 0.98));
+    border-color: rgb(var(--line) / 0.94);
+    box-shadow:
+      0 1px 0 rgb(255 255 255) inset,
+      0 10px 24px -20px rgb(48 76 112 / 0.35);
+  }
+  .dark .toolbar-surface {
+    background: linear-gradient(180deg, rgb(35 50 71 / 0.96), rgb(28 42 62 / 0.96));
+    border-color: rgb(var(--line) / 0.78);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.055) inset,
+      0 14px 32px -26px rgb(0 0 0 / 0.8);
   }
 
   .first-flow-guide {
@@ -1393,7 +1442,7 @@
   }
   .dagflow-node-compact .node-compact-header {
     position: absolute;
-    inset: 8px 7px auto 8px;
+    inset: 8px 3px auto 8px;
     z-index: 2;
     display: flex;
     min-width: 0;
@@ -1421,14 +1470,14 @@
   .dagflow-node-compact .node-state-badge {
     display: inline-flex;
     min-width: 0;
-    max-width: 75px;
+    max-width: 79px;
     height: 19px;
     align-items: center;
     gap: 2px;
     overflow: hidden;
     border: 1px solid;
     border-radius: 6px;
-    padding: 0 4px;
+    padding: 0 3px;
     font-size: 8px;
     font-weight: 750;
     line-height: 1;
@@ -1603,14 +1652,17 @@
     text-shadow: var(--node-progress-filled-shadow, none);
     transition: clip-path 500ms ease;
   }
-  /* Completed work stays readable without competing with running/errors.
-     This class comes from the resolved presentation, not historical flags. */
   .dagflow-node-compact .node-progress-compact.is-complete .node-progress-fill {
-    opacity: 0.16;
+    opacity: 1;
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.12) inset;
   }
-  .dagflow-node-compact .node-progress-compact.is-complete .node-progress-value {
+  .dagflow-node-compact .node-progress-compact.is-complete .node-progress-value-empty {
     color: rgb(var(--ink-primary));
     text-shadow: none;
+  }
+  .dagflow-node-compact .node-progress-compact.is-complete .node-progress-value-filled {
+    color: #fff;
+    text-shadow: 0 1px 1px rgb(0 0 0 / 0.18);
   }
   .dagflow-node-compact .node-progress-compact .node-progress-value svg {
     width: 8px;
@@ -1652,7 +1704,10 @@
     color: rgb(217 119 6);
   }
   .dagflow-node-compact .node-quick-actions .node-footer-terminal {
-    color: rgb(124 58 237);
+    color: rgb(14 116 144);
+  }
+  .dark .dagflow-node-compact .node-quick-actions .node-footer-terminal {
+    color: rgb(34 211 238);
   }
   .dagflow-node-compact .node-quick-actions .node-footer-report {
     color: rgb(var(--color-accent));
@@ -1680,6 +1735,15 @@
     color: rgb(var(--color-accent));
     outline: none;
     transform: translateY(-1px);
+  }
+  .dagflow-node-compact .node-quick-actions .node-footer-terminal:hover,
+  .dagflow-node-compact .node-quick-actions .node-footer-terminal:focus-visible {
+    background: rgb(6 182 212 / 0.13);
+    color: rgb(14 116 144);
+  }
+  .dark .dagflow-node-compact .node-quick-actions .node-footer-terminal:hover,
+  .dark .dagflow-node-compact .node-quick-actions .node-footer-terminal:focus-visible {
+    color: rgb(103 232 249);
   }
   .dagflow-node-compact .node-quick-actions .node-footer-sensor:hover,
   .dagflow-node-compact .node-quick-actions .node-footer-sensor:focus-visible {
@@ -1763,6 +1827,36 @@
     @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs
            font-medium ring-1 ring-inset;
   }
+  .status-badge-running {
+    color: color-mix(in srgb, rgb(var(--color-node-running)) 78%, black);
+    background: rgb(var(--color-node-running) / 0.11);
+    border-color: rgb(var(--color-node-running) / 0.29);
+    --tw-ring-color: rgb(var(--color-node-running) / 0.29);
+  }
+  .dark .status-badge-running {
+    color: color-mix(in srgb, rgb(var(--color-node-running)) 82%, white);
+  }
+  .status-badge-cancelled {
+    color: rgb(var(--color-node-cancelled));
+    background: rgb(var(--color-node-cancelled) / 0.11);
+    border-color: rgb(var(--color-node-cancelled) / 0.28);
+    --tw-ring-color: rgb(var(--color-node-cancelled) / 0.28);
+  }
+  .status-text-running { color: color-mix(in srgb, rgb(var(--color-node-running)) 78%, black); }
+  .dark .status-text-running { color: color-mix(in srgb, rgb(var(--color-node-running)) 82%, white); }
+  .status-text-cancelled { color: rgb(var(--color-node-cancelled)); }
+  .status-action-blocked {
+    color: rgb(var(--ink-muted));
+    background: rgb(var(--ink-muted) / 0.08);
+    border-color: rgb(var(--ink-muted) / 0.25);
+  }
+  .status-dot-running,
+  .status-bar-running { background-color: rgb(var(--color-node-running)); }
+  .status-dot-running-pulse { background-color: rgb(var(--color-node-running) / 0.5); }
+  .status-dot-cancelled,
+  .status-bar-cancelled { background-color: rgb(var(--color-node-cancelled)); }
+  .status-ring-running { --tw-ring-color: rgb(var(--color-node-running) / 0.3); }
+  .status-ring-cancelled { --tw-ring-color: rgb(var(--color-node-cancelled) / 0.28); }
 
   /* ── Skeleton / shimmer ──────────────────────────────────────────────── */
   .skeleton {
@@ -1801,8 +1895,13 @@
       0 10px 22px -18px rgb(var(--color-accent) / 0.55);
   }
   .dark .nav-item.active {
-    background: rgb(var(--color-accent) / 0.09);
-    box-shadow: none;
+    background: linear-gradient(90deg, rgb(var(--color-accent) / 0.16), rgb(var(--bg-hover) / 0.42));
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.045) inset,
+      0 0 0 1px rgb(var(--color-accent) / 0.14) inset;
+  }
+  .dark .nav-item.active svg {
+    color: rgb(var(--color-accent));
   }
   .nav-item.active::before {
     content: "";
@@ -1927,24 +2026,44 @@
   .dagflow-canvas-sparse {
     background: linear-gradient(180deg, rgb(var(--flow-canvas)), rgb(var(--flow-canvas-alt)));
   }
+  html:not(.dark) .dagflow-canvas {
+    background:
+      radial-gradient(ellipse 80% 66% at 43% 19%, rgb(255 255 255 / 0.52), transparent 76%),
+      linear-gradient(165deg, rgb(var(--flow-canvas)), rgb(var(--flow-canvas-alt)));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.82),
+      inset 0 0 0 1px rgb(var(--line) / 0.82),
+      inset 0 -90px 150px -118px rgb(115 148 190 / 0.28);
+  }
+  html:not(.dark) .dagflow-canvas::before {
+    background:
+      linear-gradient(90deg, transparent 0%, rgb(255 255 255 / 0.085) 50%, transparent 100%),
+      radial-gradient(ellipse 82% 76% at 50% 48%, transparent 55%, rgb(99 132 171 / 0.09) 100%);
+  }
+  html:not(.dark) .dagflow-canvas::after {
+    box-shadow:
+      inset 0 0 0 1px rgb(var(--line) / 0.54),
+      inset 0 0 92px -70px rgb(110 144 186 / 0.25);
+  }
   .dark .dagflow-canvas {
     background:
-      radial-gradient(ellipse at 52% 46%, rgb(62 128 204 / 0.035), transparent 72%),
-      linear-gradient(180deg, rgb(var(--flow-canvas)) 0%, rgb(var(--flow-canvas-alt)) 100%);
+      radial-gradient(ellipse 78% 65% at 42% 16%, rgb(74 123 180 / 0.10), transparent 76%),
+      radial-gradient(ellipse 52% 58% at 94% 89%, rgb(27 114 132 / 0.075), transparent 82%),
+      linear-gradient(165deg, rgb(var(--flow-canvas)) 0%, rgb(var(--flow-canvas-alt)) 100%);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.055),
-      inset 0 0 0 1px rgb(var(--line-subtle) / 0.82),
-      inset 0 -110px 170px -128px rgb(0 0 0 / 0.82);
+      inset 0 1px 0 rgb(255 255 255 / 0.075),
+      inset 0 0 0 1px rgb(var(--line) / 0.62),
+      inset 0 -110px 170px -128px rgb(0 0 0 / 0.74);
   }
   .dark .dagflow-canvas::before {
     background:
-      linear-gradient(90deg, transparent 0%, rgb(111 168 232 / 0.018) 50%, transparent 100%),
-      radial-gradient(ellipse 82% 76% at 50% 47%, transparent 44%, rgb(0 6 16 / 0.27) 100%);
+      linear-gradient(90deg, transparent 0%, rgb(111 168 232 / 0.026) 50%, transparent 100%),
+      radial-gradient(ellipse 82% 76% at 50% 47%, transparent 52%, rgb(0 6 16 / 0.21) 100%);
   }
   .dark .dagflow-canvas::after {
     box-shadow:
-      inset 0 0 0 1px rgb(var(--line) / 0.34),
-      inset 0 0 110px -76px rgb(0 4 12 / 0.9);
+      inset 0 0 0 1px rgb(var(--line) / 0.54),
+      inset 0 0 110px -76px rgb(0 4 12 / 0.76);
   }
   .dark .dagflow-canvas-sparse {
     background: linear-gradient(180deg, rgb(var(--flow-canvas)), rgb(var(--flow-canvas-alt)));
@@ -1957,9 +2076,28 @@
       0 1px 0 rgb(255 255 255 / 0.05) inset,
       0 24px 58px -42px rgba(var(--shadow-rgb) / 0.58);
   }
+  html:not(.dark) .workflow-shell {
+    border-color: rgb(var(--line) / 0.96);
+    box-shadow:
+      0 1px 0 rgb(255 255 255) inset,
+      0 18px 42px -30px rgb(68 95 132 / 0.34);
+  }
+  .dark .workflow-shell {
+    border-color: rgb(var(--line) / 0.82);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.045) inset,
+      0 24px 60px -40px rgb(0 0 0 / 0.74);
+  }
 
   .orchestration-rail {
     background: rgb(var(--bg-sidebar));
+  }
+  html:not(.dark) .canvas-palette {
+    background: linear-gradient(180deg, rgb(246 249 253), rgb(239 245 252));
+    border-right-color: rgb(var(--line) / 0.98);
+    box-shadow:
+      1px 0 0 rgb(255 255 255 / 0.82) inset,
+      12px 0 26px -22px rgb(86 114 151 / 0.28);
   }
 
   .app-sidebar-expanded {
@@ -2046,6 +2184,13 @@
       1px 0 0 rgb(var(--line-subtle) / 0.82) inset,
       12px 0 32px -30px rgb(0 0 0 / 0.90);
   }
+  .dark .canvas-palette {
+    background: linear-gradient(180deg, rgb(23 37 56), rgb(17 29 46));
+    border-right-color: rgb(var(--line) / 0.82);
+    box-shadow:
+      1px 0 0 rgb(255 255 255 / 0.035) inset,
+      12px 0 28px -22px rgb(0 0 0 / 0.68);
+  }
   .orchestration-rail-collapsed {
     box-shadow:
       6px 0 24px -24px rgba(var(--shadow-rgb) / 0.58),
@@ -2060,18 +2205,50 @@
     @apply relative flex cursor-grab items-center gap-2 rounded-lg border border-line bg-bg-input px-2 py-1.5 text-xs font-semibold text-ink-secondary transition-all duration-150 hover:bg-bg-hover hover:text-ink-primary active:cursor-grabbing;
     background: rgb(var(--bg-panel));
   }
+  html:not(.dark) .node-library-card {
+    border-color: rgb(var(--line) / 0.96);
+    background: rgb(255 255 255 / 0.94);
+    box-shadow: 0 5px 14px -13px rgb(70 102 143 / 0.3);
+  }
+  html:not(.dark) .node-library-card:hover,
+  html:not(.dark) .node-library-card:focus-within {
+    background: rgb(249 252 255);
+    box-shadow: 0 7px 18px -14px rgb(70 102 143 / 0.36);
+  }
   .dark .node-library-card {
-    background: rgb(var(--bg-input) / 0.65);
-    border-color: rgb(var(--line) / 0.54);
-    box-shadow: 0 8px 18px -20px rgb(0 0 0 / 0.72);
+    background: rgb(34 50 72 / 0.9);
+    border-color: rgb(var(--line) / 0.72);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.035) inset,
+      0 8px 18px -20px rgb(0 0 0 / 0.72);
+  }
+  .dark .node-library-card:hover,
+  .dark .node-library-card:focus-within {
+    background: rgb(var(--bg-hover));
+    border-color: color-mix(in srgb, var(--node-color) 55%, rgb(var(--line)));
   }
 
   .orchestration-topbar {
-    @apply flex min-h-11 shrink-0 items-center justify-between gap-2.5 border-b bg-bg-panel/95 px-3 py-0.5;
+    @apply flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b bg-bg-panel/95 px-3 py-1;
     border-color: rgb(var(--line) / 0.58);
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
   }
+  html:not(.dark) .orchestration-topbar {
+    background: linear-gradient(180deg, rgb(255 255 255 / 0.99), rgb(247 251 255 / 0.99));
+    border-color: rgb(var(--line) / 0.94);
+    box-shadow: 0 1px 0 rgb(255 255 255) inset;
+  }
+  .dark .orchestration-topbar {
+    background: linear-gradient(180deg, rgb(37 52 73 / 0.98), rgb(27 41 61 / 0.98));
+    border-color: rgb(var(--line) / 0.83);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.055) inset;
+  }
+  .orchestration-topbar .canvas-editor-identity { flex: 0 0 auto; }
+  .orchestration-topbar .canvas-editor-actions { display: contents; }
+  .orchestration-topbar .flow-mission-control { margin-left: 6px; }
+  .orchestration-topbar .canvas-focus-button { margin-left: auto; }
+  .orchestration-topbar .canvas-responsive-commands { order: 3; flex: 0 0 100%; }
   .workflow-shell { container-type: inline-size; container-name: canvas-shell; }
   .canvas-actions-popover {
     position: fixed;
@@ -2091,25 +2268,37 @@
   .canvas-actions-popover .command-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .canvas-primary-icons .command-btn > span { display: none; }
   @container canvas-shell (max-width: 1350px) {
-    .orchestration-topbar:has(.flow-mission-control) .canvas-editor-identity > div:last-child { display: none; }
     .canvas-focus-label { display: none; }
     .orchestration-topbar .flow-mission-control {
-      min-width: 330px;
-      grid-template-columns: minmax(100px, auto) minmax(64px, 1fr) auto auto;
-      gap: 6px;
+      min-width: 430px;
+      grid-template-columns: minmax(110px, auto) minmax(140px, 1fr) auto auto;
+      gap: 13px;
     }
   }
   @container canvas-shell (max-width: 850px) {
     .orchestration-topbar .flow-mission-control {
-      min-width: 250px;
-      grid-template-columns: minmax(90px, auto) auto auto;
+      min-width: 350px;
+      grid-template-columns: minmax(100px, auto) minmax(105px, 1fr) auto auto;
     }
-    .orchestration-topbar .flow-mission-progress { display: none; }
   }
   @container canvas-shell (max-width: 620px) {
-    .canvas-editor-identity { display: none; }
-    .canvas-editor-actions { flex-wrap: wrap; }
-    .orchestration-topbar .flow-mission-control { flex-basis: 100%; max-width: none; }
+    .orchestration-topbar .flow-mission-control {
+      order: 2;
+      flex-basis: 100%;
+      min-width: 0;
+      max-width: none;
+      margin-left: 0;
+    }
+  }
+  @container canvas-shell (max-width: 470px) {
+    .orchestration-topbar .flow-mission-control {
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 7px;
+    }
+    .orchestration-topbar .flow-mission-progress {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
   }
 
   .brand-chip {
@@ -2496,6 +2685,23 @@
 .dark .react-flow__edge.animated .react-flow__edge-path {
   opacity: 1;
 }
+.react-flow__edge.is-insertion-target,
+.dagflow-canvas-overview .react-flow__edge.is-insertion-target {
+  opacity: 1;
+}
+.react-flow__edge.is-insertion-target .react-flow__edge-path,
+.dark .react-flow__edge.is-insertion-target .react-flow__edge-path {
+  stroke: rgb(var(--color-accent)) !important;
+  stroke-width: 5 !important;
+  opacity: 1;
+  filter: drop-shadow(0 0 5px rgb(var(--color-accent) / 0.8));
+}
+.react-flow__edge.is-insertion-target .dagflow-edge-activity {
+  opacity: 0.2;
+}
+.react-flow__edgelabel-renderer:has(.dagflow-edge-insert-indicator) {
+  z-index: 20;
+}
 .react-flow__edge.animated path {
   stroke-dasharray: 6 4;
   animation: dashdraw 0.5s linear infinite;
@@ -2801,15 +3007,15 @@
   display: flex;
   min-height: 30px;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   border: 1px solid rgb(var(--line) / 0.68);
   border-radius: 10px;
   background: rgb(var(--bg-panel) / 0.96);
-  padding: 4px 7px;
+  padding: 4px 9px;
   color: rgb(var(--ink-secondary));
-  font-size: 9.5px;
-  font-weight: 680;
-  letter-spacing: 0.005em;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
   line-height: 1.15;
   box-shadow:
     0 1px 0 rgb(255 255 255 / 0.05) inset,
@@ -2821,7 +3027,8 @@
 .canvas-status-hud > span:not(.canvas-status-hud-divider) {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .canvas-status-hud > span:not(.canvas-status-hud-divider)::before {
@@ -2851,6 +3058,7 @@
 .canvas-status-hud .is-failed { color: rgb(var(--color-node-error)); }
 .canvas-status-hud .is-success { color: rgb(var(--color-node-success)); }
 .canvas-status-hud .is-pending { color: rgb(var(--ink-muted)); }
+.canvas-status-hud .is-pending::before { opacity: 0.68; }
 .canvas-status-hud-action {
   display: inline-flex;
   min-height: 22px;
@@ -2870,7 +3078,11 @@
 .canvas-status-hud-action:hover,
 .canvas-status-hud-action:focus-visible {
   color: rgb(var(--color-accent));
-  outline: none;
+}
+.canvas-status-hud-action:focus-visible {
+  outline: 2px solid rgb(var(--color-accent) / 0.7);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .dagflow-canvas-work .canvas-status-hud {
   opacity: 1;
@@ -3005,11 +3217,14 @@
     0 1px 2px rgb(var(--flow-canvas-alt)),
     0 0 14px rgb(var(--flow-canvas-alt) / 0.82);
 }
-.dagflow-canvas-overview .react-flow__edge:not(.is-route-highlighted):not(.is-execution-active) {
+.dagflow-canvas-overview .react-flow__edge:not(.is-route-highlighted):not(.is-execution-active):not(.is-insertion-target) {
   opacity: 0.58;
 }
 .dagflow-canvas-overview .react-flow__edge.is-route-secondary {
   opacity: 0.24;
+}
+.dagflow-canvas-overview .react-flow__edge.is-insertion-target {
+  opacity: 1;
 }
 .dagflow-canvas-overview .react-flow__edge.is-route-highlighted .react-flow__edge-path,
 .dagflow-canvas-overview .react-flow__edge.is-execution-active .react-flow__edge-path {
@@ -3033,6 +3248,20 @@
       rgb(var(--bg-panel)) 0%,
       rgb(var(--bg-panel) / 0.96) 100%
     );
+}
+html:not(.dark) .dagflow-node {
+  border-color: rgb(var(--line-strong) / 0.69);
+  box-shadow:
+    0 1px 0 rgb(255 255 255) inset,
+    0 9px 22px -14px rgb(65 95 133 / 0.3);
+}
+html:not(.dark) .dagflow-node.dagflow-node-compact {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--node-family-color) 4%, white) 0%,
+    rgb(255 255 255) 50%,
+    rgb(249 252 255) 100%
+  );
 }
 .dagflow-canvas .node-title,
 .dagflow-canvas .node-title-compact,
@@ -3059,13 +3288,34 @@
     0 0 18px -13px rgb(var(--color-node-error) / 0.68),
     0 10px 24px -23px rgba(var(--shadow-rgb) / 0.42);
 }
+html:not(.dark) .dagflow-node.is-success {
+  box-shadow:
+    0 1px 0 rgb(255 255 255) inset,
+    0 0 0 1px rgb(var(--color-node-success) / 0.29),
+    0 9px 22px -14px rgb(65 95 133 / 0.3);
+}
+html:not(.dark) .dagflow-node.is-error {
+  box-shadow:
+    0 1px 0 rgb(255 255 255) inset,
+    0 0 0 1px rgb(var(--color-node-error) / 0.39),
+    0 9px 22px -14px rgb(65 95 133 / 0.3);
+}
 .dark .dagflow-node {
-  background: rgb(var(--bg-panel));
-  border-color: rgb(var(--line) / 0.56);
+  background: linear-gradient(155deg, rgb(39 56 79), rgb(30 45 66));
+  border-color: rgb(var(--line-strong) / 0.67);
   color: rgb(var(--ink-primary));
   box-shadow:
-    0 1px 0 rgb(255 255 255 / 0.055) inset,
-    0 9px 22px -22px rgb(0 0 0 / 0.58);
+    0 1px 0 rgb(255 255 255 / 0.10) inset,
+    0 10px 24px -15px rgb(0 0 0 / 0.64),
+    0 0 0 1px rgb(106 142 179 / 0.065);
+}
+.dark .dagflow-node.dagflow-node-compact {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--node-family-color) 11%, rgb(39 56 79)) 0%,
+    rgb(32 47 68) 48%,
+    rgb(29 43 63) 100%
+  );
 }
 .dark .dagflow-node .node-title {
   color: rgb(var(--ink-primary));
@@ -3076,14 +3326,64 @@
 }
 .dark .dagflow-node.is-success {
   box-shadow:
-    0 0 0 1px rgb(var(--color-node-success) / 0.18),
-    0 9px 22px -22px rgb(0 0 0 / 0.58);
+    0 1px 0 rgb(255 255 255 / 0.10) inset,
+    0 0 0 1px rgb(var(--color-node-success) / 0.26),
+    0 10px 24px -15px rgb(0 0 0 / 0.64);
 }
 .dark .dagflow-node.is-error {
   box-shadow:
-    0 0 0 1px rgb(var(--color-node-error) / 0.34),
-    0 0 14px -13px rgb(var(--color-node-error) / 0.42),
-    0 9px 22px -22px rgb(0 0 0 / 0.58);
+    0 1px 0 rgb(255 255 255 / 0.10) inset,
+    0 0 0 1px rgb(var(--color-node-error) / 0.42),
+    0 0 18px -14px rgb(var(--color-node-error) / 0.48),
+    0 10px 24px -15px rgb(0 0 0 / 0.64);
+}
+/* Only active nodes receive the perimeter cue; the node's size and content stay untouched. */
+@property --dagflow-running-edge-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+.dagflow-node.is-running::before,
+.dagflow-node.is-running::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  border-radius: inherit;
+}
+.dagflow-node.is-running::before {
+  inset: -1px;
+  border: 1px solid rgb(var(--color-node-running) / 0.5);
+  box-shadow: 0 0 12px -7px rgb(var(--color-node-running) / 0.5);
+}
+.dagflow-node.is-running::after {
+  --dagflow-running-edge-peak: 190 91 26;
+  inset: -3px;
+  padding: 3px;
+  background: conic-gradient(
+    from var(--dagflow-running-edge-angle),
+    transparent 0deg 284deg,
+    rgb(var(--color-node-running) / 0.18) 307deg,
+    rgb(var(--color-node-running) / 0.88) 337deg,
+    rgb(var(--dagflow-running-edge-peak)) 349deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  filter:
+    drop-shadow(0 0 5px rgb(var(--dagflow-running-edge-peak) / 0.82))
+    drop-shadow(0 0 10px rgb(var(--color-node-running) / 0.38));
+  animation: dagflow-running-edge 2.6s linear infinite;
+}
+.dark .dagflow-node.is-running::after {
+  --dagflow-running-edge-peak: 255 190 99;
+}
+@keyframes dagflow-running-edge {
+  to { --dagflow-running-edge-angle: 360deg; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dagflow-node.is-running::after { animation: none; opacity: 0.55; }
 }
 html[data-density="compact"] .dagflow-node {
   transform-origin: center;
@@ -3252,11 +3552,11 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
 .flow-mission-control {
   --mission-tone: rgb(var(--ink-muted));
   display: grid;
-  min-width: 470px;
-  max-width: 680px;
-  grid-template-columns: minmax(112px, auto) minmax(116px, 1fr) minmax(74px, auto) minmax(92px, auto);
+  min-width: 560px;
+  max-width: 750px;
+  grid-template-columns: minmax(145px, auto) minmax(190px, 1fr) minmax(74px, auto) minmax(80px, auto);
   align-items: center;
-  gap: 11px;
+  gap: 17px;
   border: 1px solid rgb(var(--line) / 0.74);
   border-radius: 10px;
   background: rgb(var(--bg-panel) / 0.82);
@@ -3268,13 +3568,18 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
 .flow-mission-control.is-running {
   --mission-tone: rgb(var(--color-node-running));
 }
+.flow-mission-control.is-pending {
+  --mission-tone: rgb(var(--ink-muted));
+}
 .flow-mission-control.is-success {
   --mission-tone: rgb(var(--color-node-success));
 }
 .flow-mission-control.is-failed {
   --mission-tone: rgb(var(--color-node-error));
 }
-.flow-mission-control.is-cancelled,
+.flow-mission-control.is-cancelled {
+  --mission-tone: rgb(var(--color-node-cancelled));
+}
 .flow-mission-control.is-paused {
   --mission-tone: rgb(var(--ink-muted));
 }
@@ -3284,8 +3589,8 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   align-items: center;
   gap: 5px;
   color: var(--mission-tone);
-  font-size: 10.5px;
-  font-weight: 850;
+  font-size: 11px;
+  font-weight: 800;
 }
 .flow-mission-status-icon {
   display: inline-flex;
@@ -3302,12 +3607,9 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   height: 12px;
   stroke-width: 2.4;
 }
-.flow-mission-control.is-running .flow-mission-status-icon svg {
-  animation: node-running-icon-pulse 1.15s ease-in-out infinite;
-}
 .flow-mission-concurrency {
   appearance: none;
-  color: inherit;
+  color: rgb(var(--ink-muted));
   font-family: inherit;
   flex: 0 0 auto;
   display: inline-flex;
@@ -3315,11 +3617,11 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   align-items: center;
   justify-content: center;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--mission-tone) 24%, transparent);
-  background: color-mix(in srgb, var(--mission-tone) 14%, transparent);
-  padding: 2px 8px;
-  font-size: 11.5px;
-  font-weight: 900;
+  border: 1px solid rgb(var(--line) / 0.82);
+  background: rgb(var(--bg-hover) / 0.55);
+  padding: 2px 7px;
+  font-size: 9.5px;
+  font-weight: 750;
   line-height: 1.2;
   letter-spacing: 0.01em;
   white-space: nowrap;
@@ -3449,6 +3751,9 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
 .flow-mission-execution-dot.is-running {
   background: rgb(var(--color-node-running));
 }
+.flow-mission-execution-dot.is-cancelled {
+  background: rgb(var(--color-node-cancelled));
+}
 .flow-mission-execution-dot.is-success {
   background: rgb(var(--color-node-success));
 }
@@ -3474,6 +3779,14 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   font-weight: 800;
   text-transform: uppercase;
 }
+.flow-mission-progress-percent {
+  color: var(--mission-tone);
+  font-size: 12px;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  line-height: 1;
+}
 .flow-mission-progress-track {
   height: 5px;
   overflow: hidden;
@@ -3485,20 +3798,11 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   height: 100%;
   border-radius: inherit;
   background: var(--mission-tone);
-  transition: width 180ms linear;
-}
-.flow-mission-control.is-running .flow-mission-progress-track span {
-  background-image: repeating-linear-gradient(
-    115deg,
-    rgb(255 255 255 / 0.22) 0 5px,
-    transparent 5px 10px
-  );
-  background-size: 18px 100%;
-  animation: flow-mission-progress-stripes 700ms linear infinite;
+  transition: width 200ms ease-out;
 }
 .flow-mission-metric {
   min-width: 70px;
-  border-left: 1px solid rgb(var(--line) / 0.62);
+  border-left: 1px solid rgb(var(--line) / 0.34);
   padding-left: 10px;
 }
 .flow-mission-metric > span {
@@ -3520,6 +3824,7 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   font-size: 12.5px;
   font-weight: 850;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .flow-mission-metric svg {
   width: 12.5px;
@@ -3527,24 +3832,16 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
 }
 @media (max-width: 1500px) {
   .flow-mission-control {
-    min-width: 400px;
-    grid-template-columns: minmax(98px, auto) minmax(88px, 1fr) minmax(68px, auto) minmax(82px, auto);
-    gap: 7px;
+    min-width: 490px;
+    grid-template-columns: minmax(125px, auto) minmax(155px, 1fr) minmax(68px, auto) minmax(70px, auto);
+    gap: 14px;
   }
 }
 @media (max-width: 980px) {
   .flow-mission-control {
-    min-width: 286px;
-    grid-template-columns: minmax(96px, auto) minmax(70px, auto) minmax(82px, auto);
+    min-width: 350px;
+    grid-template-columns: minmax(100px, auto) minmax(105px, 1fr) auto auto;
   }
-  .flow-mission-progress {
-    display: none;
-  }
-}
-
-@keyframes flow-mission-progress-stripes {
-  from { background-position-x: 0; }
-  to { background-position-x: 18px; }
 }
 
 @keyframes flow-mission-menu-enter {

@@ -76,6 +76,7 @@ def run_subprocess(
     timeout: Optional[int] = None,
     on_line: Optional[LogFn] = None,
     cancel_event: Optional[threading.Event] = None,
+    log_command: bool = True,
 ) -> int:
     """Run `cmd` and stream its output to `on_line`. Returns the exit code.
 
@@ -124,7 +125,7 @@ def run_subprocess(
             delivered += 1
         return delivered
 
-    if on_line:
+    if on_line and log_command:
         _log("system", f"[dagflow] $ {' '.join(cmd)}")
         if cwd:
             _log("system", f"[dagflow] cwd: {cwd}")
@@ -199,6 +200,7 @@ def run_subprocess(
     def _terminal_reader(stream: BinaryIO, name: str) -> None:
         nonlocal last_output_at
         decoder = codecs.getincrementaldecoder(stdio_encoding)(errors="replace")
+        reader_lock = threading.Lock()
         buffer = ""
         recent = ""
         skip_prompt_padding = False
@@ -208,6 +210,8 @@ def run_subprocess(
         last_partial_at = 0.0
         replace_mode = False
         pending_cr = False
+        partial_timer: Optional[threading.Timer] = None
+        partial_due_at = 0.0
 
         def _emit(line: str, *, replace: bool = False, force: bool = False) -> None:
             nonlocal last_replace_line, last_replace_at
@@ -251,6 +255,34 @@ def run_subprocess(
             _emit(buffer, replace=partial_visible, force=force)
             partial_visible = True
             last_partial_at = now
+
+        def _flush_partial_when_idle() -> None:
+            nonlocal partial_timer
+            with reader_lock:
+                if not buffer or pending_cr:
+                    partial_timer = None
+                    return
+                remaining = partial_due_at - time.monotonic()
+                if remaining > 0:
+                    partial_timer = threading.Timer(remaining, _flush_partial_when_idle)
+                    partial_timer.daemon = True
+                    partial_timer.start()
+                    return
+                partial_timer = None
+                _emit_partial(force=True)
+
+        def _schedule_partial() -> None:
+            nonlocal partial_timer, partial_due_at
+            if not buffer or pending_cr or buffer.lstrip().startswith("::dagflow:"):
+                return
+            # A Python print can reach the pipe in several tiny writes when
+            # unbuffered. Wait for a brief idle period before painting an
+            # incomplete row; complete lines remain atomic in persisted logs.
+            partial_due_at = time.monotonic() + _PARTIAL_LINE_FLUSH_SECONDS
+            if partial_timer is None:
+                partial_timer = threading.Timer(_PARTIAL_LINE_FLUSH_SECONDS, _flush_partial_when_idle)
+                partial_timer.daemon = True
+                partial_timer.start()
 
         def _consume(text: str) -> None:
             nonlocal buffer, recent, skip_prompt_padding, replace_mode, pending_cr
@@ -306,7 +338,7 @@ def run_subprocess(
                     skip_prompt_padding = True
                     _send_stdin("[dagflow] Secret Vault password sent to process prompt")
 
-            _emit_partial()
+            _schedule_partial()
 
         try:
             while True:
@@ -314,19 +346,25 @@ def run_subprocess(
                 if not chunk:
                     break
                 last_output_at = time.monotonic()
-                _consume(decoder.decode(chunk, final=False))
-            _consume(decoder.decode(b"", final=True))
-            if pending_cr:
-                pending_cr = False
+                with reader_lock:
+                    _consume(decoder.decode(chunk, final=False))
+            with reader_lock:
+                _consume(decoder.decode(b"", final=True))
+                if partial_timer is not None:
+                    partial_timer.cancel()
+                    partial_timer = None
+                if pending_cr:
+                    pending_cr = False
+                    if buffer:
+                        final_replace = replace_mode or partial_visible
+                        _emit(buffer, replace=final_replace, force=final_replace)
+                    buffer = ""
+                    recent = ""
+                    replace_mode = False
                 if buffer:
                     final_replace = replace_mode or partial_visible
                     _emit(buffer, replace=final_replace, force=final_replace)
-                buffer = ""
-                recent = ""
-                replace_mode = False
-            if buffer:
-                final_replace = replace_mode or partial_visible
-                _emit(buffer, replace=final_replace, force=final_replace)
+                    buffer = ""
         finally:
             try:
                 stream.close()

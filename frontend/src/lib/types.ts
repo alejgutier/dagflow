@@ -1293,6 +1293,18 @@ export interface NodeExecution {
   loop_total?: number | null;
   loop_label?: string | null;
   loop_active?: boolean;
+  quality_progress?: {
+    completed: number;
+    total: number;
+    table_index?: number;
+    table_total?: number;
+    table_name?: string;
+    checks_completed?: number;
+    checks_total?: number;
+    period_index?: number;
+    period_total?: number;
+    period_label?: string;
+  } | null;
   visual_status?: NodeVisualStatus | string | null;
   queued_at?: string | null;
   started_at: string | null;

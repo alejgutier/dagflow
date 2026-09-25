@@ -18,6 +18,9 @@ pasando por las buenas prácticas de Query LZ: IF, sin CASE ni subconsultas.
 Cada perfil se calcula una vez por período y bloque. Solo permanecen el
 perfil actual y el previo en memoria; el consolidado está limitado a 250.000
 resultados y el presupuesto a 2.000 consultas de agregación por ejecución.
+Dentro de cada bloque, las métricas que comparten denominador reutilizan el
+mismo agregado SQL. Esto permite agrupar más controles en una consulta sin
+superar los límites de expresiones ni de tamaño del SQL.
 No se reutilizan perfiles de otras ejecuciones en modo rango. Los cambios
 usan el período inmediatamente anterior dentro del rango; el primero es
 informativo para cambios y evaluable para umbrales absolutos. Un hueco rompe
@@ -62,6 +65,9 @@ WHERE `ingestion_year` = 2026 AND `ingestion_month` = 8
 ```
 
 Dagflow calcula porcentajes y diferencias sobre esa única fila de agregados.
+La acción **Queries** del menú contextual muestra el SQL registrado para la
+ejecución de ese nodo, con opción de copiar cada consulta. Incluye también las
+consultas de metadatos y conserva la traza si la corrida falla o se cancela.
 La nulidad usa todos los registros; ceros/negativos/rangos/categorías usan los
 valores no nulos. NDV es aproximado, no una certificación de unicidad.
 
