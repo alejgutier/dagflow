@@ -4098,7 +4098,7 @@ HARBOR_OPERATIONS = {
 }
 HARBOR_MIGRATION_OPERATIONS = {"migrate_to_cdp", "migrate_to_onprem"}
 HARBOR_DOWNLOAD_OPERATIONS = {"download_onprem", "download_cdp"}
-HARBOR_PASSWORD_OPERATIONS = HARBOR_MIGRATION_OPERATIONS | {"download_onprem"}
+HARBOR_PASSWORD_OPERATIONS = HARBOR_MIGRATION_OPERATIONS | HARBOR_DOWNLOAD_OPERATIONS
 HARBOR_OPERATION_LABELS = {
     "migrate_to_cdp": "OnPremise -> CDP",
     "migrate_to_onprem": "CDP -> OnPremise",

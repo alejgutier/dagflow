@@ -401,8 +401,8 @@ export function Dashboard() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link to="/workflows" className="btn-primary">
-              <CirclePlus className="h-4 w-4" />
+            <Link to="/workflows" className="new-entity-btn">
+              <CirclePlus aria-hidden="true" />
               {tr("Nuevo flujo", "New workflow")}
             </Link>
             <Link to="/executions" className="btn-secondary">

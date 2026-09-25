@@ -522,8 +522,8 @@ export function ConnectionsList() {
               <Activity className="h-4 w-4" />
               {healthChecks.isPending ? "Verificando..." : "Health checks"}
             </button>
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
               <T es={"Nueva conexión"} en={"New connection"} />
             </button>
           </div>
@@ -541,8 +541,8 @@ export function ConnectionsList() {
           title={tr("Sin conexiones todavía", "No connections yet")}
           description={tr("Crea conexiones Impala ODBC para simplificar tus nodos Query LZ y Harbor.", "Create Impala ODBC connections to simplify your Query LZ and Harbor nodes.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear conexión"} en={"Create connection"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear conexión"} en={"Create connection"} />
             </button>
           }
         />

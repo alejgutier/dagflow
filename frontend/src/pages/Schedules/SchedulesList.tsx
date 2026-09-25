@@ -768,11 +768,11 @@ export function SchedulesList() {
               </button>
             </div>
             <button
-              className="btn-primary"
+              className="new-entity-btn"
               onClick={() => setCreating(true)}
               disabled={(workflows.data ?? []).length === 0}
             >
-              <Plus className="h-4 w-4" /> <T es={"Nueva calendarización"} en={"New scheduling"} />
+              <Plus aria-hidden="true" /> <T es={"Nueva calendarización"} en={"New scheduling"} />
             </button>
           </div>
         }
@@ -809,8 +809,8 @@ export function SchedulesList() {
           }
           action={
             (workflows.data ?? []).length > 0 ? (
-              <button className="btn-primary" onClick={() => setCreating(true)}>
-                <Plus className="h-4 w-4" /> <T es={"Crear"} en={"Create"} />
+              <button className="new-entity-btn" onClick={() => setCreating(true)}>
+                <Plus aria-hidden="true" /> <T es={"Crear"} en={"Create"} />
               </button>
             ) : null
           }

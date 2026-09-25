@@ -168,8 +168,8 @@ export function VariablesList() {
         title={tr("Variables", "Variables")}
         subtitle={tr("Valores no secretos reutilizables con ***nombre. Loop Start crea ***loop.item, ***loop.index, ***loop.total y, en fechas, ***loop.year, ***loop.month y ***loop.day.", "Reusable non-secret values ​​with ***name. Loop Start creates ***loop.item, ***loop.index, ***loop.total, and dates ***loop.year, ***loop.month, and ***loop.day.")}
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" /> <T es={"Nueva variable"} en={"New variable"} />
+          <button className="new-entity-btn" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" /> <T es={"Nueva variable"} en={"New variable"} />
           </button>
         }
       />
@@ -179,8 +179,8 @@ export function VariablesList() {
           title={tr("Sin variables", "No variables")}
           description={tr("Crea variables para parametrizar rutas, ambientes, tablas o flags sin editar cada nodo.", "Create variables to parameterize routes, environments, tables or flags without editing each node.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear variable"} en={"Create variable"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear variable"} en={"Create variable"} />
             </button>
           }
         />

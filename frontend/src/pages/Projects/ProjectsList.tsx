@@ -252,8 +252,8 @@ export function ProjectsList() {
         actions={
           <>
             <ViewModeToggle value={viewMode} onChange={setViewMode} />
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
               <T es={"Nuevo proyecto"} en={"New project"} />
             </button>
           </>
@@ -271,8 +271,8 @@ export function ProjectsList() {
           title={tr("Sin proyectos todavía", "No projects yet")}
           description={tr("Registra un proyecto local o un repo de Azure DevOps para empezar.", "Register a local project or Azure DevOps repo to get started.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear el primero"} en={"Create the first"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear el primero"} en={"Create the first"} />
             </button>
           }
         />

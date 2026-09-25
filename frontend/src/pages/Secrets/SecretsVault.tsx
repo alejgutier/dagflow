@@ -248,8 +248,8 @@ export function SecretsVault() {
           "Centralize sensitive credentials without exposing them again on screen.",
         )}
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" />
+          <button className="new-entity-btn" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" />
             {text("Nuevo secreto", "New secret")}
           </button>
         }
@@ -285,8 +285,8 @@ export function SecretsVault() {
             "Store tokens, client secrets, or keys that connections and nodes will use later.",
           )}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> {text(tr("Crear secreto", "Create secret"), "Create secret")}
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> {text(tr("Crear secreto", "Create secret"), "Create secret")}
             </button>
           }
         />

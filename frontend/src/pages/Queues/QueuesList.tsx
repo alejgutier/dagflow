@@ -171,8 +171,8 @@ export function QueuesList() {
         title={tr("Colas / workers", "Queues / workers")}
         subtitle={tr("Rutas de ejecución para nodos con concurrencia dedicada.", "Execution paths for nodes with dedicated concurrency.")}
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="h-4 w-4" /> <T es={"Nueva queue"} en={"New queue"} />
+          <button className="new-entity-btn" onClick={() => setCreating(true)}>
+            <Plus aria-hidden="true" /> <T es={"Nueva queue"} en={"New queue"} />
           </button>
         }
       />
@@ -182,8 +182,8 @@ export function QueuesList() {
           title={tr("Sin queues", "Without queues")}
           description={tr("Crea queues para enrutar nodos a workers dedicados por tipo de carga.", "Create queues to route nodes to dedicated workers by load type.")}
           action={
-            <button className="btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="h-4 w-4" /> <T es={"Crear queue"} en={"Create queue"} />
+            <button className="new-entity-btn" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" /> <T es={"Crear queue"} en={"Create queue"} />
             </button>
           }
         />

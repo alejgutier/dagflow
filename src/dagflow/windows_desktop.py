@@ -20,7 +20,7 @@ from typing import Callable
 from ._version import get_versions
 
 
-DAGFLOW_DESKTOP_RELEASE_DATE = "18 de septiembre de 2026"
+DAGFLOW_DESKTOP_RELEASE_DATE = "25 de septiembre de 2026"
 
 
 def desktop_release_label() -> str:
@@ -166,7 +166,7 @@ class WindowsTray:
             self._phase = phase
         self._post(self.WM_STATUS)
 
-    def mark_ready(self, detail: str = "Motor local activo; Dagflow seguirá disponible en segundo plano.") -> None:
+    def mark_ready(self, detail: str = "Motor local activo · Disponible en segundo plano") -> None:
         self.update_status("Dagflow está listo", detail, phase="ready")
 
     def show_error(self, detail: str) -> None:
@@ -220,6 +220,7 @@ class WindowsTray:
             shell32 = ctypes.WinDLL("shell32", use_last_error=True)
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+            msimg32 = ctypes.WinDLL("msimg32", use_last_error=True)
 
             try:
                 user32.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
@@ -274,6 +275,32 @@ class WindowsTray:
                     ("bmBits", ctypes.c_void_p),
                 )
 
+            class DRAWITEMSTRUCT(ctypes.Structure):
+                _fields_ = (
+                    ("CtlType", wintypes.UINT),
+                    ("CtlID", wintypes.UINT),
+                    ("itemID", wintypes.UINT),
+                    ("itemAction", wintypes.UINT),
+                    ("itemState", wintypes.UINT),
+                    ("hwndItem", wintypes.HWND),
+                    ("hDC", wintypes.HDC),
+                    ("rcItem", wintypes.RECT),
+                    ("itemData", ctypes.c_size_t),
+                )
+
+            class TRIVERTEX(ctypes.Structure):
+                _fields_ = (
+                    ("x", wintypes.LONG),
+                    ("y", wintypes.LONG),
+                    ("Red", wintypes.WORD),
+                    ("Green", wintypes.WORD),
+                    ("Blue", wintypes.WORD),
+                    ("Alpha", wintypes.WORD),
+                )
+
+            class GRADIENT_RECT(ctypes.Structure):
+                _fields_ = (("UpperLeft", wintypes.ULONG), ("LowerRight", wintypes.ULONG))
+
             class GUID(ctypes.Structure):
                 _fields_ = (
                     ("Data1", wintypes.DWORD),
@@ -308,6 +335,7 @@ class WindowsTray:
             WM_DESTROY = 0x0002
             WM_TIMER = 0x0113
             WM_COMMAND = 0x0111
+            WM_DRAWITEM = 0x002B
             WM_CTLCOLOREDIT = 0x0133
             WM_SETFONT = 0x0030
             WM_LBUTTONUP = 0x0202
@@ -325,11 +353,13 @@ class WindowsTray:
             WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX = 0x00C00000, 0x00080000, 0x00020000
             WS_CHILD, WS_VISIBLE, WS_TABSTOP = 0x40000000, 0x10000000, 0x00010000
             WS_EX_APPWINDOW, WS_EX_CLIENTEDGE = 0x00040000, 0x00000200
-            BS_PUSHBUTTON = 0x00000000
+            BS_OWNERDRAW = 0x0000000B
             ES_CENTER, ES_AUTOHSCROLL, ES_NUMBER = 0x0001, 0x0080, 0x2000
             EM_SETLIMITTEXT = 0x00C5
             IMAGE_BITMAP, LR_LOADFROMFILE, LR_CREATEDIBSECTION = 0, 0x0010, 0x2000
+            DT_CENTER, DT_VCENTER = 0x1, 0x4
             DT_SINGLELINE, DT_END_ELLIPSIS, TRANSPARENT = 0x20, 0x8000, 1
+            ODS_SELECTED, ODS_FOCUS, ODS_HOTLIGHT = 0x0001, 0x0010, 0x0040
             SRCCOPY, HALFTONE = 0x00CC0020, 4
             CLIENT_WIDTH, IMAGE_HEIGHT, CLIENT_HEIGHT = 840, 560, 722
 
@@ -551,8 +581,50 @@ class WindowsTray:
             gdi32.SetBkColor.restype = wintypes.DWORD
             gdi32.SetTextColor.argtypes = (wintypes.HDC, wintypes.DWORD)
             gdi32.SetTextColor.restype = wintypes.DWORD
+            gdi32.CreatePen.argtypes = (ctypes.c_int, ctypes.c_int, wintypes.DWORD)
+            gdi32.CreatePen.restype = wintypes.HANDLE
+            gdi32.RoundRect.argtypes = (
+                wintypes.HDC,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+            )
+            gdi32.RoundRect.restype = wintypes.BOOL
+            gdi32.CreateRoundRectRgn.argtypes = (
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+            )
+            gdi32.CreateRoundRectRgn.restype = wintypes.HANDLE
+            gdi32.SaveDC.argtypes = (wintypes.HDC,)
+            gdi32.SaveDC.restype = ctypes.c_int
+            gdi32.RestoreDC.argtypes = (wintypes.HDC, ctypes.c_int)
+            gdi32.RestoreDC.restype = wintypes.BOOL
+            gdi32.SelectClipRgn.argtypes = (wintypes.HDC, wintypes.HANDLE)
+            gdi32.SelectClipRgn.restype = ctypes.c_int
+            gdi32.MoveToEx.argtypes = (
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.POINTER(wintypes.POINT)
+            )
+            gdi32.MoveToEx.restype = wintypes.BOOL
+            gdi32.LineTo.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int)
+            gdi32.LineTo.restype = wintypes.BOOL
             gdi32.DeleteObject.argtypes = (wintypes.HANDLE,)
             gdi32.DeleteObject.restype = wintypes.BOOL
+            msimg32.GradientFill.argtypes = (
+                wintypes.HDC,
+                ctypes.POINTER(TRIVERTEX),
+                wintypes.ULONG,
+                ctypes.POINTER(GRADIENT_RECT),
+                wintypes.ULONG,
+                wintypes.ULONG,
+            )
+            msimg32.GradientFill.restype = wintypes.BOOL
             kernel32.GetModuleHandleW.restype = wintypes.HMODULE
             kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
 
@@ -587,12 +659,27 @@ class WindowsTray:
                     bitmap_size = (int(bitmap.bmWidth), int(bitmap.bmHeight))
 
             background_brush = gdi32.CreateSolidBrush(colorref(6, 8, 12))
-            footer_brush = gdi32.CreateSolidBrush(colorref(10, 13, 18))
-            track_brush = gdi32.CreateSolidBrush(colorref(38, 45, 56))
+            footer_brush = gdi32.CreateSolidBrush(colorref(14, 19, 25))
+            divider_brush = gdi32.CreateSolidBrush(colorref(48, 55, 63))
+            footer_accent_brush = gdi32.CreateSolidBrush(colorref(155, 91, 43))
             starting_brush = gdi32.CreateSolidBrush(colorref(249, 115, 22))
-            ready_brush = gdi32.CreateSolidBrush(colorref(16, 185, 129))
             error_brush = gdi32.CreateSolidBrush(colorref(239, 68, 68))
-            port_edit_brush = gdi32.CreateSolidBrush(colorref(17, 24, 39))
+            port_edit_brush = gdi32.CreateSolidBrush(colorref(24, 33, 43))
+            ready_icon_brush = gdi32.CreateSolidBrush(colorref(24, 54, 43))
+            starting_icon_brush = gdi32.CreateSolidBrush(colorref(64, 43, 28))
+            error_icon_brush = gdi32.CreateSolidBrush(colorref(66, 35, 36))
+            secondary_button_brush = gdi32.CreateSolidBrush(colorref(28, 38, 49))
+            secondary_hover_brush = gdi32.CreateSolidBrush(colorref(37, 49, 62))
+            secondary_pressed_brush = gdi32.CreateSolidBrush(colorref(21, 30, 39))
+            primary_fallback_brush = gdi32.CreateSolidBrush(colorref(216, 137, 56))
+            icon_border_pen = gdi32.CreatePen(0, 1, colorref(48, 91, 72))
+            starting_border_pen = gdi32.CreatePen(0, 1, colorref(113, 72, 39))
+            error_border_pen = gdi32.CreatePen(0, 1, colorref(121, 59, 60))
+            ready_check_pen = gdi32.CreatePen(0, 3, colorref(93, 220, 156))
+            primary_border_pen = gdi32.CreatePen(0, 1, colorref(245, 178, 100))
+            secondary_border_pen = gdi32.CreatePen(0, 1, colorref(83, 99, 114))
+            secondary_hover_pen = gdi32.CreatePen(0, 1, colorref(114, 132, 149))
+            focus_border_pen = gdi32.CreatePen(0, 2, colorref(241, 170, 91))
             title_font = gdi32.CreateFontW(
                 -22, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI"
             )
@@ -640,6 +727,99 @@ class WindowsTray:
                 nid.uTimeoutOrVersion = NOTIFYICON_VERSION_4
                 shell32.Shell_NotifyIconW(NIM_SETVERSION, ctypes.byref(nid))
 
+            def draw_rounded_rect(
+                hdc: int,
+                rect: wintypes.RECT,
+                brush: int,
+                pen: int,
+                radius: int = 12,
+            ) -> None:
+                previous_brush = gdi32.SelectObject(hdc, brush)
+                previous_pen = gdi32.SelectObject(hdc, pen)
+                gdi32.RoundRect(
+                    hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius
+                )
+                gdi32.SelectObject(hdc, previous_pen)
+                gdi32.SelectObject(hdc, previous_brush)
+
+            def fill_vertical_gradient(
+                hdc: int,
+                rect: wintypes.RECT,
+                top: tuple[int, int, int],
+                bottom: tuple[int, int, int],
+            ) -> None:
+                vertices = (TRIVERTEX * 2)(
+                    TRIVERTEX(rect.left, rect.top, *(value << 8 for value in top), 0),
+                    TRIVERTEX(rect.right, rect.bottom, *(value << 8 for value in bottom), 0),
+                )
+                mesh = GRADIENT_RECT(0, 1)
+                msimg32.GradientFill(hdc, vertices, 2, ctypes.byref(mesh), 1, 1)
+
+            def draw_button(item: DRAWITEMSTRUCT) -> None:
+                hdc, rect = item.hDC, item.rcItem
+                is_primary = item.CtlID == CTRL_OPEN
+                pressed = bool(item.itemState & ODS_SELECTED)
+                focused = bool(item.itemState & ODS_FOCUS)
+                hovered = bool(item.itemState & ODS_HOTLIGHT)
+                border = focus_border_pen if focused else (
+                    primary_border_pen if is_primary else (
+                        secondary_hover_pen if hovered else secondary_border_pen
+                    )
+                )
+                if is_primary:
+                    draw_rounded_rect(hdc, rect, primary_fallback_brush, border)
+                    # Keep the native button semantics while painting the copper
+                    # gradient inside its rounded border.
+                    clipped = gdi32.CreateRoundRectRgn(
+                        rect.left + 1, rect.top + 1,
+                        rect.right - 1, rect.bottom - 1, 11, 11,
+                    )
+                    saved = gdi32.SaveDC(hdc)
+                    if clipped and saved:
+                        gdi32.SelectClipRgn(hdc, clipped)
+                        if pressed:
+                            top, bottom = (201, 120, 48), (186, 105, 39)
+                        elif hovered:
+                            top, bottom = (228, 154, 71), (213, 132, 52)
+                        else:
+                            top, bottom = (216, 137, 56), (201, 118, 46)
+                        fill_vertical_gradient(hdc, rect, top, bottom)
+                        gdi32.RestoreDC(hdc, saved)
+                    elif saved:
+                        gdi32.RestoreDC(hdc, saved)
+                    if clipped:
+                        gdi32.DeleteObject(clipped)
+                else:
+                    brush = (
+                        secondary_pressed_brush if pressed else
+                        secondary_hover_brush if hovered else secondary_button_brush
+                    )
+                    draw_rounded_rect(hdc, rect, brush, border)
+
+                gdi32.SetBkMode(hdc, TRANSPARENT)
+                gdi32.SetTextColor(
+                    hdc,
+                    colorref(31, 26, 20) if is_primary else colorref(226, 233, 240),
+                )
+                previous_font = gdi32.SelectObject(hdc, control_font)
+                icon_rect = wintypes.RECT(rect.left + 14, rect.top, rect.left + 40, rect.bottom)
+                label_rect = wintypes.RECT(rect.left + 34, rect.top, rect.right - 10, rect.bottom)
+                user32.DrawTextW(
+                    hdc,
+                    "↗" if is_primary else "↻",
+                    -1,
+                    ctypes.byref(icon_rect),
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                )
+                user32.DrawTextW(
+                    hdc,
+                    "Abrir en el navegador" if is_primary else "Aplicar y reiniciar",
+                    -1,
+                    ctypes.byref(label_rect),
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                )
+                gdi32.SelectObject(hdc, previous_font)
+
             def draw_window(hwnd: int) -> None:
                 nonlocal animation_offset
                 paint = PAINTSTRUCT()
@@ -672,7 +852,7 @@ class WindowsTray:
                     gdi32.SetBkMode(hdc, TRANSPARENT)
                     gdi32.SetTextColor(hdc, colorref(229, 160, 91))
                     release_old_font = gdi32.SelectObject(hdc, release_font)
-                    release_rect = wintypes.RECT(84, 333, 420, 358)
+                    release_rect = wintypes.RECT(84, 352, 420, 377)
                     user32.DrawTextW(
                         hdc,
                         desktop_release_label(),
@@ -683,42 +863,70 @@ class WindowsTray:
                     gdi32.SelectObject(hdc, release_old_font)
                     footer = wintypes.RECT(0, IMAGE_HEIGHT, CLIENT_WIDTH, CLIENT_HEIGHT)
                     user32.FillRect(hdc, ctypes.byref(footer), footer_brush)
+                    fill_vertical_gradient(hdc, footer, (23, 31, 40), (12, 17, 23))
+                    top_edge = wintypes.RECT(0, IMAGE_HEIGHT, CLIENT_WIDTH, IMAGE_HEIGHT + 1)
+                    user32.FillRect(hdc, ctypes.byref(top_edge), footer_accent_brush)
                     phase, status, detail = self._snapshot()
+                    icon_rect = wintypes.RECT(28, 578, 62, 612)
+                    if phase == "ready":
+                        icon_brush, icon_pen = ready_icon_brush, icon_border_pen
+                    elif phase == "error":
+                        icon_brush, icon_pen = error_icon_brush, error_border_pen
+                    else:
+                        icon_brush, icon_pen = starting_icon_brush, starting_border_pen
+                    draw_rounded_rect(hdc, icon_rect, icon_brush, icon_pen, 10)
                     gdi32.SetBkMode(hdc, TRANSPARENT)
+                    if phase == "ready":
+                        old_pen = gdi32.SelectObject(hdc, ready_check_pen)
+                        gdi32.MoveToEx(hdc, 37, 595, None)
+                        gdi32.LineTo(hdc, 43, 601)
+                        gdi32.LineTo(hdc, 54, 588)
+                        gdi32.SelectObject(hdc, old_pen)
+                    else:
+                        gdi32.SetTextColor(
+                            hdc,
+                            colorref(255, 174, 91) if phase == "starting"
+                            else colorref(255, 117, 117),
+                        )
+                        icon_font = gdi32.SelectObject(hdc, control_font)
+                        user32.DrawTextW(
+                            hdc, "…" if phase == "starting" else "!", -1,
+                            ctypes.byref(icon_rect), DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        )
+                        gdi32.SelectObject(hdc, icon_font)
                     gdi32.SetTextColor(hdc, colorref(248, 250, 252))
                     old_font = gdi32.SelectObject(hdc, title_font)
-                    title_rect = wintypes.RECT(28, 574, CLIENT_WIDTH - 28, 602)
+                    title_rect = wintypes.RECT(74, 574, CLIENT_WIDTH - 28, 602)
                     user32.DrawTextW(hdc, status, -1, ctypes.byref(title_rect), DT_SINGLELINE | DT_END_ELLIPSIS)
                     gdi32.SelectObject(hdc, detail_font)
-                    gdi32.SetTextColor(hdc, colorref(151, 161, 177))
-                    detail_rect = wintypes.RECT(28, 605, CLIENT_WIDTH - 28, 627)
+                    gdi32.SetTextColor(hdc, colorref(163, 174, 187))
+                    detail_rect = wintypes.RECT(74, 605, CLIENT_WIDTH - 28, 627)
                     user32.DrawTextW(hdc, detail, -1, ctypes.byref(detail_rect), DT_SINGLELINE | DT_END_ELLIPSIS)
                     if phase == "ready" and self._on_change_port is not None:
                         gdi32.SetTextColor(hdc, colorref(203, 213, 225))
-                        port_label = wintypes.RECT(286, 665, 338, 694)
+                        port_label = wintypes.RECT(346, 655, 444, 701)
                         user32.DrawTextW(
                             hdc,
-                            "Puerto",
+                            "Puerto local",
                             -1,
                             ctypes.byref(port_label),
-                            DT_SINGLELINE | DT_END_ELLIPSIS,
+                            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
                         )
                     gdi32.SelectObject(hdc, old_font)
-                    track = wintypes.RECT(28, 639, CLIENT_WIDTH - 28, 644)
-                    user32.FillRect(hdc, ctypes.byref(track), track_brush)
-                    if phase == "ready":
-                        accent_brush = ready_brush
-                        progress = wintypes.RECT(28, 639, CLIENT_WIDTH - 28, 644)
-                    elif phase == "error":
+                    divider = wintypes.RECT(28, 637, CLIENT_WIDTH - 28, 638)
+                    user32.FillRect(hdc, ctypes.byref(divider), divider_brush)
+                    if phase == "error":
                         accent_brush = error_brush
-                        progress = wintypes.RECT(28, 639, CLIENT_WIDTH - 28, 644)
-                    else:
+                        progress = wintypes.RECT(28, 637, CLIENT_WIDTH - 28, 640)
+                    elif phase == "starting":
                         accent_brush = starting_brush
                         available = CLIENT_WIDTH - 56
                         segment = max(120, int(available * 0.28))
                         start = 28 + (animation_offset % (available + segment)) - segment
-                        progress = wintypes.RECT(max(28, start), 639, min(CLIENT_WIDTH - 28, start + segment), 644)
-                    if progress.right > progress.left:
+                        progress = wintypes.RECT(max(28, start), 637, min(CLIENT_WIDTH - 28, start + segment), 640)
+                    else:
+                        progress = None
+                    if progress is not None and progress.right > progress.left:
                         user32.FillRect(hdc, ctypes.byref(progress), accent_brush)
                 finally:
                     user32.EndPaint(wintypes.HWND(hwnd), ctypes.byref(paint))
@@ -810,12 +1018,18 @@ class WindowsTray:
                     return 0
                 if message == WM_COMMAND:
                     control_id = int(wparam) & 0xFFFF
-                    if control_id == CTRL_OPEN:
+                    notification = (int(wparam) >> 16) & 0xFFFF
+                    if control_id == CTRL_OPEN and notification == 0:  # BN_CLICKED
                         self._request_open()
                         return 0
-                    if control_id == CTRL_CHANGE_PORT:
+                    if control_id == CTRL_CHANGE_PORT and notification == 0:
                         request_port_change(hwnd)
                         return 0
+                if message == WM_DRAWITEM and lparam:
+                    item = ctypes.cast(lparam, ctypes.POINTER(DRAWITEMSTRUCT)).contents
+                    if item.CtlID in {CTRL_OPEN, CTRL_CHANGE_PORT}:
+                        draw_button(item)
+                        return 1
                 if (
                     message == WM_CTLCOLOREDIT
                     and port_edit
@@ -823,7 +1037,7 @@ class WindowsTray:
                 ):
                     edit_hdc = wintypes.HDC(wparam)
                     gdi32.SetTextColor(edit_hdc, colorref(248, 250, 252))
-                    gdi32.SetBkColor(edit_hdc, colorref(17, 24, 39))
+                    gdi32.SetBkColor(edit_hdc, colorref(24, 33, 43))
                     return handle_value(port_edit_brush)
                 if message == self.WM_STATUS:
                     update_tray_tip()
@@ -897,16 +1111,16 @@ class WindowsTray:
             user32.SendMessageW(wintypes.HWND(hwnd), 0x0080, 1, big_icon_value)  # WM_SETICON/BIG
             user32.SendMessageW(wintypes.HWND(hwnd), 0x0080, 0, small_icon_value)  # WM_SETICON/SMALL
 
-            control_style = WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON
+            control_style = WS_CHILD | WS_TABSTOP | BS_OWNERDRAW
             open_button = user32.CreateWindowExW(
                 0,
                 "BUTTON",
                 "Abrir en el navegador",
                 control_style,
                 28,
-                663,
-                230,
-                38,
+                655,
+                238,
+                46,
                 wintypes.HWND(hwnd),
                 wintypes.HMENU(CTRL_OPEN),
                 instance,
@@ -921,10 +1135,10 @@ class WindowsTray:
                     "EDIT",
                     str(self._port),
                     WS_CHILD | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL | ES_NUMBER,
-                    342,
-                    663,
-                    92,
-                    38,
+                    446,
+                    655,
+                    76,
+                    46,
                     wintypes.HWND(hwnd),
                     wintypes.HMENU(CTRL_PORT),
                     instance,
@@ -933,12 +1147,12 @@ class WindowsTray:
                 change_port_button = user32.CreateWindowExW(
                     0,
                     "BUTTON",
-                    "Aplicar puerto y reiniciar",
+                    "Aplicar y reiniciar",
                     control_style,
-                    450,
-                    663,
-                    362,
-                    38,
+                    536,
+                    655,
+                    276,
+                    46,
                     wintypes.HWND(hwnd),
                     wintypes.HMENU(CTRL_CHANGE_PORT),
                     instance,
@@ -982,11 +1196,26 @@ class WindowsTray:
             for resource in (
                 background_brush,
                 footer_brush,
-                track_brush,
+                divider_brush,
+                footer_accent_brush,
                 starting_brush,
-                ready_brush,
                 error_brush,
                 port_edit_brush,
+                ready_icon_brush,
+                starting_icon_brush,
+                error_icon_brush,
+                secondary_button_brush,
+                secondary_hover_brush,
+                secondary_pressed_brush,
+                primary_fallback_brush,
+                icon_border_pen,
+                starting_border_pen,
+                error_border_pen,
+                ready_check_pen,
+                primary_border_pen,
+                secondary_border_pen,
+                secondary_hover_pen,
+                focus_border_pen,
                 title_font,
                 detail_font,
                 control_font,

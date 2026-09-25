@@ -28,7 +28,7 @@ HARBOR_OPERATIONS = {
 }
 MIGRATION_OPERATIONS = {"migrate_to_cdp", "migrate_to_onprem"}
 DOWNLOAD_OPERATIONS = {"download_onprem", "download_cdp"}
-PASSWORD_OPERATIONS = MIGRATION_OPERATIONS | {"download_onprem"}
+PASSWORD_OPERATIONS = MIGRATION_OPERATIONS | DOWNLOAD_OPERATIONS
 
 
 def _parse_partition_mapping(raw: Any) -> dict[str, list[str]]:
