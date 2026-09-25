@@ -79,6 +79,7 @@ import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import { stableFlowVisualStatus } from "./flowRuntimeState";
 import { NodePreviewIcon } from "./nodeActionIcons";
 import { bogotaYearMonth } from "./nodeConfig/loopPeriods";
+import { COMPACT_NODE_HEIGHT, COMPACT_NODE_WIDTH } from "./canvasGeometry";
 
 interface DagflowNodeData extends Record<string, unknown> {
   label: string;
@@ -123,6 +124,18 @@ interface DagflowNodeData extends Record<string, unknown> {
   flow_loop_total?: number | null;
   flow_loop_label?: string | null;
   flow_loop_active?: boolean;
+  flow_quality_progress?: {
+    completed: number;
+    total: number;
+    table_index?: number;
+    table_total?: number;
+    table_name?: string;
+    checks_completed?: number;
+    checks_total?: number;
+    period_index?: number;
+    period_total?: number;
+    period_label?: string;
+  } | null;
   flow_execution_duration_ms?: number | null;
   flow_execution_cache_reused?: boolean;
   flow_execution_show_reused?: boolean;
@@ -479,7 +492,7 @@ function progressColor(
     if (flowStatus === "paused") return visualStatusHex("paused");
     if (flowStatus === "failed" || flowStatus === "cancelled") return "rgb(var(--color-error))";
     if (flowStatus === "skipped") return visualStatusHex("skipped");
-    if (flowStatus === "success") return "rgb(var(--color-success))";
+    if (flowStatus === "success") return "rgb(var(--node-progress-success))";
     return visualStatusHex("pending");
   }
   if (executionStatus === "running") return "rgb(var(--color-node-running))";
@@ -493,7 +506,7 @@ function progressColor(
     executionStatus === "success" ||
     hasReadyOutput
   ) {
-    return "rgb(var(--color-success))";
+    return "rgb(var(--node-progress-success))";
   }
   if (validationStatus === "warning") return visualStatusHex("pending_config");
   return visualStatusHex("pending");
@@ -603,8 +616,6 @@ const ETL_READ_NODE_TYPES = new Set<NodeType>([
 ]);
 const UNION_MIN_INPUT_PORT_COUNT = 2;
 const UNION_MAX_INPUT_PORT_COUNT = 3;
-const COMPACT_NODE_WIDTH = 120;
-const COMPACT_NODE_HEIGHT = 112;
 
 function CompactNodeTitle({
   label,
@@ -1245,20 +1256,32 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const etlWarnings = !runtimeResetActive && isEtl ? etlPerformanceWarnings(d, tr) : [];
   const etlBadge = !runtimeResetActive && isEtl ? etlRuntimeBadge(d, tr) : null;
   const explicitProgress = runtimeResetActive ? null : clampProgress(d.flow_execution_progress);
+  const qualityProgress = d.type === "data_quality_lz" && !runtimeResetActive ? d.flow_quality_progress : null;
+  const qualityHasTable = Boolean(qualityProgress && Number(qualityProgress.table_index) > 0 && Number(qualityProgress.checks_total) > 0);
+  const qualityPosition = qualityHasTable
+    ? `[${qualityProgress!.table_index}T${Number(qualityProgress!.period_total) > 0 && Number(qualityProgress!.period_index) > 0 ? `·${qualityProgress!.period_index}P` : ""}]`
+    : null;
+  const qualityChecks = qualityHasTable
+    ? `${qualityProgress!.checks_completed ?? 0}/${qualityProgress!.checks_total}`
+    : qualityProgress ? `${qualityProgress.completed}/${qualityProgress.total}` : null;
+  const qualityElapsed = formatDurationMs(displayFlowDurationMs);
+  const qualityProgressText = qualityProgress && qualityProgress.total > 0
+    ? `${qualityPosition ? `${qualityPosition} · ` : ""}${qualityChecks}${qualityElapsed ? ` · ${qualityElapsed}` : ""}`
+    : null;
   const hasMeasuredProgress = explicitProgress !== null && explicitProgress > 0;
   const hasActiveFlowProgress =
     isNodeRunning &&
     (flowStatusShowsActiveProgress(displayFlowStatus) || flowStatusShowsActiveProgress(flowStatus));
   const nodeProgress =
     hasActiveFlowProgress
-      ? organicRunningProgress(d, explicitProgress, displayFlowDurationMs)
+      ? d.type === "data_quality_lz" ? explicitProgress ?? 0 : organicRunningProgress(d, explicitProgress, displayFlowDurationMs)
       : nodeProgressFromState(d, displayFlowStatus, executionStatus);
   const hasVisibleRunningProgress = hasActiveFlowProgress;
   const nodeProgressFillWidth =
     isSensorPaused || isSensorWaiting
       ? 0
       : isNodeFailure
-      ? Math.max(12, Math.min(nodeProgress, 99))
+      ? d.type === "data_quality_lz" ? Math.min(nodeProgress, 99) : Math.max(12, Math.min(nodeProgress, 99))
       : isNodePreparing
         ? 24
       : hasMeasuredProgress || hasVisibleRunningProgress || isFlowSuccess || executionStatus === "success" || hasReadyOutput
@@ -1280,7 +1303,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         }`
       : null;
   const nodeProgressValueLabel =
-    runtimeHydrating
+    qualityProgressText ?? (runtimeHydrating
       ? tr("Sincronizando", "Syncing")
       : loopIterationText
         ? loopIterationText
@@ -1314,7 +1337,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
                 ? "OK"
               : hasMeasuredProgress
                 ? `${nodeProgress}%`
-                : tr("Pendiente", "Pending");
+                : tr("Pendiente", "Pending"));
   const compactProgressValueLabel =
     isEtl &&
     !hasCurrentFlowStatus &&
@@ -1325,7 +1348,9 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const originalDurationLabel = formatDurationMs(displayFlowDurationMs);
   const flowDurationLabel = isReused
     ? `${tr("Reutilizado", "Reused")} · ${originalDurationLabel || "—"}`
-    : originalDurationLabel;
+    : d.type === "loop_end" && originalDurationLabel
+      ? `${tr("Total", "Total")} · ${originalDurationLabel}`
+      : originalDurationLabel;
   const flowDurationTitle = flowDurationLabel
     ? isReused
       ? `${tr("Resultado reutilizado", "Reused result")}${d.flow_execution_reused_from_execution_id ? ` · #${d.flow_execution_reused_from_execution_id}` : ""}. ${tr("Duración original", "Original duration")}: ${originalDurationLabel || tr("no disponible", "unavailable")}. ${tr("No se volvió a ejecutar en esta corrida.", "Not executed again in this run.")}`
@@ -1361,6 +1386,9 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         hasReadyOutput,
         tr,
       );
+  const qualityProgressTitle = qualityProgress && qualityProgress.total > 0
+    ? `${qualityProgress.table_name ? `${tr("Tabla", "Table")} ${qualityProgress.table_index}/${qualityProgress.table_total}: ${qualityProgress.table_name}. ` : ""}${qualityProgress.period_label ? `${tr("Período", "Period")} ${qualityProgress.period_index}/${qualityProgress.period_total}: ${qualityProgress.period_label}. ` : ""}${qualityChecks} ${tr("controles finalizados en esta tabla y período", "checks completed for this table and period")}. ${tr("Avance global", "Overall progress")}: ${qualityProgress.completed}/${qualityProgress.total}${qualityElapsed ? ` · ${qualityElapsed}` : ""}`
+    : null;
   const canPreview = !runtimeResetActive && hasReadyOutput;
   const typeLabel = t(meta.labelKey);
   const displayLabel =
@@ -1625,8 +1653,28 @@ function DagflowNode({ id, data, selected }: NodeProps) {
     </span>
   ) : null;
   const nodeActionDock = (
-    <div className={"node-action-dock absolute" + (canPreview ? " has-preview" : "")}>
-      {canPreview && (
+    <div className={"node-action-dock absolute" + (canPreview || d.type === "loop_end" ? " has-preview" : "")}>
+      {d.type === "loop_end" && typeof d.on_node_action === "function" ? (
+        <button
+          type="button"
+          className="node-action-button node-action-preview nodrag nopan"
+          title={tr("Previsualizar iteraciones", "Preview iterations")}
+          aria-label={tr("Previsualizar iteraciones", "Preview iterations")}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            d.on_node_action?.(id, "preview");
+          }}
+          style={{
+            color: c,
+            borderColor: hexToRgba(c, isDark ? 0.42 : 0.28),
+            background: isDark ? hexToRgba(c, 0.14) : "rgb(var(--bg-panel) / 0.96)",
+          }}
+        >
+          <NodePreviewIcon />
+        </button>
+      ) : canPreview && (
         <span
           className="node-action-button node-action-preview"
           title={tr("Preview disponible", "Preview available")}
@@ -1661,16 +1709,17 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         : flowStatus ?? (hasHistoricalSuccess ? "success" : hasHistoricalError ? "failed" : undefined),
     isSensorPaused ? "paused" : isSensorWaiting ? "waiting" : displayFlowStatus,
     Number(d.flow_execution_attempt ?? 0),
+    loopIteration > 0 && loopTotal > 0,
   );
   const compactPreviewKind = nodePreviewKind(d.type);
   const compactHasTerminal = d.terminal_preview_available === true || nodeHasTerminalPreview(d.type);
   const compactHasReport = compactPreviewKind === "report";
-  const compactHasStandardPreview = compactPreviewKind === "table" || compactHasReport || d.type === "sensor";
-  const compactStandardPreviewAvailable = d.type === "sensor" || canPreview;
+  const compactHasStandardPreview = compactPreviewKind === "table" || compactHasReport || d.type === "sensor" || d.type === "loop_end";
+  const compactStandardPreviewAvailable = d.type === "sensor" || d.type === "loop_end" || canPreview;
   const compactProgressText =
-    (loopIterationText
+    (qualityProgressText ?? (loopIterationText
       ? `${Math.min(loopIteration, loopTotal)}/${loopTotal}${compactLoopValue ? ` · ${compactLoopValue}` : ""}`
-      : flowDurationLabel) ||
+      : flowDurationLabel)) ||
     (isNodeRunning
       ? compactProgressValueLabel
       : isNodePreparing
@@ -1857,7 +1906,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
           className={"node-progress-compact" + (flowDurationLabel ? " has-duration" : "") +
             (isReused ? " is-reused" : "") +
             (compactPresentation.state === "success" && !isNodePreparing ? " is-complete" : "")}
-          title={isReused ? flowDurationTitle : `${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
+          title={isReused ? flowDurationTitle : qualityProgressTitle ?? `${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
         >
           {humanApprovalControls ?? <div className="node-progress-track flex-1">
             <div
@@ -1867,7 +1916,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
               }
               style={{
                 width: `${nodeProgressFillWidth}%`,
-                backgroundColor: compactPresentation.color,
+                backgroundColor: compactPresentation.state === "success" ? "rgb(var(--node-progress-success))" : compactPresentation.color,
               }}
             />
             <span className="node-progress-value node-progress-value-empty">
@@ -2159,7 +2208,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         </div>
         <div
           className={"node-progress" + (flowDurationLabel ? " has-runtime" : "")}
-          title={`${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
+          title={qualityProgressTitle ?? `${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
         >
           {humanApprovalControls ?? <div className="node-progress-track flex-1">
             <div
@@ -2175,7 +2224,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
             <span className="node-progress-value">{nodeProgressValueLabel}</span>
           </div>}
         </div>
-        {flowDurationLabel && (
+        {flowDurationLabel && !qualityProgressText && (
           <div className="node-runtime" title={flowDurationTitle}>
             <Clock className="h-3 w-3 shrink-0" />
             <span className="truncate">{flowDurationLabel}</span>
@@ -2256,7 +2305,7 @@ export const PALETTE_GROUPS: PaletteGroupDefinition[] = [
   {
     id: "python_data",
     labelKey: "flow.paletteGroupPythonData",
-    items: paletteItems(["python_project", "python_script", "shell_command", "query_lz", "table_ingestion_stats", "data_quality_lz", "harbor", "sparky", "run_cdp_job", "atlas_generator_yaml"]),
+    items: paletteItems(["python_project", "python_script", "query_lz", "table_ingestion_stats", "data_quality_lz", "harbor", "sparky", "run_cdp_job", "atlas_generator_yaml", "shell_command"]),
   },
   {
     id: "etl",
@@ -2289,7 +2338,7 @@ export const PALETTE_GROUPS: PaletteGroupDefinition[] = [
   {
     id: "control",
     labelKey: "flow.paletteGroupControl",
-    items: paletteItems(["sensor", "sensor_control", "flow_control", "human_approval", "branch", "loop_start", "loop_end", "super_node", "sub_workflow", "wait"]),
+    items: paletteItems(["sensor", "sensor_control", "flow_control", "human_approval", "branch", "loop_start", "loop_end", "sub_workflow", "wait", "super_node"]),
   },
   {
     id: "notifications",
@@ -2299,7 +2348,7 @@ export const PALETTE_GROUPS: PaletteGroupDefinition[] = [
 ];
 
 export const DEFAULT_CONFIG: Record<NodeType, Record<string, unknown>> = {
-  python_project: { project_id: null, args: "", password_secret_id: null },
+  python_project: { project_id: null, execution_mode: "project", main_file: "", args: "", password_secret_id: null },
   python_script: {
     script_path: "",
     scripts: [],
@@ -2334,6 +2383,7 @@ export const DEFAULT_CONFIG: Record<NodeType, Record<string, unknown>> = {
     input_node_key: "",
     dataset_node_key: "",
     iteration_column: "",
+    dataset_filter_body: true,
     dataset_unique_values: true,
     dataset_drop_nulls: true,
     item_parameter: "loop.item",

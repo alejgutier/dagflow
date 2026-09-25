@@ -650,7 +650,7 @@ export function AtlasYamlConfig({
     setDismissedCandidates(new Set());
     try {
       const session = await AtlasYamlApi.launchDesktop({
-        python_executable: String(config.atlas_ui_python_executable ?? config.python_executable ?? "").trim() || null,
+        python_executable: String(config.atlas_ui_python_executable ?? "").trim() || null,
         yaml_path: yamlTextOverride ? null : yamlPath.trim() || null,
         workspace_directory: String(config.atlas_workspace_directory ?? "").trim() || null,
       });
@@ -897,7 +897,7 @@ export function AtlasYamlConfig({
           >
             {launchingAtlas ? <RefreshCw className="h-4 w-4 animate-spin" /> : <AppWindow className="h-4 w-4" />}
             {launchingAtlas
-              ? tr("Abriendo...", "Opening...")
+              ? tr("Preparando Atlas...", "Preparing Atlas...")
               : atlasSession?.running
                 ? tr("Atlas abierto", "Atlas open")
                 : tr("Abrir Atlas", "Open Atlas")}
@@ -966,7 +966,7 @@ export function AtlasYamlConfig({
 
       <details className="rounded-lg border border-line bg-bg-panel p-3" open={atlasDesktopError ? true : undefined}>
         <summary className="cursor-pointer text-xs font-semibold text-ink-secondary">{tr("Entorno de Atlas", "Atlas environment")}</summary>
-        <p className="mt-2 text-xs leading-5 text-ink-secondary">{tr("Detección automática del entorno donde está instalado Atlas. Si usas otro entorno, elige su Python. La interfaz se abre en una ventana independiente.", "Automatically detects the environment where Atlas is installed. If you use another environment, choose its Python. The interface opens in a separate window.")}</p>
+        <p className="mt-2 text-xs leading-5 text-ink-secondary">{tr("Dagflow busca Atlas y, si falta su interfaz, prepara un entorno aislado la primera vez. También puedes elegir el Python de otro entorno. La ventana se abre por separado.", "Dagflow finds Atlas and prepares an isolated environment on first use if its interface is missing. You can also choose another environment's Python. The window opens separately.")}</p>
         <label className="label mt-2">{tr("Python de la interfaz (opcional)", "Interface Python (optional)")}</label>
         <input className="input mt-1" aria-label={tr("Python de la interfaz de Atlas", "Atlas interface Python")}
           placeholder={tr("Automático · C:\\entorno\\Scripts\\python.exe", "Automatic · C:\\environment\\Scripts\\python.exe")}

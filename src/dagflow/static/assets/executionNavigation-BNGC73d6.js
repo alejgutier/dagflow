@@ -1,0 +1,1 @@
+function e(n,t){return{returnToWorkflow:{id:n,tab:t}}}function o(n,t){if(!n||typeof n!="object"||!("returnToWorkflow"in n))return null;const r=n.returnToWorkflow;return!r||typeof r!="object"||!("id"in r)||!("tab"in r)||r.id!==t||r.tab!=="canvas"&&r.tab!=="runs"?null:e(t,r.tab)}export{e,o as r};

@@ -1,20 +1,17 @@
-import { T, useTr } from "../../../../lib/i18n";
+import { T } from "../../../../lib/i18n";
 import { type Dispatch, type SetStateAction } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 
+import { ProjectsApi } from "../../../../lib/api";
 import { ProjectOrchestratorPanel } from "../../../Projects/ProjectOrchestratorPanel";
 import { inferProjectName } from "../../../../lib/projectIdentity";
-import type { ProjectSource } from "../../../../lib/types";
+import type { Project, ProjectOrchestratorTreeEntry, ProjectSource } from "../../../../lib/types";
 
 import type { NodeFormState } from "../NodeConfigModal";
 import type { InlineProjectForm } from "../nodeConfig/types";
 
 type Translate = (es: string, en: string) => string;
-
-interface ProjectOption {
-  id: number;
-  name: string;
-}
 
 interface SecretOption {
   id: number;
@@ -23,12 +20,13 @@ interface SecretOption {
 
 interface PythonProjectConfigProps {
   state: NodeFormState;
-  projects: ProjectOption[];
+  projects: Project[];
   activeSecrets: SecretOption[];
   showCreateProject: boolean;
   createProjectError: string | null;
   newProject: InlineProjectForm;
   setCfg: (key: string, value: unknown) => void;
+  setCfgMany: (patch: Record<string, unknown>) => void;
   setShowCreateProject: Dispatch<SetStateAction<boolean>>;
   setCreateProjectError: Dispatch<SetStateAction<string | null>>;
   setProjectField: <K extends keyof InlineProjectForm>(key: K, value: InlineProjectForm[K]) => void;
@@ -38,6 +36,14 @@ interface PythonProjectConfigProps {
 }
 
 const CREATE_PROJECT_VALUE = "__create_project__";
+
+function pythonFiles(entries: ProjectOrchestratorTreeEntry[]): string[] {
+  return entries.flatMap((entry) =>
+    entry.kind === "directory"
+      ? pythonFiles(entry.children)
+      : entry.path.toLowerCase().endsWith(".py") ? [entry.path] : [],
+  ).sort((left, right) => left.localeCompare(right));
+}
 
 function textInputValue(value: unknown): string {
   if (value === null || value === undefined) return "";
@@ -54,6 +60,7 @@ export function PythonProjectConfig({
   createProjectError,
   newProject,
   setCfg,
+  setCfgMany,
   setShowCreateProject,
   setCreateProjectError,
   setProjectField,
@@ -61,6 +68,17 @@ export function PythonProjectConfig({
   normalizeExecutionEntryPoint,
   tr,
 }: PythonProjectConfigProps) {
+  const selectedProjectId = Number(state.config.project_id) || 0;
+  const executionMode = state.config.execution_mode === "file" ? "file" : "project";
+  const mainFile = textInputValue(state.config.main_file).trim();
+  const selectedProject = projects.find((project) => project.id === selectedProjectId);
+  const tree = useQuery({
+    queryKey: ["project-main-files", selectedProjectId],
+    queryFn: () => ProjectsApi.orchestratorTree(selectedProjectId),
+    enabled: !showCreateProject && selectedProjectId > 0 && executionMode === "file",
+    retry: false,
+  });
+  const availableFiles = pythonFiles(tree.data?.entries ?? []);
   const inferredProjectName = inferProjectName(
     newProject.source,
     newProject.local_path,
@@ -78,14 +96,18 @@ export function PythonProjectConfig({
             if (event.target.value === CREATE_PROJECT_VALUE) {
               setShowCreateProject(true);
               setCreateProjectError(null);
-              setCfg("project_id", null);
-              setCfg("orchestrator_steps", null);
+              setCfgMany({ project_id: null, orchestrator_steps: null, main_file: "" });
               return;
             }
             setShowCreateProject(false);
             setCreateProjectError(null);
-            setCfg("project_id", event.target.value ? Number(event.target.value) : null);
-            setCfg("orchestrator_steps", null);
+            const project = projects.find((item) => item.id === Number(event.target.value));
+            setCfgMany({
+              project_id: project?.id ?? null,
+              orchestrator_steps: null,
+              main_file: "",
+              execution_mode: project && !project.entry_point ? "file" : executionMode,
+            });
           }}
         >
           <option value={CREATE_PROJECT_VALUE}>{tr("+ Crear nuevo proyecto", "+ Create new project")}</option>
@@ -98,7 +120,66 @@ export function PythonProjectConfig({
         </select>
       </div>
 
-      {!showCreateProject && state.config.project_id ? (
+      <div className="space-y-2">
+        <label className="label">{tr("Cómo ejecutar este proyecto", "How to run this project")}</label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {([
+            ["project", tr("Punto de entrada del proyecto", "Project entry point")],
+            ["file", tr("Elegir archivo principal .py", "Choose a main .py file")],
+          ] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={executionMode === mode}
+              onClick={() => setCfgMany({ execution_mode: mode, orchestrator_steps: null })}
+              className={`rounded-md border px-3 py-2 text-left text-sm ${executionMode === mode ? "border-brand-400 bg-brand-500/10 text-ink-primary" : "border-line text-ink-secondary"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {executionMode === "project" && selectedProject && !selectedProject.entry_point && (
+          <p className="text-xs text-amber-700 dark:text-amber-300">
+            {tr("Este proyecto no tiene punto de entrada. Elige un archivo principal para este nodo.", "This project has no entry point. Choose a main file for this node.")}
+          </p>
+        )}
+      </div>
+
+      {executionMode === "file" && (
+        <div>
+          <label className="label">{tr("Archivo principal", "Main file")}</label>
+          {availableFiles.length > 0 && (
+            <select
+              className="input mt-1"
+              value={availableFiles.includes(mainFile) ? mainFile : ""}
+              onChange={(event) => setCfg("main_file", event.target.value)}
+            >
+              <option value="">{tr("Selecciona un archivo .py", "Select a .py file")}</option>
+              {availableFiles.map((path) => <option key={path} value={path}>{path}</option>)}
+            </select>
+          )}
+          <input
+            className="input-mono mt-2"
+            value={textInputValue(state.config.main_file)}
+            onChange={(event) => setCfg("main_file", event.target.value)}
+            placeholder="scripts/main.py"
+          />
+          <p className="mt-1 text-xs text-ink-muted">
+            {tr("Ruta relativa a la carpeta del proyecto. Dagflow ejecuta ese archivo desde la raíz del proyecto.", "Path relative to the project folder. Dagflow runs that file from the project root.")}
+            {tree.isError ? ` ${tr("Si no aparece la lista, escribe la ruta manualmente.", "If the list is unavailable, type the path manually.")}` : ""}
+          </p>
+          <label className="mt-3 flex items-center gap-2 text-xs text-ink-secondary">
+            <input
+              type="checkbox"
+              checked={Boolean(state.config.install_project_package)}
+              onChange={(event) => setCfg("install_project_package", event.target.checked)}
+            />
+            {tr("Instalar también el proyecto como paquete (pip install -e .), si lo necesita", "Also install the project as a package (pip install -e .), if needed")}
+          </label>
+        </div>
+      )}
+
+      {executionMode === "project" && !showCreateProject && state.config.project_id ? (
         <div className="min-w-0">
           <ProjectOrchestratorPanel
             projectId={Number(state.config.project_id)}
@@ -195,7 +276,7 @@ export function PythonProjectConfig({
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
+            {executionMode === "project" && <div>
               <label className="label"><T es={"Punto de entrada"} en={"Entry point"} /></label>
               <input
                 className="input-mono mt-1"
@@ -236,7 +317,7 @@ export function PythonProjectConfig({
                   )}
                 </p>
               )}
-            </div>
+            </div>}
             <div>
               <label className="label"><T es={"Argumentos predeterminados"} en={"Default arguments"} /></label>
               <input
@@ -257,7 +338,7 @@ export function PythonProjectConfig({
       )}
 
       <div>
-        <label className="label">{tr("Args (override)", "Args (override)")}</label>
+        <label className="label">{tr("Argumentos para este nodo (opcional)", "Arguments for this node (optional)")}</label>
         <input
           className="input-mono mt-1"
           value={textInputValue(state.config.args)}

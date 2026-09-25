@@ -1,7 +1,7 @@
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Filter, RotateCcw, Search, Trash2 } from "lucide-react";
 
 import { ExecutionsApi, WorkflowsApi } from "../../lib/api";
@@ -12,6 +12,7 @@ import { StatusBadge } from "../../components/StatusBadge";
 import { useToast } from "../../components/Toast";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { formatDate, formatDuration } from "../../lib/format";
+import { readWorkflowReturnState } from "../../lib/executionNavigation";
 import { isTunneledAccess, pollInterval } from "../../lib/networkProfile";
 import type { Execution, ExecutionStatus } from "../../lib/types";
 
@@ -98,6 +99,7 @@ function countBy<T extends string>(items: Execution[], values: T[], selector: (e
 
 export function ExecutionsList() {
   const tr = useTr();
+  const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
@@ -421,7 +423,7 @@ export function ExecutionsList() {
                     (selectedIds.has(e.id) ? "bg-brand-500/5" : "")
                   }
                   onClick={() => {
-                    navigate(`/executions/${e.id}`);
+                    navigate(`/executions/${e.id}`, { state: readWorkflowReturnState(location.state, e.workflow_id) });
                   }}
                 >
                 <td className="table-td">
@@ -457,6 +459,7 @@ export function ExecutionsList() {
                 <td className="table-td">
                   <Link
                     to={`/executions/${e.id}`}
+                    state={readWorkflowReturnState(location.state, e.workflow_id)}
                     className="font-medium text-ink-primary hover:text-brand-300"
                   >
                     {wfsById[e.workflow_id]?.name ?? tr(`flujo ${e.workflow_id}`, `${e.workflow_id} flow`)}

@@ -20,10 +20,14 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
     queryFn: SystemApi.info,
     staleTime: 60_000,
   });
-  const policyCommands = policy.data?.shell_allowed_commands;
-  const awsSsoAvailable = policyCommands?.some((item) => item.toLowerCase().replace(/\.exe$/, "") === "aws") ?? false;
+  const rawPolicyCommands = policy.data?.shell_allowed_commands;
+  const policyAvailable = Array.isArray(rawPolicyCommands);
+  const policyCommands = policyAvailable
+    ? rawPolicyCommands.filter((item): item is string => typeof item === "string")
+    : [];
+  const awsSsoAvailable = policyCommands.some((item) => item.toLowerCase().replace(/\.exe$/, "") === "aws");
   const check = checkShellCommands(command, policyCommands);
-  const ready = check.steps.length > 0 && check.errors.length === 0 && policy.data?.shell_commands_enabled !== false;
+  const ready = check.steps.length > 0 && check.errors.length === 0 && policyAvailable && policy.data?.shell_commands_enabled === true;
   const maxSteps = policy.data?.shell_max_steps || 25;
 
   return (
@@ -91,6 +95,13 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
         </div>
       )}
 
+      {(policy.isError || (policy.data && !policyAvailable)) && (
+        <div className="flex gap-3 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{tr("No se pudo verificar la lista de comandos autorizados. Actualiza la configuración e inténtalo de nuevo.", "The list of authorized commands could not be verified. Refresh the configuration and try again.")}</span>
+        </div>
+      )}
+
       {check.errors.length > 0 && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
@@ -112,7 +123,7 @@ export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigPro
           <div className="flex gap-2"><ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("Una sentencia por línea; se ejecutan en orden. cd cambia la carpeta de las líneas siguientes.", "One statement per line; they run in order. cd changes the directory for subsequent lines.")}</div>
           <div className="flex gap-2"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("No se aceptan scripts, shells, pipes, redirecciones, descargas ni comandos destructivos.", "Scripts, shells, pipes, redirects, downloads, and destructive commands are not accepted.")}</div>
         </div>
-        {policyCommands?.length ? (
+        {policyCommands.length > 0 ? (
           <div className="mt-3">
             <div className="text-[11px] font-semibold text-ink-secondary">{tr("Comandos autorizados en este equipo", "Commands authorized on this computer")}</div>
             <div className="mt-1.5 flex flex-wrap gap-1.5">

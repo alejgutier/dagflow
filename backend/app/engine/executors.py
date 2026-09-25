@@ -92,7 +92,7 @@ from ..services.corporate_identity import (
     parse_email_recipients,
 )
 from .sensor_contract import normalize_sensor_output_mode
-from .execution_state import transition_node_execution, update_node_execution_progress
+from .execution_state import reset_node_execution_attempt, transition_node_execution, update_node_execution_progress
 from ..services.etl_cache import safe_cache_part
 from ..services.variable_resolver import (
     contains_variable_reference,
@@ -100,7 +100,7 @@ from ..services.variable_resolver import (
     resolve_workflow_parameters,
 )
 from ..services.workflow_parameters import effective_workflow_parameters, app_timezone
-from ..services.python_script_runtime import python_script_runtime
+from ..services.python_script_runtime import python_script_command, python_script_runtime
 from ..services.project_source_snapshot import (
     PROJECT_SOURCE_SNAPSHOT_XCOM,
     ProjectSourceSnapshotError,
@@ -1740,6 +1740,27 @@ def _create_super_node_child_executions(
         return {}
     rows: dict[str, NodeExecution] = {}
     for child in children:
+        existing = (
+            db.scalar(
+                select(NodeExecution)
+                .where(NodeExecution.execution_id == ctx.execution_id)
+                .where(NodeExecution.node_key == child.node_key)
+                .order_by(NodeExecution.id.desc())
+            )
+            if callable(getattr(db, "scalar", None))
+            else None
+        )
+        if existing is not None:
+            if existing.status in {
+                ExecutionStatus.SUCCESS,
+                ExecutionStatus.FAILED,
+                ExecutionStatus.CANCELLED,
+                ExecutionStatus.SKIPPED,
+            }:
+                reset_node_execution_attempt(existing)
+            existing.node_name = child.name
+            rows[child.node_key] = existing
+            continue
         row = NodeExecution(
             execution_id=ctx.execution_id,
             node_key=child.node_key,
@@ -1872,6 +1893,19 @@ def _super_node_child_log(
     parsed_xcom = parse_xcom_stdout_line(line) if stream == "stdout" else None
     if parsed_xcom:
         key, value = parsed_xcom
+        if key == "quality_progress" and isinstance(value, dict):
+            try:
+                completed, total = int(value["completed"]), int(value["total"])
+                if 0 <= completed <= total and total > 0:
+                    row = child_execution_rows.get(child_node_key)
+                    db = getattr(ctx, "db", None)
+                    if row is not None and db is not None:
+                        update_node_execution_progress(row, min(99, completed * 95 // total))
+                        _record_super_node_xcom(ctx, child_node_key, key, value)
+                        db.commit()
+            except (KeyError, TypeError, ValueError):
+                pass
+            return
         if key == "progress":
             progress = _coerce_super_node_progress(value)
             row = child_execution_rows.get(child_node_key)
@@ -1919,8 +1953,17 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
         "system",
         f"[dagflow] Super nodo '{node.name}': ejecutando {len(children)} nodo(s) interno(s).",
     )
-    order = topological_order(children, edges)
-    child_execution_rows = _create_super_node_child_executions(ctx, order)
+    # Use the same controlled-loop planner as the top-level workflow. A Loop
+    # End -> Loop Start edge is a return path, not a normal DAG dependency.
+    from . import runner as runner_module
+
+    loop_regions = runner_module._find_loop_regions(children, edges)
+    regions_by_start = runner_module._loop_region_by_start(loop_regions)
+    managed_keys = runner_module._loop_managed_keys(loop_regions)
+    scheduler_nodes = [child for child in children if child.node_key not in managed_keys]
+    scheduler_edges = runner_module._scheduler_edges_for_loop_regions(children, edges, loop_regions)
+    order = topological_order(scheduler_nodes, scheduler_edges)
+    child_execution_rows = _create_super_node_child_executions(ctx, children)
     parent_status: dict[str, ExecutionStatus] = {}
     parent_return_codes: dict[str, int | None] = {}
     parent_node_types = {child.node_key: child.type for child in order}
@@ -1930,10 +1973,11 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
     any_failure = False
     order_index = {child.node_key: index for index, child in enumerate(order)}
     child_by_key = {child.node_key: child for child in order}
+    all_children_by_key = {child.node_key: child for child in children}
     parent_keys = {
         child.node_key: {
             edge.source_node_key
-            for edge in edges
+            for edge in scheduler_edges
             if edge.target_node_key == child.node_key
         }
         for child in order
@@ -2006,6 +2050,55 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 child.node_key,
                 ExecutionStatus.RUNNING,
             )
+            region = regions_by_start.get(child.node_key)
+            if region is not None:
+                workflow = runner_module._load_workflow_runtime_info(worker_db, ctx.workflow_id)
+                if workflow is None:
+                    raise RuntimeError(f"Workflow #{ctx.workflow_id} no existe para ejecutar el loop interno")
+
+                def loop_log(line: str, node_key: str | None = None) -> None:
+                    _write_super_node_child_log(
+                        worker_ctx, node_key or region.start_key, "system", str(line),
+                    )
+
+                try:
+                    region_status = runner_module._run_loop_region(
+                        db=worker_db,
+                        workflow=workflow,
+                        execution_id=ctx.execution_id,
+                        region=region,
+                        nodes_by_key=all_children_by_key,
+                        edges=edges,
+                        node_exec_by_key={key: row.id for key, row in child_execution_rows.items()},
+                        override_args=ctx.override_args,
+                        cancel_event=ctx.cancel_event,
+                        forced_node_keys=set(region.managed_keys),
+                        log=loop_log,
+                        disable_etl_cache_reuse=True,
+                    )
+                except Exception as exc:
+                    message = f"{type(exc).__name__}: {exc}"
+                    for key in region.managed_keys:
+                        _mark_super_node_child_execution(
+                            worker_ctx,
+                            {key: worker_db.get(NodeExecution, child_execution_rows[key].id)},
+                            key,
+                            ExecutionStatus.FAILED,
+                            return_code=1,
+                            error_message=message,
+                        )
+                    loop_log(message)
+                    region_status = ExecutionStatus.FAILED
+                worker_db.expire_all()
+                for xcom in worker_db.scalars(
+                    select(NodeXCom)
+                    .where(NodeXCom.execution_id == ctx.execution_id)
+                    .where(NodeXCom.node_key == region.end_key)
+                ).all():
+                    local_xcom[xcom.key] = xcom.value
+                return_code = 0 if region_status == ExecutionStatus.SUCCESS else 130 if region_status == ExecutionStatus.CANCELLED else 1
+                return child.node_key, region_status, return_code, None, local_xcom
+
             execution_error: str | None = None
             try:
                 return_code = execute_node(worker_ctx, child)
@@ -2076,7 +2169,7 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                         continue
                     if not should_node_run(
                         child.node_key,
-                        edges,
+                        scheduler_edges,
                         parent_status,
                         parent_return_codes=parent_return_codes,
                         parent_node_types=parent_node_types,
@@ -2107,7 +2200,7 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                     email_outcome = None
                     if coerce_node_type(child.type) == NodeType.SEND_EMAIL and uses_result_messages(child.config or {}):
                         email_outcome = email_result_for_node(
-                            key, edges, parent_status, parent_return_codes, parent_node_types, parent_node_configs,
+                            key, scheduler_edges, parent_status, parent_return_codes, parent_node_types, parent_node_configs,
                         )
                     futures[pool.submit(run_child, child, email_outcome)] = child
                     capacity -= 1
@@ -5504,6 +5597,26 @@ exec(compile(patched_path.read_text(encoding="utf-8"), str(original_path), "exec
     )
 
 
+def _resolve_python_project_main_file(workdir: Path, value: Any) -> Path:
+    """Resolve a node-selected script without allowing execution outside the project."""
+    raw = str(value or "").strip().replace("\\", "/")
+    if not raw:
+        raise RuntimeError("Selecciona el archivo principal .py del proyecto.")
+    if raw.startswith("/") or (len(raw) > 1 and raw[1] == ":"):
+        raise RuntimeError("El archivo principal debe ser una ruta relativa al proyecto.")
+    if ".." in raw.split("/"):
+        raise RuntimeError("El archivo principal no puede subir fuera de su carpeta.")
+    root = workdir.resolve()
+    script = (root / raw).resolve()
+    if not script.is_relative_to(root):
+        raise RuntimeError("El archivo principal debe permanecer dentro del proyecto.")
+    if script.suffix.lower() != ".py":
+        raise RuntimeError("El archivo principal debe ser un archivo .py.")
+    if not script.is_file():
+        raise RuntimeError(f"No se encontró el archivo principal '{raw}' en el proyecto.")
+    return script
+
+
 def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     project_id = config.get("project_id")
@@ -5514,7 +5627,11 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
     if not project:
         raise RuntimeError(f"Project id={project_id} not found")
 
-    if not project.entry_point:
+    execution_mode = str(config.get("execution_mode") or "project")
+    if execution_mode not in {"project", "file"}:
+        raise RuntimeError("Modo de ejecución de Python Project no válido.")
+    direct_file = execution_mode == "file"
+    if not direct_file and not project.entry_point:
         raise RuntimeError(f"Project '{project.name}' has no entry_point configured")
 
     execution_id = getattr(ctx, "execution_id", None)
@@ -5574,6 +5691,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("system", f"[dagflow] Project workdir ready: {workdir}")
         if ctx.cancel_event.is_set():
             return 130
+        main_file = _resolve_python_project_main_file(workdir, config.get("main_file")) if direct_file else None
 
         run_config = dict(execution.run_config or {}) if execution else {}
         exact_recovery = str(run_config.get("dagflow_scope") or "").strip() == "recovery_exact"
@@ -5661,7 +5779,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
 
         if ctx.cancel_event.is_set():
             return 130
-        if not explicit_venv:
+        if not explicit_venv and (not direct_file or bool(config.get("install_project_package"))):
             rc = _ensure_project_editable_install(
                 ctx,
                 project=project,
@@ -5705,7 +5823,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             )
             run_env["DAGFLOW_OPERATION_MANIFEST"] = str(manifest_path)
         node_plan_launcher: Optional[Path] = None
-        if isinstance(config.get("orchestrator_steps"), list):
+        if not direct_file and isinstance(config.get("orchestrator_steps"), list):
             node_plan_dir, node_plan_launcher, node_plan_env = _prepare_python_project_node_plan(
                 project,
                 runtime_workdir,
@@ -5713,66 +5831,69 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 ctx.log,
             )
             run_env.update(node_plan_env)
-        else:
+        elif not direct_file:
             ctx.log("system", "[dagflow] El plan del nodo hereda ejecucion.py del proyecto")
 
         # 3. Build the command
-        resolved_execution_module = (
-            node_plan_env.get("DAGFLOW_NODE_EXECUTION_MODULE")
-            if node_plan_launcher
-            else project_orchestrator_service.resolve_project_execution_module(project, runtime_workdir)
-        )
-        inferred_execution_module = project_orchestrator_service.infer_execution_module(
-            project.entry_point,
-            resolved_execution_module,
-        )
-        if inferred_execution_module and inferred_execution_module != project.entry_point:
-            ctx.log(
-                "system",
-                f"[dagflow] Entry point '{project.entry_point}' resuelto automáticamente como módulo "
-                f"'{inferred_execution_module}'.",
-            )
-        if project.run_as_module:
-            module_name = inferred_execution_module or project.entry_point
-            cmd = [python, str(node_plan_launcher)] if node_plan_launcher else [python, "-m", module_name]
-        elif inferred_execution_module:
-            cmd = (
-                [python, str(node_plan_launcher)]
-                if node_plan_launcher
-                else [python, "-m", inferred_execution_module]
-            )
+        if direct_file:
+            cmd = [python, str(main_file)]
         else:
-            entrypoint_parts = shlex.split(project.entry_point, posix=os.name != "nt")
-            if not entrypoint_parts:
-                raise RuntimeError(f"Project '{project.name}' has an empty entry_point")
-            executable = Path(entrypoint_parts[0])
-            if not executable.is_absolute():
-                local_executable = runtime_workdir / executable
-                if local_executable.exists():
-                    entrypoint_parts[0] = str(local_executable)
-            first = Path(entrypoint_parts[0])
-            if first.suffix.lower() == ".py":
+            resolved_execution_module = (
+                node_plan_env.get("DAGFLOW_NODE_EXECUTION_MODULE")
+                if node_plan_launcher
+                else project_orchestrator_service.resolve_project_execution_module(project, runtime_workdir)
+            )
+            inferred_execution_module = project_orchestrator_service.infer_execution_module(
+                project.entry_point,
+                resolved_execution_module,
+            )
+            if inferred_execution_module and inferred_execution_module != project.entry_point:
+                ctx.log(
+                    "system",
+                    f"[dagflow] Entry point '{project.entry_point}' resuelto automáticamente como módulo "
+                    f"'{inferred_execution_module}'.",
+                )
+            if project.run_as_module:
+                module_name = inferred_execution_module or project.entry_point
+                cmd = [python, str(node_plan_launcher)] if node_plan_launcher else [python, "-m", module_name]
+            elif inferred_execution_module:
                 cmd = (
-                    [python, str(node_plan_launcher), *entrypoint_parts[1:]]
+                    [python, str(node_plan_launcher)]
                     if node_plan_launcher
-                    else [python, entrypoint_parts[0], *entrypoint_parts[1:]]
+                    else [python, "-m", inferred_execution_module]
                 )
             else:
-                if node_plan_launcher:
-                    raise RuntimeError(
-                        "El plan independiente por nodo requiere un archivo Python (.py) o el nombre "
-                        "del paquete que contiene ejecucion.py."
+                entrypoint_parts = shlex.split(project.entry_point, posix=os.name != "nt")
+                if not entrypoint_parts:
+                    raise RuntimeError(f"Project '{project.name}' has an empty entry_point")
+                executable = Path(entrypoint_parts[0])
+                if not executable.is_absolute():
+                    local_executable = runtime_workdir / executable
+                    if local_executable.exists():
+                        entrypoint_parts[0] = str(local_executable)
+                first = Path(entrypoint_parts[0])
+                if first.suffix.lower() == ".py":
+                    cmd = (
+                        [python, str(node_plan_launcher), *entrypoint_parts[1:]]
+                        if node_plan_launcher
+                        else [python, entrypoint_parts[0], *entrypoint_parts[1:]]
                     )
-                resolved_entrypoint = _resolve_project_entrypoint_executable(
-                    entrypoint_parts[0],
-                    runtime_workdir,
-                    python,
-                    run_env,
-                )
-                if resolved_entrypoint != entrypoint_parts[0]:
-                    ctx.log("system", f"[dagflow] Resolved project entrypoint: {resolved_entrypoint}")
-                entrypoint_parts[0] = resolved_entrypoint
-                cmd = entrypoint_parts
+                else:
+                    if node_plan_launcher:
+                        raise RuntimeError(
+                            "El plan independiente por nodo requiere un archivo Python (.py) o el nombre "
+                            "del paquete que contiene ejecucion.py."
+                        )
+                    resolved_entrypoint = _resolve_project_entrypoint_executable(
+                        entrypoint_parts[0],
+                        runtime_workdir,
+                        python,
+                        run_env,
+                    )
+                    if resolved_entrypoint != entrypoint_parts[0]:
+                        ctx.log("system", f"[dagflow] Resolved project entrypoint: {resolved_entrypoint}")
+                    entrypoint_parts[0] = resolved_entrypoint
+                    cmd = entrypoint_parts
 
         # 4. Args: node.config.args overrides project.default_args overrides ctx.override_args
         args_str = (
@@ -6088,10 +6209,14 @@ def _execute_python_script(ctx: ExecutionContext, node: Node) -> int:
                 "system",
                 f"[dagflow] Python script {position}/{len(scripts)}: {resolved_script_path}",
             )
-            cmd = [python, str(resolved_script_path)]
             args_str = str(script.get("args") or "")
-            if args_str:
-                cmd.extend(shlex.split(args_str))
+            cmd = python_script_command(
+                python,
+                resolved_script_path,
+                runtime.directory,
+                position,
+                shlex.split(args_str) if args_str else [],
+            )
             exit_code = run_subprocess(
                 cmd,
                 cwd=cwd,
@@ -6099,6 +6224,7 @@ def _execute_python_script(ctx: ExecutionContext, node: Node) -> int:
                 on_line=ctx.log,
                 cancel_event=ctx.cancel_event,
                 timeout=node.timeout_seconds or 0,
+                log_command=False,
             )
             if exit_code != 0:
                 ctx.log(

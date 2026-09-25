@@ -71,6 +71,7 @@ class NodeExecutionRead(BaseModel):
     loop_total: Optional[int] = None
     loop_label: Optional[str] = None
     loop_active: bool = False
+    quality_progress: Optional[dict[str, Any]] = None
     visual_status: Optional[str] = None
     queued_at: Optional[datetime] = None
     started_at: Optional[datetime] = None

@@ -1,15 +1,95 @@
 import { T } from "../../../../lib/i18n";
-import { AlertTriangle, ArrowRight, CheckCircle2, FolderOpen, Repeat2, Route } from "lucide-react";
+import { ExecutionsApi } from "../../../../lib/api";
+import { formatNodeDurationMs } from "../../../../lib/nodeReuse";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Eye, FolderOpen, Repeat2, Route } from "lucide-react";
+import { readLoopEndSummary } from "../loopEndSummary";
 
 type Translate = (es: string, en: string) => string;
 
 interface LoopEndConfigProps {
   tr: Translate;
+  executionId?: number | null;
+  nodeKey?: string | null;
+  onPreview?: () => void;
 }
 
-export function LoopEndConfig({ tr }: LoopEndConfigProps) {
+export function LoopEndConfig({ tr, executionId, nodeKey, onPreview }: LoopEndConfigProps) {
+  const [visibleIterations, setVisibleIterations] = useState(100);
+  const { data: xcoms } = useQuery({
+    queryKey: ["loop-end-summary", executionId, nodeKey],
+    queryFn: () => ExecutionsApi.xcoms(executionId!, nodeKey!),
+    enabled: Boolean(executionId && nodeKey),
+    refetchInterval: (query) => query.state.data?.some((item) => item.key === "loop_total_duration_ms") ? false : 2_000,
+  });
+  const summary = readLoopEndSummary(xcoms ?? []);
+  const iterationTimings = summary.timings;
+  const totalMs = summary.totalDurationMs;
+  const completedIterations = iterationTimings.length;
+  const successfulIterations = iterationTimings.filter((item) => item.status === "success").length;
+
   return (
     <div className="space-y-4">
+      {onPreview && (
+        <button type="button" className="btn-secondary" onClick={onPreview}>
+          <Eye className="h-4 w-4" />
+          {tr("Previsualizar iteraciones", "Preview iterations")}
+        </button>
+      )}
+      {totalMs !== null && (
+        <div className="rounded-lg border border-brand-300/60 bg-brand-500/10 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold text-ink-primary">
+                {tr("Tiempo total del loop", "Total loop time")}
+                {executionId ? ` · #${executionId}` : ""}
+              </div>
+              <div className="mt-1 text-xs text-ink-secondary">
+                {completedIterations} {tr("iteraciones registradas", "recorded iterations")}
+                {completedIterations > 0 && ` · ${successfulIterations} ${tr("exitosas", "successful")}`}
+              </div>
+            </div>
+            <span className="font-mono text-lg font-bold text-brand-700 dark:text-brand-200">
+              {formatNodeDurationMs(totalMs)}
+            </span>
+          </div>
+          {iterationTimings.length > 0 && (
+            <div className="mt-3 max-h-64 overflow-auto rounded-lg border border-line bg-bg-panel">
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-line px-3 py-2 text-[11px] font-bold text-ink-secondary">
+                <span>{tr("Iteración y valor", "Iteration and value")}</span>
+                <span>{tr("Duración", "Duration")}</span>
+              </div>
+              {iterationTimings.slice(0, visibleIterations).map((item) => (
+                <div key={item.iteration} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-line px-3 py-2 text-xs last:border-b-0">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-ink-primary">#{item.iteration}</span>
+                    {item.value !== null && item.value !== undefined && (
+                      <span className="ml-2 break-all text-ink-secondary">{String(item.value)}</span>
+                    )}
+                    {item.status !== "success" && (
+                      <span className="ml-2 text-amber-600">
+                        {item.status === "cancelled" ? tr("Cancelada", "Cancelled") : tr("Fallida", "Failed")}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono font-semibold text-ink-primary">{formatNodeDurationMs(item.duration_ms)}</span>
+                </div>
+              ))}
+              {iterationTimings.length > visibleIterations && (
+                <button
+                  type="button"
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-brand-700 hover:bg-bg-subtle dark:text-brand-200"
+                  onClick={() => setVisibleIterations((count) => count + 100)}
+                >
+                  {tr("Mostrar más iteraciones", "Show more iterations")}
+                  {` (${iterationTimings.length - visibleIterations})`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div className="rounded-lg border border-brand-300/60 bg-brand-500/10 p-4">
         <div className="flex items-start gap-3">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-brand-300/50 bg-bg-panel text-brand-700 shadow-sm dark:text-brand-200">

@@ -157,27 +157,27 @@ export function CanvasCommandToolbar({
       <button type="button" className="command-btn command-btn-success" aria-label={tr("Ejecutar selección", "Run selection")}
         title={tr("Ejecutar selección", "Run selection")} onClick={selected ? onRunSelectedAction : onRunActiveSuperNode}
         disabled={selected ? selectedActionRunPending : activeSuperNodeRunDisabled}>
-        {(selected ? selectedActionRunPending : activeSuperNodeRunPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}<span>{tr("Ejecutar", "Run")}</span>
+        {(selected ? selectedActionRunPending : activeSuperNodeRunPending) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}<span>{tr("Ejecutar", "Run")}</span>
       </button>
       <button type="button" className="command-btn command-btn-warning" aria-label={tr("Reiniciar selección", "Reset selection")}
         title={tr("Reiniciar selección y nodos posteriores", "Reset selection and downstream nodes")} onClick={selected ? onResetSelectedAction : onResetActiveSuperNode}
         disabled={selected ? selectedActionResetPending : activeSuperNodeResetDisabled}>
-        {(selected ? selectedActionResetPending : activeSuperNodeResetPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}<span>{tr("Reiniciar", "Reset")}</span>
+        {(selected ? selectedActionResetPending : activeSuperNodeResetPending) ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}<span>{tr("Reiniciar", "Reset")}</span>
       </button>
       <button type="button" className="command-btn command-btn-danger" aria-label={tr("Detener selección", "Stop selection")}
         title={selected ? selectedActionStopTitle : activeSuperNodeStopTitle} onClick={selected ? onStopSelectedAction : onStopActiveSuperNode}
         disabled={selected ? selectedActionStopDisabled : activeSuperNodeStopDisabled}>
-        {(selected ? selectedActionStopPending : activeSuperNodeStopPending) ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5" />}<span>{tr("Detener", "Stop")}</span>
+        {(selected ? selectedActionStopPending : activeSuperNodeStopPending) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-4 w-4" />}<span>{tr("Detener", "Stop")}</span>
       </button>
     </>}
     {!selected && !superNode && <>
-      <button type="button" className="command-btn command-btn-icon" onClick={onUndoCanvas} disabled={!canUndoCanvas} title={tr("Deshacer", "Undo")} aria-label={tr("Deshacer", "Undo")}><Undo2 className="h-3.5 w-3.5" /></button>
-      <button type="button" className="command-btn" onClick={onAutoLayout} title={tr("Ordenar nodos", "Arrange nodes")} aria-label={tr("Ordenar nodos", "Arrange nodes")}><GitBranch className="h-3.5 w-3.5" /><span>{tr("Ordenar", "Arrange")}</span></button>
+      <button type="button" className="command-btn command-btn-icon" onClick={onUndoCanvas} disabled={!canUndoCanvas} title={tr("Deshacer", "Undo")} aria-label={tr("Deshacer", "Undo")}><Undo2 className="h-4 w-4" /></button>
+      <button type="button" className="command-btn" onClick={onAutoLayout} title={tr("Ordenar nodos", "Arrange nodes")} aria-label={tr("Ordenar nodos", "Arrange nodes")}><GitBranch className="h-4 w-4" /><span>{tr("Ordenar", "Arrange")}</span></button>
     </>}
   </>;
   return (
     <ResponsiveCanvasToolbar primary={primary}>
-    <div className="toolbar-surface command-rail canvas-all-actions flex min-h-10 min-w-0 max-w-full flex-1 flex-wrap items-center gap-1 p-1">
+    <div data-compact={compactChrome} className="toolbar-surface command-rail canvas-all-actions flex min-h-10 min-w-0 max-w-full flex-1 flex-wrap items-center gap-1 p-1">
       <div className="command-group">
         {isEditingSuperNode ? (
           <button
@@ -186,7 +186,7 @@ export function CanvasCommandToolbar({
             onClick={onExitSuperNode}
             title={tr("Volver al flujo principal", "Return to main flow")}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="h-4 w-4" />
             <T es={"Volver"} en={"Return"} />
           </button>
         ) : (
@@ -199,7 +199,7 @@ export function CanvasCommandToolbar({
               aria-label={tr("Deshacer", "Undo")}
               title={tr("Deshacer último cambio del canvas (Ctrl/Cmd + Z)", "Undo the last canvas change (Ctrl/Cmd + Z)")}
             >
-              <Undo2 className="h-3.5 w-3.5" />
+              <Undo2 className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -209,7 +209,7 @@ export function CanvasCommandToolbar({
               aria-label={tr("Rehacer", "Redo")}
               title={tr("Rehacer cambio del canvas (Ctrl/Cmd + Y)", "Redo canvas change (Ctrl/Cmd + Y)")}
             >
-              <Redo2 className="h-3.5 w-3.5" />
+              <Redo2 className="h-4 w-4" />
             </button>
           </>
         )}
@@ -221,7 +221,17 @@ export function CanvasCommandToolbar({
           aria-label={showEdgeLabels ? tr("Ocultar nombres de conexiones", "Hide connection labels") : tr("Mostrar nombres de conexiones", "Show connection labels")}
           aria-pressed={showEdgeLabels}
         >
-          <Tags className="h-3.5 w-3.5" />
+          <Tags className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          className={showMiniMap ? "command-btn command-btn-active command-btn-icon" : "command-btn command-btn-icon"}
+          onClick={onToggleMiniMap}
+          title={showMiniMap ? tr("Ocultar mapa de nodos", "Hide node map") : tr("Mostrar mapa de nodos", "Show node map")}
+          aria-label={showMiniMap ? tr("Ocultar mapa de nodos", "Hide node map") : tr("Mostrar mapa de nodos", "Show node map")}
+          aria-pressed={showMiniMap}
+        >
+          <MapIcon className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -229,12 +239,12 @@ export function CanvasCommandToolbar({
           onClick={onAutoLayout}
           title={tr("Alinear nodos automáticamente", "Automatically align nodes")}
         >
-          <GitBranch className="h-3.5 w-3.5" />
+          <GitBranch className="h-4 w-4" />
           <T es={"Ordenar"} en={"Order"} />
         </button>
       </div>
 
-      {!compactChrome && !isEditingSuperNode && (
+      {!isEditingSuperNode && (
         <div className="command-group">
           {runWorkflowVisible && (
             <button
@@ -244,14 +254,14 @@ export function CanvasCommandToolbar({
               disabled={runWorkflowPending || !canRunWorkflow}
               title={runWorkflowPending ? tr("Ejecutando flujo completo", "Running full flow") : tr("Ejecutar flujo completo", "Run full flow")}
             >
-              {runWorkflowPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+              {runWorkflowPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
               {runWorkflowPending ? tr("Ejecutando...", "Running...") : tr("Flujo completo", "Full flow")}
             </button>
           )}
         </div>
       )}
 
-      {!compactChrome && !isEditingSuperNode && (
+      {!isEditingSuperNode && (
         <CanvasSensorToolbar
           summary={rootSensorSummary}
           status={rootSensorStatus}
@@ -266,7 +276,7 @@ export function CanvasCommandToolbar({
       {isEditingSuperNode && activeSuperNodeId && (
         <div className="command-group">
           <span className="command-chip">
-            <Boxes className="h-3.5 w-3.5" />
+            <Boxes className="h-4 w-4" />
             {activeSuperNodeLabel}
           </span>
           <button
@@ -276,7 +286,7 @@ export function CanvasCommandToolbar({
             disabled={activeSuperNodeRunDisabled}
             title={tr("Ejecuta el super nodo sin volver a correr dependencias anteriores ya exitosas", "Runs the super node without rerunning previously successful dependencies")}
           >
-            {activeSuperNodeRunPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+            {activeSuperNodeRunPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
             <T es={"Ejecutar"} en={"Execute"} />
           </button>
           <button
@@ -286,7 +296,7 @@ export function CanvasCommandToolbar({
             disabled={activeSuperNodeResetDisabled}
             title={tr("Borra estado de ejecución y cache del super nodo, sus internos y sus nodos posteriores; no toca anteriores", "Clears execution state and cache for the super node, its internal nodes, and downstream nodes; upstream nodes are unchanged")}
           >
-            {activeSuperNodeResetPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+            {activeSuperNodeResetPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
             <T es={"Reiniciar"} en={"Reboot"} />
           </button>
           <button
@@ -296,7 +306,7 @@ export function CanvasCommandToolbar({
             disabled={activeSuperNodeStopDisabled}
             title={activeSuperNodeStopTitle}
           >
-            {activeSuperNodeStopPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+            {activeSuperNodeStopPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-4 w-4 fill-current" />}
             <T es={"Detener"} en={"Arrest"} />
           </button>
         </div>
@@ -316,7 +326,7 @@ export function CanvasCommandToolbar({
                 onClick={onOpenCreateSuperNodeDialog}
                 title={tr("Crear un super nodo con los nodos seleccionados", "Create a super node from the selected nodes")}
               >
-                <Boxes className="h-3.5 w-3.5" />
+                <Boxes className="h-4 w-4" />
                 <T es={"Crear super nodo"} en={"Create super node"} />
               </button>
             )}
@@ -327,7 +337,7 @@ export function CanvasCommandToolbar({
                 onClick={() => onExtractSuperNodeContents(selectedRootSuperNodeId)}
                 title={tr("Elimina el super nodo y devuelve sus nodos internos al canvas principal", "Remove the super node and return its internal nodes to the main canvas")}
               >
-                <Boxes className="h-3.5 w-3.5" />
+                <Boxes className="h-4 w-4" />
                 <T es={"Extraer contenido"} en={"Extract content"} />
               </button>
             )}
@@ -338,7 +348,7 @@ export function CanvasCommandToolbar({
               disabled={duplicateSavePending}
               title={selectedNodeCount > 1 ? tr("Duplicar nodos seleccionados", "Duplicate selected nodes") : tr("Duplicar nodo", "Duplicate node")}
             >
-              {duplicateSavePending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Copy className="h-3.5 w-3.5" />}
+              {duplicateSavePending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
               {selectedNodeCount > 1 ? `Duplicar ${selectedNodeCount}` : "Duplicar"}
             </button>
           </div>
@@ -359,7 +369,7 @@ export function CanvasCommandToolbar({
                       : tr("Ejecuta este nodo sin volver a correr anteriores ya exitosos (Ctrl + Enter)", "Run this node without re-running previous successful ones (Ctrl + Enter)")
                 }
               >
-                {selectedActionRunPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {selectedActionRunPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
                 {selectedActionIsMulti ? tr("Ejecutar selección", "Execute selection") : tr("Ejecutar", "Execute")}
               </button>
               <button
@@ -373,7 +383,7 @@ export function CanvasCommandToolbar({
                     : tr("Borra estado y cache desde este nodo hacia adelante; no toca anteriores ni configuración", "Clear state and cache from this node forward; does not touch previous or configuration")
                 }
               >
-                {selectedActionResetPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                {selectedActionResetPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
                 <T es={"Reiniciar selección"} en={"Reset selection"} />
               </button>
               <button
@@ -383,7 +393,7 @@ export function CanvasCommandToolbar({
                 disabled={selectedActionStopDisabled}
                 title={selectedActionStopTitle}
               >
-                {selectedActionStopPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Square className="h-3.5 w-3.5 fill-current" />}
+                {selectedActionStopPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Square className="h-4 w-4 fill-current" />}
                 <T es={"Detener"} en={"Arrest"} />
               </button>
             </div>
@@ -394,7 +404,7 @@ export function CanvasCommandToolbar({
               className="command-btn command-btn-danger"
               onClick={onDeleteSelectedNodes}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
               {deleteSelectedLabel}
             </button>
             <button
@@ -404,23 +414,11 @@ export function CanvasCommandToolbar({
               title={clearSelectionLabel}
               aria-label={clearSelectionLabel}
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         </>
       )}
-
-      <div className="command-group">
-        <button
-          type="button"
-          className={showMiniMap ? "command-btn command-btn-active command-btn-icon" : "command-btn command-btn-icon"}
-          onClick={onToggleMiniMap}
-          title={showMiniMap ? tr("Ocultar mapa de nodos", "Hide node map") : tr("Mostrar mapa de nodos", "Show node map")}
-          aria-label={showMiniMap ? tr("Ocultar mapa de nodos", "Hide node map") : tr("Mostrar mapa de nodos", "Show node map")}
-        >
-          <MapIcon className="h-3.5 w-3.5" />
-        </button>
-      </div>
     </div>
     </ResponsiveCanvasToolbar>
   );

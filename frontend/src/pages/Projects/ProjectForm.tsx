@@ -108,7 +108,7 @@ export function ProjectForm({
         repo_url: payload.source === "azure_devops" ? payload.repo_url.trim() : null,
         repo_branch: payload.repo_branch.trim() || "master",
         azure_pat: payload.azure_pat.trim() || null,
-        entry_point: normalizeExecutionEntryPoint(payload.entry_point, payload.run_as_module),
+        entry_point: normalizeExecutionEntryPoint(payload.entry_point, payload.run_as_module) || null,
         python_executable: payload.python_executable.trim() || null,
         venv_path: payload.venv_path.trim() || null,
         default_args: payload.default_args.trim() || null,
@@ -379,15 +379,17 @@ export function ProjectForm({
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
-          <label className="label"><T es={"Punto de entrada"} en={"Entry point"} /></label>
+          <label className="label"><T es={"Punto de entrada (opcional)"} en={"Entry point (optional)"} /></label>
           <input
             className="input-mono mt-1"
             value={form.entry_point}
             onChange={(e) => set("entry_point", e.target.value)}
             onBlur={() => set("entry_point", normalizeExecutionEntryPoint(form.entry_point, form.run_as_module))}
             placeholder={form.run_as_module ? "ventas_diario.ejecucion" : "scripts/ventas_diario.py o ventas_diario"}
-            required
           />
+          <p className="mt-1 text-xs text-ink-muted">
+            {tr("Puedes dejarlo vacío y elegir el archivo principal en cada nodo Python Project.", "You can leave this blank and choose the main file in each Python Project node.")}
+          </p>
           <label className="mt-2 flex items-center gap-2 text-xs text-ink-secondary">
             <input
               type="checkbox"

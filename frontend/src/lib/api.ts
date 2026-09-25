@@ -783,7 +783,7 @@ export const AtlasYamlApi = {
     python_executable?: string | null;
     yaml_path?: string | null;
     workspace_directory?: string | null;
-  }) => api.post<AtlasDesktopSession>("/atlas-yaml/desktop/launch", data).then((r) => r.data),
+  }) => api.post<AtlasDesktopSession>("/atlas-yaml/desktop/launch", data, { timeout: 750_000 }).then((r) => r.data),
   desktopStatus: (sessionId: string) =>
     api.get<AtlasDesktopSession>(`/atlas-yaml/desktop/${encodeURIComponent(sessionId)}`).then((r) => r.data),
 };

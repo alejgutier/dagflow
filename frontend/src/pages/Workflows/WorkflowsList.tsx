@@ -71,6 +71,8 @@ import type {
 
 const CONFIGURATION_ISSUE_CODES = new Set([
   "python_project_missing_project",
+  "python_project_missing_main_file",
+  "python_project_invalid_main_file",
   "python_script_missing_path",
   "shell_missing_command",
   "shell_invalid_command",

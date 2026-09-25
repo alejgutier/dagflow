@@ -54,10 +54,10 @@ const TOKENS: Record<VisualStatus, VisualStatusToken> = {
   running: {
     labelEs: "Ejecutando",
     labelEn: "Running",
-    hex: "#6366f1",
-    classes: "bg-brand-50 text-brand-700 ring-brand-300/70 dark:bg-brand-500/10 dark:text-brand-200 dark:ring-brand-500/40",
-    dot: "bg-brand-500 dark:bg-brand-400",
-    bar: "bg-brand-500",
+    hex: "rgb(var(--color-node-running))",
+    classes: "status-badge-running",
+    dot: "status-dot-running",
+    bar: "status-bar-running",
   },
   waiting: {
     labelEs: "En espera",
@@ -70,10 +70,10 @@ const TOKENS: Record<VisualStatus, VisualStatusToken> = {
   checking: {
     labelEs: "Revisando",
     labelEn: "Checking",
-    hex: "#6366f1",
-    classes: "bg-brand-50 text-brand-700 ring-brand-300/70 dark:bg-brand-500/10 dark:text-brand-200 dark:ring-brand-500/40",
-    dot: "bg-brand-500 dark:bg-brand-400",
-    bar: "bg-brand-500",
+    hex: "rgb(var(--color-node-running))",
+    classes: "status-badge-running",
+    dot: "status-dot-running",
+    bar: "status-bar-running",
   },
   condition_met: {
     labelEs: "Condicion cumplida",
@@ -102,10 +102,10 @@ const TOKENS: Record<VisualStatus, VisualStatusToken> = {
   cancelled: {
     labelEs: "Cancelado",
     labelEn: "Cancelled",
-    hex: "#d97706",
-    classes: "bg-amber-50 text-amber-800 ring-amber-300/80 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/40",
-    dot: "bg-amber-500 dark:bg-amber-400",
-    bar: "bg-amber-500",
+    hex: "rgb(var(--color-node-cancelled))",
+    classes: "status-badge-cancelled",
+    dot: "status-dot-cancelled",
+    bar: "status-bar-cancelled",
   },
   paused: {
     labelEs: "Pausado",

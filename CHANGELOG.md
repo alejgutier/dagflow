@@ -1,536 +1,558 @@
-# Dagflow — Changelog
+# Novedades de Dagflow
 
-## En desarrollo — 20 de septiembre de 2026
+## Versión 1.0.2
 
-### Calidad LZ por rango de períodos — 23 de septiembre de 2026
+**Primera publicación:** 18 de septiembre de 2026.
 
-- Nueva opción «Evolución por período», sin sustituir la comparación de dos
-  cortes. Permite frecuencia diaria, mensual o anual; rango fijo o últimos N
-  períodos cerrados recalculados en Bogotá. La configuración conserva reglas,
-  columnas y filtros anteriores para volver al modo de dos cortes.
-- Cada corte utiliza filtros sobre particiones verificadas; SQL agregado
-  directo con IF, sin CASE, CTE ni subconsultas. No hay lecturas completas sin
-  filtro en esta modalidad, tampoco en zonas no protegidas.
-- Los cambios se comparan con el corte calendario inmediatamente anterior.
-  El primero es línea base; períodos ausentes y consultas fallidas quedan
-  visibles, sin saltarlos ni convertirlos en resultados exitosos.
-- Dashboard con evolución de volúmenes y controles, selección de tabla y
-  filtro de incidencias por período. Consolidado, CSV e informe HTML incluyen
-  los cortes; los indicadores generales abarcan el rango, no duplican registros.
-- Una lectura por período y bloque, sin traer filas de negocio a memoria;
-  límites de 60 períodos, 2.000 consultas y 250.000 resultados por ejecución.
-
-**Resumen corporativo:** seguimiento de la calidad a lo largo del tiempo,
-con rangos automatizables, períodos ausentes visibles y protección de las
-particiones y del costo de consulta.
-
-### Informes de ingestas y calidad — 23 de septiembre de 2026
-
-- Ingestion Status evalúa el rezago según la precisión de las particiones:
-  días, meses o años. Para meses/años espera el último período cerrado por
-  defecto y permite exigir el período en curso. Con referencia al 22/09/2026,
-  agosto está actualizado; marzo presenta cinco meses de rezago.
-- Las fechas inválidas o futuras no se presentan como una actualización válida.
-  El período esperado queda visible y el antiguo cálculo en días se conserva
-  únicamente como diagnóstico compatible con configuraciones anteriores.
-- Resultados de Ingestion Status y Data Quality LZ en español, con vista esencial
-  y detalle técnico opcional. Las claves internas permanecen estables para no
-  romper los consumidores ya configurados. Los CSV también usan encabezados y
-  estados en español, con protección frente a fórmulas procedentes de texto.
-- Nuevo informe visual de Data Quality LZ: indicadores, distribución de estados,
-  volúmenes por tabla, filtros e incidencias explicadas con su cambio y umbral.
-  El cumplimiento excluye errores, controles informativos y no evaluables;
-  nunca los cuenta como datos correctos ni suma volúmenes por cada variable.
-- Correos y adjuntos HTML con presentación ejecutiva, resumen y estados claros,
-  estilos en línea orientados a clientes de correo y sin títulos redundantes.
-  El correo prioriza hasta 30 controles y el dashboard hasta 100 incidencias;
-  los límites son explícitos y el consolidado/CSV conserva el detalle completo.
-- El informe aprovecha las métricas SQL ya obtenidas: no descarga datos de
-  negocio ni agrega consultas a Impala. Manual actualizado con ejemplos y
-  explicación de cada indicador.
-- Se habilita correctamente la previsualización de resultados disponibles en
-  Query LZ, Ingestion Status y Data Quality LZ; ya no depende de que el nodo
-  pertenezca a la categoría ETL.
-
-**Resumen corporativo:** alertas acordes con la frecuencia de cada tabla,
-resultados comprensibles en español e informes ejecutivos que priorizan dónde
-actuar, sin aumentar las consultas de calidad ni romper flujos existentes.
-
-### Ajustes de experiencia y controles — 22 de septiembre de 2026
-
-- El nombre del flujo gana jerarquía con mayor peso tipográfico y un acento
-  discreto, conservando la altura de la cabecera en ambos temas.
-- La barra del canvas adapta sus acciones al ancho disponible: ejecutar,
-  reiniciar y detener permanecen accesibles; las herramientas secundarias se
-  reúnen en «Más acciones», sin cortar textos ni ocultarlos con desplazamiento.
-- Los nodos que no producen datasets permiten descubrir los productores
-  anteriores a través de sus conexiones. Human Approval, Flow Control y los
-  demás controles conservan sus condiciones de ejecución. Si llegan varios
-  datasets distintos, se elige explícitamente el que se necesita.
-- Loop mensual permite configurar ambos extremos con período fijo, mes actual,
-  mes anterior u «Hoy menos» una cantidad de días o meses. La vista previa y
-  la ejecución usan Bogotá; los desplazamientos se recalculan en cada corrida.
-- Atlas busca primero el Python del comando `atlas` y permite elegir el entorno
-  de su interfaz. Las instalaciones Python declaran PyQt6 explícitamente. El
-  motor de Atlas sigue incluido en el EXE; su interfaz se lanza con un Python
-  externo y necesita Atlas/PyQt6 en ese mismo entorno.
-
-**Resumen corporativo:** mejor identificación del flujo, barra sin acciones
-recortadas, continuidad de datos a través de controles, períodos automatizados
-y apertura de Atlas con un entorno claramente identificable.
-
-### Empaquetado Windows reproducible
-
-- El frontend embebido se toma de una unica ruta canonica verificada; una
-  instalacion editable anterior ya no puede aportar assets distintos al EXE.
-- Los assets con hash se preservan byte por byte al mover el proyecto mediante
-  Git, evitando conversiones LF/CRLF en Windows.
-- Si un archivo textual fue copiado desde el navegador, el diagnostico repara
-  automaticamente solo BOM, CRLF o salto final y unicamente cuando el resultado
-  coincide byte por byte con el SHA-256 del manifiesto; cambios reales se bloquean.
-- Vite genera los chunks JavaScript con caracteres invisibles escapados en ASCII
-  y la preparacion del bundle impide publicar archivos que el portapapeles de
-  Windows no pueda conservar al recrearlos manualmente desde GitHub.
-- La correccion de compatibilidad se aplica sin rotar los nombres del bundle ya
-  publicado: solo cambian los chunks que contenian controles invisibles y el
-  manifiesto, evitando recopiarlos todos en el equipo empresarial.
-- El autodiagnostico renueva solamente la extraccion onefile correspondiente
-  al candidato y conserva intacta la cache costosa de compilacion.
-
-**Resumen corporativo:** builds de Windows mas reproducibles, recuperables y
-resistentes a copias antiguas o extracciones locales incompletas.
-
-- El diagnostico importa y valida los modelos criticos del backend antes de
-  iniciar Nuitka. Una copia manual incompleta de `AdminRequest` ahora falla en
-  segundos, no despues de terminar la compilacion del EXE.
-
-### Shell seguro de varios pasos
-
-- Shell vuelve a la biblioteca como nodo de Procesamiento y permite programar
-  hasta 25 sentencias, una por línea, con ejecución secuencial y parada en el
-  primer código de salida fallido.
-- Cada paso se lanza directamente como proceso, sin Bash, PowerShell, CMD ni
-  `shell=True`. Las operaciones internas seguras `cd`, `dir`, `pwd` y `echo`
-  permiten navegar, listar y diagnosticar conservando la carpeta entre líneas.
-- Lista blanca administrada por la instalación, lista negra de defensa adicional,
-  carpeta restringida a raíces aprobadas y límites de tamaño y cantidad.
-- Se bloquean rutas de ejecutables, scripts e intérpretes, pipes, redirecciones,
-  encadenamiento, sustitución de comandos, descargas y utilidades destructivas.
-- En Windows se habilitan consultas locales de solo lectura como `ipconfig`,
-  `systeminfo`, `tasklist` y `where`, con acceso remoto y credenciales bloqueados.
-- AWS CLI puede iniciar sesión mediante `aws sso login` con cualquier perfil o
-  sesión configurada. Otros subcomandos AWS y opciones que redirigen endpoints,
-  debilitan SSL o exponen trazas de autenticación permanecen bloqueados.
-- El formulario muestra pasos, bloqueos y comandos autorizados antes de ejecutar;
-  la consola identifica cada paso y conserva stdout/stderr del proceso.
-- Manual de autoservicio ampliado a 43 nodos y configuración de instalación
-  documentada para Windows y desarrollo local.
-
-**Resumen corporativo:** automatización por terminal con permisos explícitos,
-trazabilidad por paso y sin exponer una consola arbitraria dentro de los flujos.
-
-### Supernodos, scripts y periodos dinámicos
-
-- Consola individual disponible dentro del supernodo, desde cada tarjeta o su
-  menú de acciones, tanto para logs en vivo como para el historial del nodo.
-- La consola abierta antes del arranque descubre la ejecución automáticamente;
-  al cambiar de nodo se descartan eventos tardíos de la consola anterior.
-- Python script resuelve las rutas relativas desde el directorio de trabajo
-  configurado. Se verifica la reejecución del archivo original, también con
-  varios scripts, sin reemplazar las rutas guardadas por archivos temporales.
-  El reporte concreto de una copia inexistente aún necesita el mensaje y ruta
-  del error para confirmar su causa; no se da por reproducido con esta corrección.
-- Loop Start incorpora un rango mensual dinámico con extremos incluidos. La
-  interfaz exige año y mes, ofrece cierres claros —mes actual, mes anterior o
-  período fijo— y muestra el rango resuelto y su cantidad de ejecuciones. Los
-  flujos antiguos se normalizan al guardar y las listas manuales se conservan.
-- Validación de fechas y límite de iteraciones, vista previa y manual ampliado.
-  Las expresiones admitidas no ejecutan código arbitrario.
-
-**Resumen corporativo:** mayor visibilidad de los procesos internos, rutas de
-scripts más consistentes y ciclos mensuales que se actualizan sin mantenimiento manual.
-
-## En desarrollo — 19 de septiembre de 2026
+La versión 1.0.2 reúne 190 mejoras, incluidas las incorporadas después de su
+primera publicación. El resumen está al final; los cambios se detallan por tema
+y cada número describe una mejora concreta.
 
 ### Data Quality LZ
 
-- Nuevo nodo de Procesamiento para evaluar varias tablas en Impala, separado de
-  Data Quality ETL y sin PSI. Controles de volumen, nulidad, promedio, dispersión,
-  ceros, negativos, rangos, categorías, extremos y diversidad aproximada.
-- Modo Rápido: conexión, tablas, controles y Ejecutar, sin asistente obligatorio.
-  Detecta periodos disponibles y columnas compatibles; las opciones detalladas
-  quedan en Personalizado y se conservan las configuraciones existentes.
-- Configuración personalizada por tabla, periodos y controles, selección masiva
-  y paginada de columnas, umbrales y acciones de advertencia o fallo.
-- Consultas agregadas directas con IF, sin CASE, CTE ni subconsultas en FROM/WHERE;
-  filtros físicos obligatorios para esquemas resultados* y s_*.
-- Ejecución por bloques acotados, cancelación y timeout, máximo dos consultas
-  de calidad por DSN y perfiles históricos sin guardar registros de negocio.
-- Referencia reutilizable únicamente con confirmación explícita de inmutabilidad.
-  Los resultados incompletos no se convierten en OK; se conservan reportes ante fallos.
-- Consolidado, HTML y CSV; integración de tabla en el cuerpo y reporte adjunto
-  en Send Email. Manual ampliado a 42 nodos.
-- Requiere validar compatibilidad del driver y rendimiento en Impala empresarial;
-  las pruebas locales no certifican tiempos sobre millones de registros.
+1. Nuevo nodo de Procesamiento para evaluar varias tablas en Impala, separado de Data Quality
+   ETL y sin PSI. Controles de volumen, nulidad, promedio, dispersión, ceros, negativos,
+   rangos, categorías, extremos y diversidad aproximada.
+2. Modo Rápido: conexión, tablas, controles y Ejecutar, sin asistente obligatorio. Detecta
+   periodos disponibles y columnas compatibles; las opciones detalladas quedan en
+   Personalizado y se conservan las configuraciones existentes.
+3. Configuración personalizada por tabla, periodos y controles, selección masiva y paginada de
+   columnas, umbrales y acciones de advertencia o fallo.
+4. Consultas agregadas directas con IF, sin CASE, CTE ni subconsultas en FROM/WHERE; filtros
+   físicos obligatorios para esquemas resultados* y s_*.
+5. Ejecución por bloques acotados, cancelación y timeout, máximo dos consultas de calidad por
+   DSN y perfiles históricos sin guardar registros de negocio.
+6. Referencia reutilizable únicamente con confirmación explícita de inmutabilidad. Los
+   resultados incompletos no se convierten en OK; se conservan reportes ante fallos.
+7. Data Quality LZ genera consolidado, HTML y CSV; Send Email puede incluir su tabla en el
+   cuerpo del mensaje o adjuntar el informe.
+8. **Evolución por período** permite revisar controles diarios, mensuales o anuales a lo largo
+   de un rango.
+9. El rango puede ser fijo o abarcar los últimos N períodos cerrados, calculados con la zona
+   horaria de Bogotá.
+10. Se puede volver a la comparación de dos cortes sin perder reglas, columnas ni filtros
+    configurados.
+11. Cada corte consulta las particiones verificadas que le corresponden mediante SQL agregado.
+    Esta modalidad evita lecturas de tablas completas.
+12. Cada resultado se compara con el período calendario inmediatamente anterior; el primer
+    corte aparece como línea base.
+13. Los períodos sin datos y las consultas fallidas quedan identificados en el resultado y no
+    se presentan como éxitos.
+14. El dashboard muestra evolución de volúmenes y controles, selección de tabla y filtros de
+    incidencias por período.
+15. El consolidado, el CSV y el informe HTML incluyen los períodos del rango sin duplicar los
+    indicadores generales.
+16. Los límites por ejecución son 60 períodos, 2.000 consultas y 250.000 resultados.
+17. Los cálculos de calidad por varios períodos agrupan métricas compatibles en menos
+    consultas y evitan repetir lecturas de las mismas particiones.
+18. La cancelación detiene el trabajo pendiente y actualiza el estado visible del nodo; una
+    corrida detenida deja de aparecer como si continuara ejecutándose.
+19. La acción **Queries** del menú del nodo muestra el SQL lanzado por Data Quality LZ durante
+    la corrida seleccionada, en orden y con hora de ejecución.
+20. Cada consulta de esa vista se puede abrir y copiar al portapapeles. Las consultas de otras
+    corridas no se mezclan con la seleccionada.
+21. Los resultados de Ingestion Status y Data Quality LZ presentan una vista esencial en
+    español y permiten abrir los detalles técnicos.
+22. Los CSV usan encabezados y estados en español y protegen las celdas cuando el texto de
+    origen podría interpretarse como fórmula.
+23. El informe visual de Data Quality LZ muestra indicadores, distribución de estados y
+    volúmenes por tabla.
+24. Sus filtros permiten revisar incidencias junto con el cambio observado y el umbral
+    configurado.
+25. El cumplimiento excluye errores, controles informativos y no evaluables.
+26. El informe utiliza las métricas SQL ya calculadas, sin consultas adicionales a Impala ni
+    descarga de filas de negocio.
+27. Se habilita correctamente la previsualización de resultados disponibles en Query LZ,
+    Ingestion Status y Data Quality LZ; ya no depende de que el nodo pertenezca a la categoría
+    ETL.
 
-**Resumen corporativo:** permite detectar cambios relevantes en las tablas antes
-de procesarlas y compartir incidencias, con controles SQL acotados y configurables.
+**Límite conocido:** el rendimiento depende del driver ODBC, Impala, la cantidad de
+controles y el número de períodos elegidos.
 
-## 1.0.2 — 18 de septiembre de 2026
+### Ingestion Status
 
-**Fecha de producción:** 18 de septiembre de 2026.  
-**Tipo de entrega:** mejoras funcionales, experiencia de usuario y estabilidad.
+28. Consulta la última ingestión de una lista de tablas mediante la conexión Impala ODBC y
+    `SHOW TABLE STATS`, consolidando los resultados.
+29. Detecta las columnas de partición anteriores a `#Rows` y descarta los campos estadísticos
+    posteriores, como archivos, tamaño, formato o ubicación.
+30. Reconoce `ingestion_year`, `ingestion_month`, `ingestion_day` y `year`, `month`, `day`,
+    independientemente del orden de las columnas.
+31. Construye la fecha en orden año–mes–día: `yyyyMMdd`, `yyyyMM` o `yyyy`, según la precisión
+    disponible. Evita interpretar mes–año como una fecha cronológicamente ordenable.
+32. Ya no exige una expresión manual de fecha ni un campo de “rezago permitido”. La fecha de
+    referencia sirve para calcular el rezago del consolidado.
+33. Permite filtrar los resultados después de consultar las tablas y configurar timeout y
+    tratamiento de errores de consulta.
+34. Publica dataset, tabla HTML, texto y reporte HTML para otros nodos.
+35. Se simplifica su uso desde Send Email: se puede seleccionar la tabla para incluirla en el
+    cuerpo o adjuntar el reporte sin escribir expresiones técnicas.
+36. Se retira del inspector el aviso técnico verde de detección automática.
+37. **Ingestion Status** evalúa el rezago de cada tabla en días, meses o años, según la
+    precisión de sus particiones.
+38. En tablas mensuales o anuales espera el último período cerrado de forma predeterminada;
+    también puede exigir el período en curso.
+39. Las fechas inválidas o futuras no se presentan como una actualización válida. El período
+    esperado queda visible y el antiguo cálculo en días se conserva únicamente como
+    diagnóstico compatible con configuraciones anteriores.
 
-### Resumen para el equipo
+**Alcance:** la fecha procede de las particiones. Una partición existente o estadísticas
+desactualizadas no garantizan que la carga esté completa.
 
-Dagflow 1.0.2 incorpora nuevas formas de controlar los flujos, revisar la
-actualización de tablas y notificar resultados. Mejora la claridad de los
-estados y tiempos, la estabilidad del guardado, los registros de ejecución y
-la experiencia visual en ambos temas. Incluye un manual ampliado para facilitar
-el uso autónomo de la aplicación.
+### Loops y supernodos
 
-Este documento consolida los cambios trabajados para esta entrega. Distingue
-las funcionalidades implementadas de las verificaciones y de los pendientes
-que requieren validación en el entorno empresarial; la fecha de producción
-declarada no equivale a confirmar un despliegue ya realizado.
+40. Loop Start incorpora un rango mensual dinámico con ambos extremos incluidos.
+41. La configuración muestra cuántas iteraciones tendrá el rango antes de ejecutar.
+42. Se validan las fechas y el límite de iteraciones. Las listas manuales de flujos anteriores
+    siguen disponibles.
+43. El loop mensual admite como extremos un período fijo, el mes actual, el anterior o una
+    fecha relativa expresada como «Hoy menos».
+44. La vista previa muestra el rango mensual resuelto. Los extremos relativos se recalculan en
+    Bogotá en cada ejecución.
+45. Se corrigió la validación de los límites del loop para que una conexión legítima del flujo
+    no impida ejecutar la región repetible.
+46. Al iterar por una columna de un dataset, cada vuelta recibe únicamente las filas
+    correspondientes al valor actual de esa columna.
+47. Los nodos del cuerpo muestran su propio estado y progreso mientras se ejecutan. Un nodo
+    **Wait**, por ejemplo, indica su avance sin depender de que el progreso aparezca
+    únicamente en **Loop End**.
+48. **Loop End** muestra el tiempo total transcurrido del ciclo y conserva la duración de cada
+    iteración.
+49. **Previsualizar iteraciones** permite consultar una tabla con número, valor, duración y
+    estado de cada vuelta. Si hay muchas, se cargan en grupos.
+50. Las variables `***loop.item`, `***loop.index` y `***loop.total` están disponibles en la
+    configuración de los nodos del cuerpo. **Python script** también las resuelve dentro del
+    contenido de los archivos que ejecuta.
+51. El comportamiento del loop, sus variables y la vista de progreso se aplica igualmente
+    cuando el ciclo está dentro de un supernodo.
+52. Consola individual disponible dentro del supernodo, desde cada tarjeta o su menú de
+    acciones, tanto para logs en vivo como para el historial del nodo.
+53. La consola abierta antes del arranque descubre la ejecución automáticamente; al cambiar de
+    nodo se descartan eventos tardíos de la consola anterior.
+54. Las conexiones de retorno de un loop no admiten inserción, para conservar la estructura
+    del ciclo.
 
-### 1. Nuevos nodos y control de ejecución
+### Flow Control, aprobación y ejecuciones
 
-- **Flow Control:** permite dividir una línea en dos o tres ramas de ejecución
-  o unir dos o tres líneas antes de continuar. No mezcla datasets: coordina
-  ejecuciones.
-- En modo unión se puede exigir que todas las entradas terminen correctamente
-  o esperar a que todas finalicen, aunque alguna falle. Esta última opción no
-  convierte un proceso fallido en exitoso.
-- **Human Approval:** permite detener una ruta para recibir una aprobación o
-  rechazo del usuario, con el contexto y comentario configurados.
-- La solicitud pendiente puede resolverse desde el inspector. En el canvas
-  aparecen accesos compactos para aprobar —verde, con una marca de verificación—
-  y rechazar. No es necesario buscar la decisión en la configuración estática.
-- La aprobación pendiente queda asociada a su ejecución; una rama independiente
-  puede continuar mientras otra espera la decisión.
-- Los nuevos nodos mantienen nombres en inglés, coherentes con la biblioteca:
-  **Flow Control**, **Human Approval** e **Ingestion Status**. Las instrucciones
-  y ayudas para el usuario permanecen en español.
+55. **Flow Control:** permite dividir una línea en dos o tres ramas de ejecución o unir dos o
+    tres líneas antes de continuar. No mezcla datasets: coordina ejecuciones.
+56. En modo unión se puede exigir que todas las entradas terminen correctamente o esperar a
+    que todas finalicen, aunque alguna falle. Esta última opción no convierte un proceso
+    fallido en exitoso.
+57. **Human Approval:** permite detener una ruta para recibir una aprobación o rechazo del
+    usuario, con el contexto y comentario configurados.
+58. La aprobación pendiente queda asociada a su ejecución; una rama independiente puede
+    continuar mientras otra espera la decisión.
+59. Flow Control, Human Approval e Ingestion Status conservan nombres consistentes en la
+    biblioteca y ayudas en español.
+60. Los nodos de control pueden encontrar datasets producidos antes de ellos siguiendo las
+    conexiones del flujo.
+61. Si hay varios datasets distintos disponibles, el nodo permite elegir cuál utilizar.
+62. Las ramas independientes pueden avanzar en paralelo, también dentro de supernodos.
+63. La capacidad predeterminada permite ejecutar hasta ocho nodos concurrentes, según los
+    recursos y dependencias del flujo.
+64. Se corrigen interferencias visuales entre ejecuciones simultáneas, para que iniciar otro
+    nodo —incluido otro Harbor— no reinicie el progreso ni la terminal del primero.
+65. Se mantienen separados los tiempos, estados y registros de cada nodo y ejecución,
+    incluidos los resultados de corridas parciales.
+66. Se refuerza el manejo de actualizaciones fuera de orden y de resultados históricos para
+    evitar que sustituyan incorrectamente un estado más reciente.
+67. Los nodos reutilizados muestran la duración de su ejecución original, en milisegundos,
+    segundos o minutos, en lugar del tiempo casi nulo de reutilizar.
+68. **Reutilizado** aparece únicamente durante la ejecución que está usando ese resultado.
+    Cuando termina, queda el estado exitoso y su duración original.
+69. Se separan etiqueta y duración en la barra para evitar recortes, incluso con tiempos
+    largos, diferentes densidades del canvas y distintos niveles de zoom.
+70. Al salir y volver al flujo se recupera el último estado válido de cada nodo, incluidos
+    nodos internos de supernodos y resultados de varias corridas parciales.
+71. Agregar o mover un nodo no oculta por sí solo los resultados de ramas ajenas. Un fallo
+    posterior no se sustituye por un éxito histórico anterior.
+72. Se conserva la duración a través de reutilizaciones sucesivas y, para los nuevos
+    registros, aunque posteriormente se elimine la ejecución de origen.
+73. Si un registro antiguo no permite determinar la duración original, se muestra `—` en lugar
+    de inventar un tiempo.
+74. Se prioriza la duración medida por el backend al mostrar nodos terminados, evitando
+    diferencias de 1 ms al convertir las fechas en el navegador.
+75. El listado de ejecuciones simultáneas del canvas cuenta solo las corridas que siguen en
+    marcha; las finalizadas o pausadas dejan de figurar como activas.
+76. **Human Approval** muestra las acciones **Aprobar** y **Rechazar** en la tarjeta del nodo
+    cuando la corrida llega al punto de decisión.
+77. Al reiniciar **Human Approval**, la solicitud y la decisión pendientes se asocian a la
+    nueva corrida. No se reutiliza una aprobación anterior.
 
-### 2. Ingestion Status: actualidad de las tablas
+**Concurrencia:** la cantidad efectiva de nodos en paralelo depende de los recursos,
+las dependencias del flujo y los servicios externos.
 
-- Consulta la última ingestión de una lista de tablas mediante la conexión
-  Impala ODBC y `SHOW TABLE STATS`, consolidando los resultados.
-- Detecta las columnas de partición anteriores a `#Rows` y descarta los campos
-  estadísticos posteriores, como archivos, tamaño, formato o ubicación.
-- Reconoce `ingestion_year`, `ingestion_month`, `ingestion_day` y
-  `year`, `month`, `day`, independientemente del orden de las columnas.
-- Construye la fecha en orden año–mes–día: `yyyyMMdd`, `yyyyMM` o `yyyy`,
-  según la precisión disponible. Evita interpretar mes–año como una fecha
-  cronológicamente ordenable.
-- Ya no exige una expresión manual de fecha ni un campo de “rezago permitido”.
-  La fecha de referencia sirve para calcular el rezago del consolidado.
-- Permite filtrar los resultados después de consultar las tablas y configurar
-  timeout y tratamiento de errores de consulta.
-- Publica dataset, tabla HTML, texto y reporte HTML para otros nodos.
-- Se simplifica su uso desde Send Email: se puede seleccionar la tabla para
-  incluirla en el cuerpo o adjuntar el reporte sin escribir expresiones técnicas.
-- Se retira del inspector el aviso técnico verde de detección automática.
+### Editor visual, parámetros y Wait
 
-**Alcance de la información:** la fecha procede de las particiones, no de una
-auditoría de completitud. Una partición existente o unas estadísticas de filas
-desactualizadas no prueban que la carga esté completa. La precisión mensual o
-anual se respeta al calcular el rezago.
+78. Al arrastrar un nodo de la biblioteca sobre una conexión compatible, la conexión se
+    resalta y el nodo se inserta entre sus dos extremos al soltarlo.
+79. Las conexiones de entrada y salida se crean automáticamente. La inserción también funciona
+    dentro de supernodos.
+80. Si falta espacio, el editor desplaza los nodos siguientes lo necesario para alojar el
+    nuevo, con una separación acorde a la de sus vecinos.
+81. La cabecera conserva **Editor visual**, la cantidad de nodos y conexiones y el estado de
+    la ejecución juntos, también mientras el flujo está activo.
+82. Las acciones del canvas se distribuyen entre la barra superior y la barra de herramientas
+    para mantenerlas visibles en pantallas más estrechas.
+83. Los parámetros del flujo ocupan menos altura y permiten revisar más valores a la vez sin
+    desplegar una tarjeta grande por cada uno.
+84. El nombre del flujo gana jerarquía con mayor peso tipográfico y un acento discreto,
+    conservando la altura de la cabecera en ambos temas.
+85. Las acciones del canvas se adaptan al ancho disponible para conservar accesibles
+    **Ejecutar**, **Reiniciar** y **Detener**.
+86. Cambiar la configuración de ejecución invalida el resultado previo del nodo afectado,
+    evitando tener que reiniciarlo manualmente para aplicar los cambios.
+87. Si se modifica un campo mientras se está guardando, el editor no da por guardado ese
+    cambio reciente hasta que también se haya enviado.
+88. Los cambios rápidos del mismo flujo se guardan en orden: una versión anterior no
+    sobrescribe la más reciente. Esto no detiene otros flujos ni la ejecución de nodos.
+89. Al salir y volver después de guardar o reiniciar resultados, el editor carga el estado
+    actualizado en lugar de recuperar una copia anterior.
+90. Al guardar, cancelar, cambiar de nodo o recargar no se pierde un cambio confirmado ni
+    reaparece un borrador descartado.
+91. El campo se puede vaciar mientras se edita, sin reintroducir un cero.
+92. La unidad seleccionada —segundos, minutos u horas— no cambia al borrar o modificar el
+    número.
+93. Se admiten decimales y los botones rápidos eligen duración y unidad coherentes.
+94. Un cero explícito es válido; vacío, negativos y valores no finitos impiden guardar o
+    ejecutar hasta corregirlos.
+95. Cancelar descarta el borrador y otro nodo no hereda la edición anterior.
+96. Ejecutar desde el inspector utiliza la duración recién editada sin exigir un guardado
+    separado. Internamente se conserva el contrato en segundos.
+97. Los editores SQL, Python y JSON separan actualizaciones externas de la edición manual y
+    del historial de deshacer, evitando duplicación de contenido y contaminación al cambiar de
+    archivo o nodo.
 
-### 3. Send Email: archivos locales y seguridad
+### Send Email
 
-- Permite seleccionar uno o varios archivos del equipo, además de los reportes
-  generados por nodos anteriores.
-- Se corrige el selector que dejaba inhabilitados documentos de uso habitual.
-  Se admiten, entre otros, `.txt`, `.doc`, `.msg`, `.csv`, `.png`, `.jpg`,
-  `.xls` y `.xlsx`, sujetos a las validaciones del archivo y del envío.
-- Se mantiene el bloqueo de ejecutables y scripts, incluidos `.exe`, `.bat`,
-  `.py` y `.ps1`, así como otros tipos de riesgo definidos por la aplicación.
-- Se valida también en el backend; cambiar el nombre de un ejecutable no
-  convierte su contenido en un adjunto aceptable.
-- Se conservan controles sobre tamaño total, archivos sospechosos y envío de
-  adjuntos a dominios externos. La selección del archivo no omite esos controles.
-- Los reportes de nodos anteriores se adjuntan según la selección del usuario;
-  no se agregan todos automáticamente por estar conectados.
+98. Permite seleccionar uno o varios archivos del equipo, además de los reportes generados por
+    nodos anteriores.
+99. Se corrige el selector que dejaba inhabilitados documentos de uso habitual. Se admiten,
+    entre otros, `.txt`, `.doc`, `.msg`, `.csv`, `.png`, `.jpg`, `.xls` y `.xlsx`, sujetos a
+    las validaciones del archivo y del envío.
+100. Se mantiene el bloqueo de ejecutables y scripts, incluidos `.exe`, `.bat`, `.py` y
+     `.ps1`, así como otros tipos de riesgo definidos por la aplicación.
+101. Se valida también en el backend; cambiar el nombre de un ejecutable no convierte su
+     contenido en un adjunto aceptable.
+102. Se conservan controles sobre tamaño total, archivos sospechosos y envío de adjuntos a
+     dominios externos. La selección del archivo no omite esos controles.
+103. Los reportes de nodos anteriores se adjuntan según la selección del usuario; no se
+     agregan todos automáticamente por estar conectados.
+104. Nueva opción **Personalizar por resultado**: permite configurar mensaje de éxito, mensaje
+     de fallo o ambos dentro del mismo nodo.
+105. Cada mensaje dispone de asunto, cuerpo HTML/texto, tablas incrustadas y adjuntos propios,
+     con previsualización.
+106. **Compartir destinatarios** permite usar las mismas listas o definir destinatarios
+     diferentes para éxito y fallo, incluidos Para, CC y BCC. Por ejemplo: negocio cuando
+     termina bien y soporte cuando falla.
+107. Se conservan los borradores al desactivar un mensaje, volver al modo único o alternar
+     entre destinatarios compartidos e independientes.
+108. El resultado se evalúa sobre las entradas relacionadas con el correo. Una rama
+     independiente no determina su mensaje ni impone una espera ajena.
+109. Se reconoce el fallo original aunque existan nodos intermedios omitidos por ese error.
+     Las decisiones FALSE válidas de Sensor o Branch no son fallos.
+110. Solo se resuelven los parámetros y archivos del mensaje seleccionado; un reporte
+     inexistente del otro mensaje no impide el envío.
+111. Se conserva la compatibilidad con los correos existentes en modo de mensaje único. Las
+     notificaciones no cambian a exitoso el proceso que falló.
+112. Los correos HTML muestran resumen y estados; pueden adjuntar el informe. Priorizan hasta
+     30 controles, mientras el dashboard muestra hasta 100 incidencias. El consolidado y el
+     CSV conservan el detalle completo.
 
-Estas medidas son controles de Dagflow, no una certificación de inocuidad de
-cada archivo ni un sustituto del antivirus o de la política corporativa vigente.
+**Seguridad de adjuntos:** Dagflow aplica validaciones al seleccionar y enviar archivos;
+estas no sustituyen las políticas de seguridad de cada organización.
 
-### 4. Send Email: mensajes de éxito y de fallo
+### Python script, Shell y registros
 
-- Nueva opción **Personalizar por resultado**: permite configurar mensaje de
-  éxito, mensaje de fallo o ambos dentro del mismo nodo.
-- Cada mensaje dispone de asunto, cuerpo HTML/texto, tablas incrustadas y
-  adjuntos propios, con previsualización.
-- **Compartir destinatarios** permite usar las mismas listas o definir
-  destinatarios diferentes para éxito y fallo, incluidos Para, CC y BCC.
-  Por ejemplo: negocio cuando termina bien y soporte cuando falla.
-- Se conservan los borradores al desactivar un mensaje, volver al modo único
-  o alternar entre destinatarios compartidos e independientes.
-- El resultado se evalúa sobre las entradas relacionadas con el correo. Una
-  rama independiente no determina su mensaje ni impone una espera ajena.
-- Se reconoce el fallo original aunque existan nodos intermedios omitidos por
-  ese error. Las decisiones FALSE válidas de Sensor o Branch no son fallos.
-- Solo se resuelven los parámetros y archivos del mensaje seleccionado; un
-  reporte inexistente del otro mensaje no impide el envío.
-- Se conserva la compatibilidad con los correos existentes en modo de mensaje
-  único. Las notificaciones no cambian a exitoso el proceso que falló.
+113. Shell vuelve a la biblioteca como nodo de Procesamiento y permite programar hasta 25
+     sentencias, una por línea, con ejecución secuencial y parada en el primer código de
+     salida fallido.
+114. Cada paso se lanza directamente como proceso, sin Bash, PowerShell, CMD ni `shell=True`.
+     Las operaciones internas seguras `cd`, `dir`, `pwd` y `echo` permiten navegar, listar y
+     diagnosticar conservando la carpeta entre líneas.
+115. Lista blanca administrada por la instalación, lista negra de defensa adicional, carpeta
+     restringida a raíces aprobadas y límites de tamaño y cantidad.
+116. Se bloquean rutas de ejecutables, scripts e intérpretes, pipes, redirecciones,
+     encadenamiento, sustitución de comandos, descargas y utilidades destructivas.
+117. En Windows se habilitan consultas locales de solo lectura como `ipconfig`, `systeminfo`,
+     `tasklist` y `where`, con acceso remoto y credenciales bloqueados.
+118. AWS CLI puede iniciar sesión mediante `aws sso login` con cualquier perfil o sesión
+     configurada. Otros subcomandos AWS y opciones que redirigen endpoints, debilitan SSL o
+     exponen trazas de autenticación permanecen bloqueados.
+119. El formulario muestra pasos, bloqueos y comandos autorizados antes de ejecutar; la
+     consola identifica cada paso y conserva stdout/stderr del proceso.
+120. Python script resuelve rutas relativas desde el directorio de trabajo configurado y
+     conserva las rutas originales cuando ejecuta varios archivos.
+121. La previsualización de consola muestra la salida que imprime el script. Si falla, también
+     muestra el error necesario para entender el fallo.
+122. Los mensajes internos de Dagflow y el código usado para lanzar Python ya no llenan esa
+     previsualización.
+123. La consola conserva el aislamiento por nodo y corrida mientras se actualiza en vivo.
+124. Se corrigen pérdidas de contenido en líneas de log extensas: se dividen sin descartar
+     texto.
+125. Al terminar una ejecución, la consola muestra también los últimos registros guardados
+     antes de cerrar la vista en vivo.
+126. Se mejora la lectura y recuperación de registros en vivo y del historial, manteniendo el
+     aislamiento por nodo y ejecución.
+127. Se corrige la resolución de las salidas TRUE/FALSE del Sensor en campos parametrizados y
+     en Run CDP Job. Se preservan listas cuando son un valor completo y se renderizan
+     adecuadamente cuando están dentro de texto.
+128. Se refuerza la resolución de salidas de dependencias reutilizadas durante ejecuciones
+     parciales, frente a errores de referencias faltantes como `output_path`. No se toma
+     arbitrariamente una salida antigua de otra ejecución.
 
-### 5. Ejecuciones paralelas y estados independientes
+### Atlas Generator
 
-- Se refuerzan las pruebas de ramas independientes, liberación de nodos hijos
-  y barreras de unión, tanto en flujos normales como en supernodos.
-- Se verifica trabajo concurrente con capacidad predeterminada de hasta ocho
-  nodos: una rama corta puede avanzar sin esperar a una rama lenta no relacionada.
-- Se corrigen interferencias visuales entre ejecuciones simultáneas, para que
-  iniciar otro nodo —incluido otro Harbor— no reinicie el progreso ni la
-  terminal del primero.
-- Se mantienen separados los tiempos, estados y registros de cada nodo y
-  ejecución, incluidos los resultados de corridas parciales.
-- Se refuerza el manejo de actualizaciones fuera de orden y de resultados
-  históricos para evitar que sustituyan incorrectamente un estado más reciente.
+129. La interfaz PyQt6 se inicia en un proceso separado, con aislamiento de rutas Python/Qt
+     para reducir conflictos con Dagflow empaquetado.
+130. Dagflow reconoce los lanzadores de consola y de interfaz gráfica de Atlas.
+131. Dagflow detecta YAML guardados en el área supervisada y permite confirmar si se desea
+     usar esa ruta para configurar el nodo.
+132. Se valida el YAML antes de sustituir la configuración vigente; uno inválido no reemplaza
+     la ruta anterior.
+133. Se conserva el seguimiento de la sesión al cerrar y reabrir el inspector dentro de la
+     misma pestaña, separado por flujo y nodo.
+134. Se corrigen parámetros que podían revertirse y se informa la terminación anormal del
+     proceso. Una lectura lenta de archivos no bloquea otras sesiones.
+135. Atlas puede localizar el entorno del comando `atlas` o usar el Python seleccionado para
+     abrir su interfaz.
+136. **Abrir Atlas** comprueba el entorno de Python de la interfaz PyQt6 y puede preparar un
+     entorno aislado cuando falta. También permite elegir un Python donde Atlas ya esté
+     instalado.
 
-La capacidad depende del límite configurado, recursos disponibles, dependencias
-reales y restricciones de los servicios externos. No significa ocho procesos
-adicionales por cada supernodo ni garantiza el mismo tiempo en cualquier PC.
-La revisión de QA no implicó reescribir el planificador.
+### Harbor
 
-### 6. Resultados reutilizados y restauración al volver al flujo
+137. `partial` y `skipped` devueltos por Harbor se consideran trabajo incompleto y marcan
+     fallo, aunque la biblioteca termine sin lanzar una excepción.
+138. Se normalizan mayúsculas y espacios. En cargas por lote, un resultado incompleto impide
+     presentar el conjunto como exitoso.
+139. La interpretación se aplica tanto al ejecutor local como al runner exportado, y se
+     propaga al flujo y a la selección del correo de fallo.
+140. Abrir el inspector ya no selecciona automáticamente la primera conexión.
+141. Cambiar temporalmente entre migración y descarga conserva destino, conexión y referencia
+     al secreto, aunque esos campos estén ocultos en esa operación.
+142. Se preservan particiones, opciones adicionales y booleanos explícitos, como desactivar la
+     instalación/actualización de Harbor.
+143. Se registra la versión de `harbor-transporter` y se añade orientación cuando el reporte
+     devuelve `skipped`, conservando el motivo devuelto por la biblioteca.
+144. Un reintento conserva el destino y la configuración de Harbor.
 
-- Los nodos reutilizados muestran la duración de su ejecución original, en
-  milisegundos, segundos o minutos, en lugar del tiempo casi nulo de reutilizar.
-- **Reutilizado** aparece únicamente durante la ejecución que está usando ese
-  resultado. Cuando termina, queda el estado exitoso y su duración original.
-- Se separan etiqueta y duración en la barra para evitar recortes, incluso con
-  tiempos largos, diferentes densidades del canvas y distintos niveles de zoom.
-- Al salir y volver al flujo se recupera el último estado válido de cada nodo,
-  incluidos nodos internos de supernodos y resultados de varias corridas parciales.
-- Agregar o mover un nodo no oculta por sí solo los resultados de ramas ajenas.
-  Un fallo posterior no se sustituye por un éxito histórico anterior.
-- Se conserva la duración a través de reutilizaciones sucesivas y, para los
-  nuevos registros, aunque posteriormente se elimine la ejecución de origen.
-- Si un registro antiguo no permite determinar la duración original, se muestra
-  `—` en lugar de inventar un tiempo.
-- Se prioriza la duración medida por el backend al mostrar nodos terminados,
-  evitando diferencias de 1 ms al convertir las fechas en el navegador.
+**Límite conocido:** la causa de algunos reintentos que devuelven `skipped` después
+de una carga fallida sigue en investigación.
 
-Se aclara la presentación; no se suman los tiempos históricos al tiempo real
-de la nueva corrida ni se cambia la política de reutilización por este ajuste.
+### Apariencia y accesibilidad
 
-### 7. Guardado de configuración y reinicio de resultados
+145. El tema oscuro diferencia mejor el fondo, los paneles, las tarjetas y las acciones del
+     canvas mediante superficies y contrastes más claros.
+146. El tema claro aplica la misma jerarquía entre fondo, paneles, nodos y controles, con
+     bordes y estados más fáciles de distinguir.
+147. Sombras y brillos más moderados, controles del canvas más legibles y barras de progreso
+     completado en un verde más profundo y legible en ambos temas.
+148. Inspector más claro, con información técnica secundaria menos prominente.
+149. Fuente de los nombres de nodos ajustada y espacio para tres líneas completas, separado de
+     la barra de progreso, sin cambiar las conexiones del canvas.
+150. Mejoras de foco, acceso por teclado, nombres accesibles y adaptación a pantallas
+     pequeñas. No se declara una certificación integral de accesibilidad.
 
-- Cambiar la configuración de ejecución invalida el resultado previo del nodo
-  afectado, evitando tener que reiniciarlo manualmente para aplicar los cambios.
-- Se corrige una condición de guardado que podía dar por persistido un cambio
-  local más reciente aunque la petición hubiera enviado una versión anterior.
-- Los guardados del mismo flujo desde el editor se ordenan para evitar que una
-  escritura anterior sobrescriba una posterior. Los otros flujos y la ejecución
-  de nodos permanecen independientes.
-- Se invalida la copia de arranque del editor después de guardar o reiniciar
-  resultados, evitando recuperar datos obsoletos al salir y volver rápidamente.
-- Se verifica el comportamiento de Guardar, Cancelar, cambiar de nodo y recargar.
+### Rendimiento, instalación y manual
 
-### 8. Harbor: estados y configuración
+151. Se unifica la zona de presentación y calendarización en **Bogotá, UTC−5**, para evitar
+     depender de UTC o de la zona configurada en el navegador.
+152. Se ajustan también relojes del canvas, vistas del Sensor y fechas de reportes. Esto no
+     requiere reinterpretar los timestamps históricos como hora local.
+153. Se optimiza la carga inicial de las vistas de flujos mediante respuestas consolidadas y
+     se reutilizan consultas de inspección ETL de corta duración.
+154. Se limita la inspección de esquemas a las fuentes necesarias de la selección, reduciendo
+     trabajo ajeno y recuperando columnas requeridas por Join y otros constructores.
+155. Las comprobaciones simultáneas de resultados reutilizados ya no interfieren entre sí ni
+     eliminan archivos ajenos del caché.
+156. La vista del orquestador sigue disponible cuando faltan datos opcionales de recuperación
+     en su respuesta.
+157. El ejecutable usa el frontend que corresponde a su compilación y verifica su integridad
+     antes de iniciarse.
+158. La preparación de archivos conserva los recursos del frontend sin cambios de formato que
+     puedan impedir su carga en Windows.
+159. El autodiagnóstico detecta archivos incompletos o modificados y evita iniciar una
+     compilación inválida.
+160. La reparación de archivos se limita a diferencias de formato que coinciden con la versión
+     verificada; no reemplaza contenido alterado.
+161. Manual de autoservicio ampliado a 43 nodos y configuración de instalación documentada
+     para Windows y desarrollo local.
+162. Incluye adjuntos, correos por resultado, aprobación humana, ingestas, Atlas, paralelismo,
+     reutilización, recuperación y actualización de la aplicación.
+163. Búsqueda con varios términos y tildes, enlaces directos, progreso de lectura e impresión
+     completa. El manual no depende de recursos remotos.
+164. La instalación incluye el frontend compilado y comprueba su integridad; no requiere
+     Node.js para utilizar la aplicación.
+165. La versión 1.0.2 aparece de forma consistente en la aplicación, el backend, el instalador
+     y el manual.
 
-- `partial` y `skipped` devueltos por Harbor se consideran trabajo incompleto
-  y marcan fallo, aunque la biblioteca termine sin lanzar una excepción.
-- Se normalizan mayúsculas y espacios. En cargas por lote, un resultado
-  incompleto impide presentar el conjunto como exitoso.
-- La interpretación se aplica tanto al ejecutor local como al runner exportado,
-  y se propaga al flujo y a la selección del correo de fallo.
-- Abrir el inspector ya no selecciona automáticamente la primera conexión.
-- Cambiar temporalmente entre migración y descarga conserva destino, conexión
-  y referencia al secreto, aunque esos campos estén ocultos en esa operación.
-- Se preservan particiones, opciones adicionales y booleanos explícitos, como
-  desactivar la instalación/actualización de Harbor.
-- Se registra la versión de `harbor-transporter` y se añade orientación cuando
-  el reporte devuelve `skipped`, conservando el motivo devuelto por la biblioteca.
-- Las pruebas comprueban que reintentar después de un fallo vuelve a invocar
-  Harbor con el mismo destino y configuración, sin modificarlos durante la ejecución.
+### Edición de conexiones
 
-**Pendiente conocido:** no está confirmada ni corregida la causa empresarial
-del caso “falla una carga y el reintento sobre la misma tabla devuelve skipped”.
-Se necesitan el log del fallo inicial, el del reintento y la versión de Harbor;
-si hace falta, su distribución corporativa. No se añadieron renombrados,
-borrados ni sobrescrituras automáticas para forzar una carga.
+166. Al eliminar una cadena de nodos conectados, el editor ofrece unir los extremos restantes
+     y cerrar el espacio visual. También permite eliminar sin reconectar o cancelar; en rutas
+     ambiguas evita crear conexiones automáticas. Si se elimina Loop Start, la confirmación
+     incluye el Loop End correspondiente para no dejar un ciclo incompleto. Al eliminar todos
+     los nodos del cuerpo de un loop, une directamente Loop Start con Loop End. Funciona dentro
+     de supernodos.
 
-### 9. Wait: edición de duración
+### Fiabilidad de ejecución
 
-- El campo se puede vaciar mientras se edita, sin reintroducir un cero.
-- La unidad seleccionada —segundos, minutos u horas— no cambia al borrar o
-  modificar el número.
-- Se admiten decimales y los botones rápidos eligen duración y unidad coherentes.
-- Un cero explícito es válido; vacío, negativos y valores no finitos impiden
-  guardar o ejecutar hasta corregirlos.
-- Cancelar descarta el borrador y otro nodo no hereda la edición anterior.
-- Ejecutar desde el inspector utiliza la duración recién editada sin exigir
-  un guardado separado. Internamente se conserva el contrato en segundos.
+167. Al detener una corrida, sus nodos permanecen ocupados hasta que termina el proceso que
+     cierra consultas y tareas en curso. Así, una nueva corrida no se superpone con trabajo
+     anterior; si no hay un proceso activo, los recursos se liberan de inmediato.
+168. La consola de Python script conserva cada línea impresa completa aunque Python la envíe
+     en varios fragmentos. El ajuste también cubre scripts dentro de loops y supernodos.
+169. La vista **Queries** de Data Quality LZ muestra el tiempo total de cada consulta de la
+     corrida, incluida la espera por capacidad, para identificar los cortes o controles lentos.
+170. Data Quality LZ muestra controles finalizados sobre el total y tiempo transcurrido en la
+     barra del nodo. El contador suma controles por tabla y período; avanza solo al terminar su
+     evaluación, aunque varias métricas se resuelvan juntas en una consulta agregada.
+171. La barra de Data Quality LZ identifica la tabla actual y, en evolución, el período actual.
+     El contador visible muestra los controles terminados de esa tabla y período, mientras el
+     porcentaje de llenado conserva el avance de toda la ejecución.
+172. En la biblioteca del editor, Shell aparece al final de Procesamiento y Super nodo al final
+     de Control para facilitar la exploración de los nodos más usados en cada sección.
+173. Los controles para mostrar nombres de conexiones y ocultar el mapa de nodos quedan juntos
+     en la barra del editor. Sus iconos y los de las demás acciones son más fáciles de distinguir.
+174. Arrastrar un nodo de la biblioteca sobre una conexión vuelve a insertarlo de forma fiable
+     en Safari, incluso antes de un Loop Start que itera una columna. El editor mantiene la
+     referencia al dataset original y respeta Escape para cancelar el arrastre.
+175. Un nodo existente sin conexiones también puede arrastrarse sobre una línea para insertarlo
+     entre sus extremos, incluso dentro de un supernodo. La línea se resalta y el signo **+**
+     permanece visible por encima del nodo durante el arrastre; al soltarlo, se crean ambas
+     conexiones y se conserva el mismo nodo.
+176. **Ordenar** separa los recorridos independientes, centra las bifurcaciones y respeta el
+     tamaño de cada nodo para que las tarjetas no se superpongan.
+177. **Conectar y eliminar** también permite retirar una cadena que termina en Branch cuando
+     solo su salida verdadera está conectada; las selecciones con varias rutas siguen protegidas.
+178. Los registros de ejecución muestran inicialmente los eventos útiles y los errores, sin
+     líneas internas de XCom, preparación del runtime, registro de datasets ni métricas
+     rutinarias. **Ver detalles técnicos** permite consultar el registro completo.
+179. La configuración de Shell admite respuestas incompletas sobre comandos autorizados sin
+     interrumpir la pantalla del editor.
+180. Al abrir una ejecución desde un flujo, **Volver al flujo** regresa al mismo flujo y a la
+     pestaña de origen. Los accesos desde la lista general mantienen **Volver a Ejecuciones**.
+181. **Volver al flujo** se presenta como un botón más visible y fácil de pulsar en el detalle
+     de la ejecución.
 
-### 10. Logs, variables y Python
+### Pulido visual del editor
 
-- Se corrigen pérdidas de contenido en líneas de log extensas: se dividen sin
-  descartar texto.
-- El cierre de la transmisión espera a entregar los lotes persistidos pendientes,
-  evitando terminar la vista en vivo antes de mostrar los últimos registros.
-- Se mejora la lectura y recuperación de registros en vivo y del historial,
-  manteniendo el aislamiento por nodo y ejecución.
-- Se corrige la resolución de las salidas TRUE/FALSE del Sensor en campos
-  parametrizados y en Run CDP Job. Se preservan listas cuando son un valor
-  completo y se renderizan adecuadamente cuando están dentro de texto.
-- Se refuerza la resolución de salidas de dependencias reutilizadas durante
-  ejecuciones parciales, frente a errores de referencias faltantes como
-  `output_path`. No se toma arbitrariamente una salida antigua de otra ejecución.
-- Los editores SQL, Python y JSON separan actualizaciones externas de la edición
-  manual y del historial de deshacer, evitando duplicación de contenido y
-  contaminación al cambiar de archivo o nodo.
+182. El resumen de ejecución muestra el porcentaje junto a una barra más legible, mantiene
+     duración y nodos completados a la vista con más espacio entre indicadores y deja el
+     identificador de la corrida en segundo plano.
+183. Los nodos en ejecución tienen un destello cálido más visible que recorre el borde, sin cambiar
+     su tamaño ni su contenido. El efecto se detiene con la preferencia de movimiento reducido.
+184. Las insignias, el dashboard y las consolas distinguen de forma consistente ejecución,
+     éxito, fallo y cancelación. El resumen del canvas usa «pendientes» y, durante una corrida,
+     la cabecera principal muestra los conteos estructurales sin repetir el estado operativo.
+     La insignia «Ejecutando» cabe completa dentro de la tarjeta del nodo.
+185. El progreso general de un loop conserva el avance de las vueltas terminadas al iniciar
+     la siguiente. El porcentaje del editor y del detalle de ejecución ya no retrocede cuando
+     los nodos internos vuelven a pendiente; «Completados» cuenta los nodos que han finalizado
+     todas sus vueltas.
+186. Los nodos dentro de un loop muestran su estado real en cada vuelta. Al pasar a la siguiente
+     iteración dejan de aparecer como «Reintento»; esa etiqueta se reserva para repeticiones fuera
+     del loop.
+187. Los registros de ejecución mantienen contraste legible en el tema claro, incluso para la
+     salida de los scripts y los colores ANSI, sin alterar su apariencia en el tema oscuro.
+188. Las tarjetas de Proyectos muestran «Actualizado» y, debajo, la fecha y hora completas,
+     sin cortar el dato cuando aparece junto al botón del orquestador.
 
-### 11. Atlas Generator: acceso a la interfaz de Atlas
+### Configuración de nodos
 
-- Se puede abrir Atlas desde el nodo usando el entry point de la biblioteca.
-- La interfaz PyQt6 se inicia en un proceso separado, con aislamiento de rutas
-  Python/Qt para reducir conflictos con Dagflow empaquetado.
-- Se contemplan entry points de consola y de interfaz gráfica.
-- Dagflow detecta YAML guardados en el área supervisada y permite confirmar
-  si se desea usar esa ruta para configurar el nodo.
-- Se valida el YAML antes de sustituir la configuración vigente; uno inválido
-  no reemplaza la ruta anterior.
-- Se conserva el seguimiento de la sesión al cerrar y reabrir el inspector
-  dentro de la misma pestaña, separado por flujo y nodo.
-- Se corrigen parámetros que podían revertirse y se informa la terminación
-  anormal del proceso. Una lectura lenta de archivos no bloquea otras sesiones.
+189. Python Project puede ejecutar un archivo `.py` elegido dentro de cualquier estructura de
+     carpetas del proyecto, con argumentos propios del nodo. Los proyectos existentes conservan
+     su punto de entrada; los proyectos nuevos pueden crearse sin uno y elegir el archivo en el
+     nodo. La ruta se valida antes de ejecutar para mantenerla dentro del proyecto. Si el código
+     necesita instalarse como paquete, el nodo permite activar esa opción.
+190. La configuración de Send Email separa la elección del tipo de correo, los destinatarios y
+     el mensaje. En el modo por resultado, cada tarjeta permite seleccionar y activar el correo
+     de éxito o de fallo; las ayudas repetidas se reducen y CC/CCO se identifican con claridad.
 
-### 12. Zona horaria, rendimiento y estabilidad
+### Resumen de la versión 1.0.2
 
-- Se unifica la zona de presentación y calendarización en **Bogotá, UTC−5**,
-  para evitar depender de UTC o de la zona configurada en el navegador.
-- Se ajustan también relojes del canvas, vistas del Sensor y fechas de reportes.
-  Esto no requiere reinterpretar los timestamps históricos como hora local.
-- Se optimiza la carga inicial de las vistas de flujos mediante respuestas
-  consolidadas y se reutilizan consultas de inspección ETL de corta duración.
-- Se limita la inspección de esquemas a las fuentes necesarias de la selección,
-  reduciendo trabajo ajeno y recuperando columnas requeridas por Join y otros
-  constructores.
-- Se corrigen colisiones de archivos temporales en comprobaciones concurrentes
-  del caché y se protege su raíz frente a limpiezas demasiado amplias.
-- Una respuesta parcial del orquestador ya no debe romper toda su vista por
-  ausencia de información opcional de recuperación.
+**Calidad de datos LZ.** Se incorporó un nodo para evaluar varias tablas de
+Impala con controles de volumen, nulidad, distribución y valores atípicos.
+Ahora puede mostrar la evolución diaria, mensual o anual, identificar períodos
+sin datos y comparar cada corte con el anterior. Las consultas se agrupan y
+limitan, se pueden revisar y copiar por corrida junto con el tiempo total de
+cada consulta. La barra identifica la tabla y el período actuales, muestra
+controles terminados en ese corte y tiempo transcurrido; la cancelación
+actualiza el estado visible del nodo.
 
-No se publica un porcentaje de aceleración: no existe una medición comparable
-antes/después en el PC Windows empresarial. Las mejoras de carga no eliminan
-la latencia de la red, el almacenamiento o los motores externos.
+**Seguimiento de ingestas e informes.** Ingestion Status calcula el rezago
+según particiones diarias, mensuales o anuales, y muestra el período esperado
+sin presentar fechas inválidas como cargas actuales. Sus resultados y los de
+Data Quality LZ se leen en español, se pueden previsualizar y compartir como
+tabla, CSV, informe HTML o correo, con las incidencias y umbrales explicados.
 
-### 13. Interfaz: temas claro y oscuro
+**Loops con datos y tiempos propios.** Loop Start admite listas y rangos
+mensuales dinámicos. Cuando itera una columna, cada vuelta recibe solo las
+filas de su valor; las variables como `***loop.item` también llegan a Python
+script. Los nodos internos muestran su progreso y Loop End reúne el tiempo
+total y una tabla con el valor, estado y duración de cada iteración. Esto
+funciona igualmente dentro de supernodos. El progreso general no retrocede al
+empezar otra vuelta y los nodos internos muestran «Ejecutando», no «Reintento»,
+cuando avanzan a la siguiente iteración.
 
-- Refinamiento de superficies, contraste, bordes y jerarquía visual en ambos temas.
-- Tema claro con fondos neutros y textos secundarios más legibles; tema oscuro
-  conserva la identidad azul profundo/cobre con menos ruido visual.
-- Reducción de sombras y brillos, controles del canvas más legibles y progreso
-  completado más discreto sin ocultar su información.
-- Inspector más claro, con información técnica secundaria menos prominente.
-- Fuente de los nombres de nodos ajustada y espacio para tres líneas completas,
-  separado de la barra de progreso, sin cambiar las conexiones del canvas.
-- Mejoras de foco, acceso por teclado, nombres accesibles y adaptación a pantallas
-  pequeñas. No se declara una certificación integral de accesibilidad.
+**Control del flujo y aprobación.** Flow Control divide o reúne ramas según
+las condiciones configuradas. Human Approval detiene la ruta que necesita una
+decisión y muestra Aprobar o Rechazar directamente en el nodo; reiniciar crea
+una solicitud ligada a la corrida nueva. Las demás ramas pueden seguir
+avanzando cuando no dependen de esa aprobación.
 
-### 14. Manual, distribución y trazabilidad de la entrega
+**Ejecuciones más confiables.** Las ramas independientes trabajan en paralelo
+y mantienen separados estados, tiempos y registros. El contador de ejecuciones
+simultáneas muestra solo las que siguen activas. Al regresar a un flujo se
+restauran los resultados válidos, incluidos los de supernodos; un resultado
+reutilizado conserva la duración de su ejecución original. Al detener una
+corrida, Dagflow espera a que termine el proceso en curso antes de liberar los
+nodos. Al consultar una ejecución desde un flujo, el regreso conserva ese flujo
+y su pestaña.
 
-- Manual integrado ampliado con cobertura de los **41 nodos de la biblioteca**,
-  requisitos, configuración, ejemplos, recetas operativas y diagnóstico de problemas.
-- Incluye adjuntos, correos por resultado, aprobación humana, ingestas, Atlas,
-  paralelismo, reutilización, recuperación y actualización de la aplicación.
-- Búsqueda con varios términos y tildes, enlaces directos, progreso de lectura e
-  impresión completa. El manual no depende de recursos remotos.
-- Se prepara una carpeta de proyecto para compartir por GitHub con las mismas
-  exclusiones de distribución utilizadas por Kadabra, sin generar ese archivo.
-- El frontend compilado se incluye y se comprueba su integridad; el receptor no
-  necesita Node.js para utilizarlo. Compartir esta aplicación no publica los
-  flujos personales, la bóveda o las credenciales del usuario.
-- Versión **1.0.2** alineada en Python, backend, metadatos del frontend y
-  empaquetador; fecha de producción actualizada en la ventana Windows y el manual.
-- La carpeta preparada no equivale a haber publicado en GitHub ni a haber
-  construido o certificado un EXE de Windows desde macOS.
+**Edición del canvas.** Se puede soltar un nodo de la biblioteca o mover un
+nodo existente sin conexiones sobre una línea para insertarlo entre sus dos
+extremos. El editor crea las nuevas conexiones y abre el espacio necesario con
+una separación acorde al resto del flujo. Al ordenar, separa los recorridos y
+evita que los nodos se superpongan. Al borrar una cadena conectada, se pueden unir los extremos y
+cerrar el hueco con una sola acción. Se puede dejar Loop Start conectado
+directamente con Loop End al retirar todo el cuerpo del ciclo. La inserción y
+la eliminación con reconexión también funcionan dentro de supernodos. La
+cabecera conserva juntos el título, el conteo de nodos y el estado de
+ejecución; las acciones y parámetros ocupan menos espacio.
 
-### Calidad y alcance de la validación
+**Proyectos Python sin estructura fija.** Python Project puede ejecutar un
+archivo `.py` elegido dentro de cualquier carpeta del proyecto y pasarle
+argumentos. Ya no exige `paquete.ejecucion`: se puede crear el proyecto sin
+punto de entrada y elegir el archivo en cada nodo. Los proyectos existentes
+conservan su forma de ejecución; cuando hace falta, se puede instalar el
+proyecto como paquete desde el nodo.
 
-La última regresión funcional previa al cambio de número de versión aprobó
-**830 pruebas de backend, 193 unitarias de frontend y 26 escenarios de navegador**
-centrados en Harbor, Wait y reutilización. También se cuenta con las revisiones
-documentadas de temas, manual, correo, Atlas, logs, estados y concurrencia.
-Los conteos de distintas rondas no deben sumarse como si fueran casos únicos.
+**Scripts, Shell y registros.** Python script resuelve rutas relativas y
+variables del loop. Su consola muestra la salida del script y el error útil
+si falla, sin partir las líneas impresas. Los registros extensos y en vivo se
+conservan completos y aislados por corrida. La vista oculta inicialmente el
+ruido técnico y permite recuperarlo para diagnóstico. El nodo Shell ejecuta
+pasos secuenciales con comandos y carpetas permitidos explícitamente.
 
-Las pruebas se realizaron en macOS con perfiles de QA y datos ficticios;
-las integraciones corporativas se simularon. Quedan por validar en el entorno
-empresarial el EXE y las políticas Windows, ODBC/Impala/CDP, los transportes de
-correo y la ventana nativa de la versión corporativa de Atlas/PyQt6. Estas pruebas
-no equivalen a una auditoría de seguridad ni certifican todas las instalaciones.
+**Correo y Harbor.** Send Email admite adjuntos locales validados y permite
+definir por separado contenido, destinatarios y archivos para éxito y fallo,
+con una configuración más clara y sin perder las configuraciones anteriores.
+Harbor presenta los resultados
+`partial` y `skipped` como trabajo incompleto, conserva su configuración
+entre operaciones y comunica el motivo disponible de un reintento omitido.
 
-### Recomendaciones de actualización
+**Atlas Generator.** La interfaz PyQt6 se abre desde el nodo en un proceso
+separado. Dagflow detecta el entorno de Atlas, permite seleccionar otro Python
+y puede preparar un entorno aislado cuando falta la interfaz. Los YAML
+guardados se detectan, se validan antes de usarse y no reemplazan una
+configuración válida si contienen errores.
 
-1. Dejar terminar o detener de forma controlada las ejecuciones y pausar las
-   calendarizaciones antes de reemplazar la aplicación.
-2. Respaldar la operación y los archivos de negocio según la política interna.
-   No sobrescribir la carpeta de datos personales al instalar la nueva aplicación.
-3. Reiniciar Dagflow para cargar el backend nuevo y recargar el navegador.
-4. Verificar un flujo pequeño, conexiones, fechas y notificaciones antes de
-   reactivar la operación habitual.
-5. Las ejecuciones históricas no se reescriben. Si un Harbor quedó exitoso por
-   la interpretación anterior de `partial`/`skipped`, revisar primero el destino
-   y reiniciar su resultado antes de intentar procesarlo otra vez.
-
-### Texto breve para comunicar la entrega
-
-> Dagflow 1.0.2, con fecha de producción 18 de septiembre de 2026, mejora el
-> control de los flujos, las notificaciones y la experiencia diaria. Incorpora
-> Flow Control, Ingestion Status y Human Approval; permite adjuntos locales y
-> correos diferentes para éxito y fallo; mejora ambos temas, los logs, la
-> estabilidad del guardado y la visualización de resultados reutilizados.
-> Incluye un manual completo y verificaciones de ejecución paralela. El caso
-> de reintentos Harbor que devuelve skipped sobre una tabla existente continúa
-> en diagnóstico y no se incluye como resuelto.
-
-### Resumen corporativo — presentación de cinco minutos
-
-**Dagflow 1.0.2 · Fecha de producción: 18 de septiembre de 2026**
-
-**Apertura:** esta entrega se enfoca en tres objetivos: mayor control de los
-procesos, mejor visibilidad de los resultados y una operación más sencilla
-para los usuarios.
-
-1. **Control de los flujos.** Nuevos nodos para dividir y unir tareas, además
-   de aprobar o rechazar procesos desde la aplicación.
-2. **Actualidad de las tablas.** Ingestion Status consolida las últimas
-   ingestas y su rezago, facilitando revisar los datos antes de procesarlos.
-3. **Adjuntos y seguridad.** Los correos admiten archivos locales de uso
-   habitual, manteniendo controles contra ejecutables, scripts y otros archivos de riesgo.
-4. **Notificaciones por resultado.** Un mismo nodo permite mensajes y
-   destinatarios diferentes para éxito y fallo, dirigidos al equipo correspondiente.
-5. **Trabajo en paralelo.** Se verifica la independencia de las ramas y la
-   capacidad configurada de hasta ocho nodos, sin interferencias visuales entre ejecuciones.
-6. **Resultados más transparentes.** Los nodos conservan su estado y duración
-   al volver al flujo; la reutilización se identifica durante la ejecución.
-7. **Configuración más confiable.** Se corrigen conflictos de guardado y se
-   invalida el resultado previo al cambiar la configuración de ejecución.
-8. **Harbor sin falsos éxitos.** Las cargas parciales u omitidas se reportan
-   como fallo y se protege la conservación de su configuración.
-9. **Wait más flexible.** Se puede editar libremente la duración sin ceros
-   impuestos ni cambios inesperados de unidad.
-10. **Mejor diagnóstico.** Se corrigen pérdidas de logs y problemas de
-    resolución de variables para facilitar el seguimiento y la revisión de fallos.
-11. **Atlas integrado al trabajo diario.** Se puede abrir su interfaz desde
-    Dagflow y adoptar el YAML guardado mediante confirmación.
-12. **Horarios y carga de pantallas.** Se unifican horarios en Bogotá y se
-    optimizan consultas y cargas de vistas, sin atribuir porcentajes no medidos.
-13. **Interfaz más clara.** Ambos temas mejoran su legibilidad; los nombres,
-    estados y tiempos de los nodos se presentan con mayor claridad.
-14. **Autonomía y entrega.** Manual completo para los 41 nodos y proyecto
-    preparado para compartir por GitHub, con versión y documentación alineadas.
-
-**Cierre:** la versión busca reducir fricción operativa y hacer más visible
-qué ocurrió en cada proceso. Cuenta con pruebas automatizadas locales; aún
-requiere validación de las integraciones en el entorno empresarial. El
-reintento de Harbor que devuelve `skipped` sobre la misma tabla sigue en
-diagnóstico y no se presenta como resuelto.
-
-**Distribución sugerida del tiempo:** apertura, 30 segundos; los 14 puntos,
-3 minutos y medio; cierre y alcance, 1 minuto.
+**Experiencia e instalación.** Los temas claro y oscuro distinguen mejor
+paneles, nodos, estados y controles. El resumen del editor muestra el porcentaje
+de avance y los nodos activos se reconocen por un destello cálido en el borde.
+Las fechas visibles usan la zona horaria de Bogotá y se redujo trabajo
+innecesario al cargar flujos y esquemas. El manual cubre los 43 nodos; el
+paquete incluye el frontend compilado y verifica su integridad para evitar
+iniciar una instalación incompleta.

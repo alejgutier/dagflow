@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import json
+import ast
+import io
 import os
+import re
 import shutil
 import tempfile
+import tokenize
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +21,119 @@ DATAFRAME_OUTPUT_PATH_ENV = "DAGFLOW_DATAFRAME_OUTPUT_PATH"
 WORKFLOW_ID_ENV = "DAGFLOW_WORKFLOW_ID"
 EXECUTION_ID_ENV = "DAGFLOW_EXECUTION_ID"
 NODE_KEY_ENV = "DAGFLOW_NODE_KEY"
+
+# These names are populated afresh by the loop runner for every iteration.
+_LOOP_PARAMETER_NAMES = (
+    "item", "index", "total", "label", "date", "year", "month", "day",
+    "is_first", "is_last",
+)
+_LOOP_PLACEHOLDER = re.compile(
+    r"(?<!\*)\*\*\*("
+    + "|".join(
+        re.escape(part + name)
+        for part in ("loop.", "loop_")
+        for name in _LOOP_PARAMETER_NAMES
+    )
+    + r")(?![A-Za-z0-9_])"
+)
+
+_PREPARED_SCRIPT_RUNNER = '''\
+import pathlib
+import sys
+
+original_path = pathlib.Path(sys.argv[1])
+prepared_path = pathlib.Path(sys.argv[2])
+sys.argv = [str(original_path), *sys.argv[3:]]
+sys.path[0] = str(original_path.parent)
+__file__ = str(original_path)
+exec(compile(prepared_path.read_text(encoding="utf-8"), str(original_path), "exec"), globals())
+'''
+
+
+def prepare_python_script_source(source: str) -> str:
+    """Make loop placeholders usable in Python without inserting values into code.
+
+    Bare placeholders become typed parameter lookups. Placeholders in ordinary
+    string literals become string expressions. Comments are left untouched.
+    The parameter file in the child process supplies this iteration's values.
+    """
+    if "***loop" not in source:
+        return source
+
+    lines = source.splitlines(keepends=True)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+
+    def offset(position: tuple[int, int]) -> int:
+        line, column = position
+        return starts[line - 1] + column
+
+    protected: list[tuple[int, int]] = []
+    replacements: list[tuple[int, int, str]] = []
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        for token in tokens:
+            if token.type not in (tokenize.STRING, tokenize.COMMENT):
+                continue
+            start, end = offset(token.start), offset(token.end)
+            protected.append((start, end))
+            if token.type != tokenize.STRING or "***loop" not in token.string:
+                continue
+            try:
+                literal = ast.literal_eval(token.string)
+            except (SyntaxError, ValueError):
+                # F-strings and malformed literals retain normal Python behavior.
+                continue
+            if not isinstance(literal, str):
+                continue
+            matches = list(_LOOP_PLACEHOLDER.finditer(literal))
+            if not matches:
+                continue
+            pieces: list[str] = []
+            cursor = 0
+            for match in matches:
+                pieces.append(repr(literal[cursor:match.start()]))
+                pieces.append(f'str(__import__("dagflow_runtime").param({match.group(1)!r}))')
+                cursor = match.end()
+            pieces.append(repr(literal[cursor:]))
+            replacements.append((start, end, "(" + " + ".join(pieces) + ")"))
+    except (tokenize.TokenError, IndentationError):
+        # The regular compiler reports syntax errors, including incomplete code.
+        return source
+
+    for match in _LOOP_PLACEHOLDER.finditer(source):
+        if any(start <= match.start() < end for start, end in protected):
+            continue
+        replacements.append(
+            (match.start(), match.end(), f'__import__("dagflow_runtime").param({match.group(1)!r})')
+        )
+
+    for start, end, replacement in sorted(replacements, reverse=True):
+        source = source[:start] + replacement + source[end:]
+    return source
+
+
+def python_script_command(
+    python: str,
+    original_path: Path,
+    runtime_directory: Path,
+    position: int,
+    args: list[str],
+) -> list[str]:
+    """Run an isolated prepared copy only when the source uses loop tokens."""
+    with tokenize.open(original_path) as handle:
+        source = handle.read()
+    prepared = prepare_python_script_source(source)
+    if prepared == source:
+        return [python, str(original_path), *args]
+    prepared_path = runtime_directory / f"prepared_{position}.py"
+    prepared_path.write_text(prepared, encoding="utf-8")
+    try:
+        prepared_path.chmod(0o600)
+    except OSError:
+        pass
+    return [python, "-c", _PREPARED_SCRIPT_RUNNER, str(original_path), str(prepared_path), *args]
 
 _RUNTIME_MODULE = '''\
 """Dagflow runtime values injected for the current Python Script execution."""

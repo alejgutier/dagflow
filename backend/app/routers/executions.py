@@ -69,6 +69,8 @@ router = APIRouter(prefix="/api/executions", tags=["executions"])
 
 _SENSOR_EVENT_PREFIX = "::dagflow:sensor "
 _LOOP_XCOM_KEY_MAP = {
+    "quality_progress": "quality_progress",
+    "loop_total_duration_ms": "loop_total_duration_ms",
     "loop_index": "loop_index",
     "loop_total": "loop_total",
     "loop_label": "loop_label",
@@ -291,6 +293,8 @@ def project_execution_nodes(db: Session, execution: Execution, node_rows: list[N
         loop_label = loop_state.get("loop_label")
         node_execution.loop_label = str(loop_label) if loop_label is not None else None
         node_execution.loop_active = _is_truthy_cache_marker(loop_state.get("loop_active"))
+        quality_progress = loop_state.get("quality_progress")
+        node_execution.quality_progress = quality_progress if isinstance(quality_progress, dict) else None
         node_execution.visual_status = _visual_status_for_node(
             node_execution.status,
             sensor_state=sensor_state,
@@ -306,6 +310,16 @@ def project_execution_nodes(db: Session, execution: Execution, node_rows: list[N
             node_execution.started_at,
             node_execution.finished_at,
         )
+        # Loop End stays pending while the body runs, so its own timestamps
+        # measure only the close event. Show the persisted duration of the
+        # complete loop instead of backdating its execution lifecycle.
+        if node_execution.finished_at is not None:
+            try:
+                loop_duration_ms = int(loop_state["loop_total_duration_ms"])
+            except (KeyError, TypeError, ValueError):
+                loop_duration_ms = -1
+            if loop_duration_ms >= 0:
+                node_execution.elapsed_ms = loop_duration_ms
         node_execution.progress_percent = _node_progress_percent(
             node_execution.status,
             node_execution.progress_percent,

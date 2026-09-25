@@ -59,6 +59,7 @@ import { isTunneledAccess, pollInterval } from "../../../lib/networkProfile";
 import { EtlApi, ExecutionsApi, SchedulesApi, SettingsApi, WorkflowPresenceApi, WorkflowsApi } from "../../../lib/api";
 import { openExecutionStream, openWorkflowGraphStream } from "../../../lib/stream";
 import { formatDate } from "../../../lib/format";
+import { executionReturnState } from "../../../lib/executionNavigation";
 import { APP_TIME_ZONE, evaluateWorkflowParameters } from "../../../lib/workflowParameters";
 import type {
   ApprovalRequest,
@@ -97,6 +98,8 @@ import { etlSourcesForSelection, inferEtlSchemas } from "./etlSchema";
 import { CanvasCommandToolbar } from "./components/CanvasCommandToolbar";
 import { CanvasAutoSaveStatus, type AutoSaveStatus } from "./components/CanvasAutoSaveStatus";
 import { CanvasContextMenus } from "./components/CanvasContextMenus";
+import { QualityQueriesDialog } from "./components/QualityQueriesDialog";
+import { LoopEndPreviewModal } from "./components/LoopEndPreviewModal";
 import { CanvasFlowSurface, FLOW_NODE_TYPES } from "./components/CanvasFlowSurface";
 import {
   FlowMissionControl,
@@ -105,10 +108,12 @@ import {
 import { CanvasPalette } from "./components/CanvasPalette";
 import { NodeConsolePreviewModal } from "./components/NodeConsolePreviewModal";
 import { PresencePill } from "./components/PresencePill";
-import { cleanEdgeData, SMART_EDGE_TYPE } from "./components/SmartStepEdge";
+import { cleanEdgeData, SMART_EDGE_TYPE, STEP_EDGE_TYPE, STRAIGHT_EDGE_TYPE } from "./components/SmartStepEdge";
 import { SubWorkflowDrawer } from "./components/SubWorkflowDrawer";
 import {
   CANVAS_FIT_VIEW_MAX_ZOOM,
+  COMPACT_NODE_HEIGHT,
+  COMPACT_NODE_WIDTH,
   DEFAULT_NODE_HEIGHT,
   DEFAULT_NODE_WIDTH,
   MAX_CANVAS_HISTORY,
@@ -203,6 +208,8 @@ import {
   type FlowGraphClipboard,
 } from "./flowGraphDuplication";
 import { normalizeUnionTargetEdges, replaceEdgeForFlowControlSourcePort, unionHandleSignatureForNodes } from "./flowUnionEdges";
+import { canInsertExistingNodeOnEdge, canInsertPaletteNodeOnEdge, insertExistingNodeOnEdge, insertPaletteNodeOnEdge, insertionEdgeAtClientPoint } from "./edgeInsertion";
+import { compactAfterNodeDeletion, planNodeDeletion } from "./nodeDeletion";
 import {
   applyNodeFormStateToFlowNode,
   canvasNotesSignature,
@@ -459,8 +466,12 @@ function FlowEditorInner({
   const [duplicateSavePending, setDuplicateSavePending] = useState(false);
   const [edgeMenu, setEdgeMenu] = useState<{ edgeId: string; x: number; y: number } | null>(null);
   const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const [pendingNodeDeletion, setPendingNodeDeletion] = useState<{ nodeIds: string[]; scopeId: string | null } | null>(null);
+  const [qualityQueriesNodeId, setQualityQueriesNodeId] = useState<string | null>(null);
+  const [loopEndPreviewNodeId, setLoopEndPreviewNodeId] = useState<string | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number; position: { x: number; y: number } } | null>(null);
   const [hoveredCanvasNodeId, setHoveredCanvasNodeId] = useState<string | null>(null);
+  const [paletteInsertionEdgeId, setPaletteInsertionEdgeId] = useState<string | null>(null);
   const [showIncompleteSaveWarning, setShowIncompleteSaveWarning] = useState(false);
   const [pendingNavigationPath, setPendingNavigationPath] = useState<string | null>(null);
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
@@ -502,6 +513,11 @@ function FlowEditorInner({
     readOnly ? "viewing" : null,
   );
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const paletteDragTypeRef = useRef<NodeType | null>(null);
+  const paletteLastHoverRef = useRef<{ edgeId: string | null; x: number; y: number } | null>(null);
+  const paletteDropHandledRef = useRef(false);
+  const pendingPaletteDropRef = useRef<{ cancelled: boolean } | null>(null);
+  const nodeInsertionHoverRef = useRef<{ edgeId: string; pointerX: number; pointerY: number } | null>(null);
   const sessionIdRef = useRef<string>(makeSessionId());
   const graphBroadcastReadyRef = useRef(false);
   const lastRemoteGraphSignatureRef = useRef<string | null>(null);
@@ -567,9 +583,9 @@ function FlowEditorInner({
   });
   const defaultEdgeType =
     canvasSettings?.connection_style === "straight"
-      ? "straight"
+      ? STRAIGHT_EDGE_TYPE
       : canvasSettings?.connection_style === "step"
-        ? "step"
+        ? STEP_EDGE_TYPE
         : SMART_EDGE_TYPE;
   const activeSuperNode = useMemo(
     () => nodes.find((node) => node.id === activeSuperNodeId) ?? null,
@@ -1715,6 +1731,10 @@ function FlowEditorInner({
         });
         if (isTerminalExecutionStatus(status.status)) {
           void reconcileTerminalSnapshot();
+        } else if (status.status === "paused") {
+          // Approval requests are committed with the pause, but are not carried
+          // by SSE status events. Fetch that snapshot immediately.
+          void qc.invalidateQueries({ queryKey: ["flow-execution-detail", executionId] });
         }
       },
       onEnd: () => {
@@ -1787,8 +1807,11 @@ function FlowEditorInner({
           const nextNodeExecutions = previousNodeExecutions.filter(
             (nodeExecution) => !resetKeys.has(nodeExecution.node_key),
           );
-          if (nextNodeExecutions.length === previousNodeExecutions.length) return current;
-          return { ...current, node_executions: nextNodeExecutions };
+          const approvalRequests = (current.approval_requests ?? []).filter(
+            (request) => !resetKeys.has(request.node_key),
+          );
+          if (nextNodeExecutions.length === previousNodeExecutions.length && approvalRequests.length === (current.approval_requests ?? []).length) return current;
+          return { ...current, node_executions: nextNodeExecutions, approval_requests: approvalRequests };
         },
       );
       setStreamedFlowExecutionDetail((current) => {
@@ -1797,7 +1820,8 @@ function FlowEditorInner({
         const nextNodeExecutions = previousNodeExecutions.filter(
           (nodeExecution) => !resetKeys.has(nodeExecution.node_key),
         );
-        return { ...current, node_executions: nextNodeExecutions };
+        return { ...current, node_executions: nextNodeExecutions,
+          approval_requests: (current.approval_requests ?? []).filter((request) => !resetKeys.has(request.node_key)) };
       });
       setNodes((current) => {
         let changed = false;
@@ -1862,6 +1886,7 @@ function FlowEditorInner({
     (node) => node.status === "running" || node.runtime_state === "running",
   );
   const runningFlowNodeActive = concurrentRenderableFlowExecutionDetails.some((detail) =>
+    LIVE_EXECUTION_STATUSES.has(detail.status) &&
     (detail.node_executions ?? []).some(
       (node) => node.status === "queued" || node.status === "running" || node.status === "paused",
     ),
@@ -2013,32 +2038,29 @@ function FlowEditorInner({
         terminalNodeExecutionsByKey,
         historicalNodeExecutions: historicalNodeRuntime.data,
       });
-      return reconcileCausalNodeExecutionStates(merged, edges);
+      return reconcileCausalNodeExecutionStates(merged, edges, nodes);
     },
     [
       activeFlowExecutionNodeByKey,
       currentExecutionScopeNodeKeys,
       edges,
       historicalNodeRuntime.data,
+      nodes,
       runtimeResetFloorByNodeKey,
       terminalNodeExecutionsByKey,
     ],
   );
   const pendingApprovalByNodeKey = useMemo(() => {
-    const detailsById = new Map(
-      concurrentRenderableFlowExecutionDetails.map((detail) => [detail.id, detail] as const),
-    );
     const requests = new Map<string, ApprovalRequest>();
-    flowExecutionNodeByKey.forEach((nodeExecution, nodeKey) => {
-      if (nodeExecution.status !== "paused") return;
-      const detail = detailsById.get(Number(nodeExecution.execution_id));
-      const request = detail?.approval_requests?.find(
-        (item) => item.node_key === nodeKey && item.status === "pending",
-      );
-      if (request) requests.set(nodeKey, request);
-    });
+    concurrentRenderableFlowExecutionDetails
+      .filter((detail) => detail.status === "paused" || detail.status === "running")
+      .forEach((detail) => {
+        (detail.approval_requests ?? [])
+          .filter((request) => request.status === "pending")
+          .forEach((request) => requests.set(request.node_key, request));
+      });
     return requests;
-  }, [concurrentRenderableFlowExecutionDetails, flowExecutionNodeByKey]);
+  }, [concurrentRenderableFlowExecutionDetails]);
   const workflowSensorByNode = useMemo(
     () =>
       new Map(
@@ -2540,10 +2562,10 @@ function FlowEditorInner({
           qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
           if (resetCount > 0) {
             toast.warning(
-              includeDownstream ? "Configuración dependiente reiniciada" : "Cache del nodo reiniciado",
+              includeDownstream ? "Configuración de nodos posteriores reiniciada" : "Caché del nodo reiniciada",
               includeDownstream
-                ? `${resetCount} nodo(s) aguas abajo deben configurarse de nuevo. Cache limpiado: ${result.cache_files_deleted}.`
-                : `Se limpió solo el nodo modificado. Cache limpiado: ${result.cache_files_deleted}.`,
+                ? `${resetCount} ${resetCount === 1 ? "nodo posterior debe" : "nodos posteriores deben"} configurarse de nuevo. Archivos de caché eliminados: ${result.cache_files_deleted}.`
+                : `Se limpió solo el nodo modificado. Archivos de caché eliminados: ${result.cache_files_deleted}.`,
             );
           }
         })
@@ -3351,6 +3373,15 @@ function FlowEditorInner({
     openManagedSensorPreview(nodeId);
   }, [activeSuperNodeId, openManagedSensorPreview]);
 
+  const openLoopEndPreview = useCallback((nodeId: string) => {
+    const sourceNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const node = sourceNodes.find((item) => item.id === nodeId);
+    const data = node?.data as SfNodeData | undefined;
+    if (!node || data?.type !== "loop_end") return;
+    setNodeMenu(null);
+    setLoopEndPreviewNodeId(nodeId);
+  }, [activeSuperNodeId]);
+
   const openNodeConsolePreview = useCallback((nodeId: string) => {
     const sourceNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
     const node = sourceNodes.find((item) => item.id === nodeId);
@@ -3360,46 +3391,112 @@ function FlowEditorInner({
     openManagedNodeConsolePreview(nodeId);
   }, [activeSuperNodeId, openManagedNodeConsolePreview]);
 
-  const deleteNodeFromMenu = useCallback(() => {
-    if (!nodeMenu) return;
-    const nodeId = nodeMenu.nodeId;
-    if (activeSuperNodeId) {
-      const nextNodes = superNodeNodesRef.current.filter((node) => node.id !== nodeId);
-      const nextEdges = superNodeEdgesRef.current.filter((edge) => edge.source !== nodeId && edge.target !== nodeId);
-      setSuperNodeGraph(nextNodes, nextEdges, true);
-      setEditingNodeId((current) => (current === nodeId ? null : current));
-      setNodeMenu(null);
-      return;
+  const applyNodeDeletion = useCallback((nodeIds: string[], reconnect: boolean) => {
+    if (editorReadOnly) return;
+    const currentNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const currentEdges = activeSuperNodeId ? superNodeEdgesRef.current : edgesRef.current;
+    const selected = new Set(nodeIds.filter((id) => currentNodes.some((node) => node.id === id)));
+    if (selected.size === 0) return;
+    const deletionPlan = reconnect ? planNodeDeletion(currentNodes, currentEdges, selected) : null;
+    const bridges = deletionPlan?.bridge
+      ? [deletionPlan.bridge, ...(deletionPlan.tailBridge ? [deletionPlan.tailBridge] : [])]
+      : [];
+    if (deletionPlan?.bridge) deletionPlan.additionalNodeIds.forEach((id) => selected.add(id));
+    const remainingNodes = currentNodes.filter((node) => !selected.has(node.id));
+    const remainingEdges = currentEdges.filter((edge) => !selected.has(edge.source) && !selected.has(edge.target));
+    let nextEdges = remainingEdges;
+    const newConnections: { connection: Connection; edgeId: string }[] = [];
+    const newEdges: Edge[] = [];
+    for (const bridge of bridges) {
+      const sourceData = currentNodes.find((node) => node.id === bridge.incoming.source)?.data as SfNodeData | undefined;
+      const targetData = currentNodes.find((node) => node.id === bridge.outgoing.target)?.data as SfNodeData | undefined;
+      const condition = conditionForFlowEdge(bridge.incoming, sourceData?.type);
+      const connection: Connection = {
+        source: bridge.incoming.source,
+        sourceHandle: bridge.incoming.sourceHandle ?? sourceHandleForEdge(condition, sourceData?.type, sourceData?.config ?? {}) ?? null,
+        target: bridge.outgoing.target,
+        targetHandle: bridge.outgoing.targetHandle ?? targetHandleForEtlEdge({
+          source_node_key: bridge.incoming.source,
+          target_node_key: bridge.outgoing.target,
+          condition,
+          label: null,
+        }, targetData?.type, targetData?.config ?? {}, 0) ?? null,
+      };
+      const newEdge = {
+        ...connection,
+        id: `e_${nanoid(8)}`,
+        type: "smoothstep",
+        pathOptions: edgePathOptions(),
+        data: { condition },
+        ...edgeLabelPropsForSource(condition, sourceData?.type, targetData?.type),
+        animated: false,
+        style: styleForCondition(condition, sourceData?.type, targetData?.type),
+      } as Edge;
+      newEdges.push(newEdge);
+      newConnections.push({ connection, edgeId: newEdge.id });
     }
-    const currentEdges = edgesRef.current;
-    const currentNodes = nodesRef.current;
-    const nextEdges = currentEdges.filter((edge) => edge.source !== nodeId && edge.target !== nodeId);
-    const resetRoots = currentEdges
-      .filter((edge) => edge.source === nodeId && edge.target !== nodeId)
-      .map((edge) => edge.target)
-      .filter((targetId) => {
-        const targetData = currentNodes.find((node) => node.id === targetId)?.data as SfNodeData | undefined;
-        return acceptsEtlDatasetInput(targetData?.type);
-      });
+    if (newEdges.length > 0) nextEdges = normalizeUnionTargetEdges([...remainingEdges, ...newEdges], remainingNodes);
+    let nextNodes = remainingNodes;
+    for (const { connection, edgeId } of newConnections) {
+      connection.targetHandle = nextEdges.find((edge) => edge.id === edgeId)?.targetHandle ?? connection.targetHandle;
+      const targetType = (remainingNodes.find((node) => node.id === connection.target)?.data as SfNodeData | undefined)?.type;
+      nextNodes = acceptsEtlDatasetInput(targetType)
+        ? patchEtlConnectionConfig(nextNodes, connection, nextEdges)
+        : patchLoopStartDatasetConfig(nextNodes, connection, nextEdges);
+    }
+    const boundaryTargets = [...new Set(currentEdges
+      .filter((edge) => selected.has(edge.source) && !selected.has(edge.target))
+      .map((edge) => edge.target))];
+    const resetRoots = boundaryTargets
+      .filter((targetId) => acceptsEtlDatasetInput((currentNodes.find((node) => node.id === targetId)?.data as SfNodeData | undefined)?.type));
     const affected = new Set<string>();
     resetRoots.forEach((targetId) => {
       downstreamNodeKeys(targetId, nextEdges, true).forEach((affectedNodeId) => affected.add(affectedNodeId));
     });
-    captureCanvasHistory();
-    setEdges(nextEdges);
-    setNodes((nds) => {
-      const remainingNodes = nds.filter((node) => node.id !== nodeId);
-      return affected.size > 0
-        ? resetEtlConfigsForSchemaChange(remainingNodes, nextEdges, affected)
-        : remainingNodes;
+    if (affected.size > 0) nextNodes = resetEtlConfigsForSchemaChange(nextNodes, nextEdges, affected);
+    for (const bridge of bridges) nextNodes = compactAfterNodeDeletion(nextNodes, nextEdges, bridge, currentNodes);
+    const runtimeAffected = new Set<string>();
+    boundaryTargets.forEach((targetId) => {
+      downstreamNodeKeys(targetId, nextEdges, true).forEach((nodeId) => runtimeAffected.add(nodeId));
     });
-    resetRoots.forEach((targetId) => clearNodeRuntimeCascade(targetId, affected.size));
-    setEditingNodeId((current) => (current === nodeId ? null : current));
-    setSubWorkflowPreviewNodeId((current) => (current === nodeId ? null : current));
-    setActiveSuperNodeId((current) => (current === nodeId ? null : current));
-    markStructureDirty();
+    if (runtimeAffected.size > 0) nextNodes = nextNodes.map((node) => runtimeAffected.has(node.id)
+      ? { ...node, data: clearCanvasNodeRuntimeData(node.data as SfNodeData) }
+      : node);
+    if (activeSuperNodeId) {
+      setSuperNodeGraph(nextNodes, nextEdges, true);
+    } else {
+      captureCanvasHistory();
+      nodesRef.current = nextNodes;
+      edgesRef.current = nextEdges;
+      setNodes(nextNodes);
+      setEdges(nextEdges);
+      const snapshot = { nodes: nextNodes, edges: nextEdges, canvasNotes: canvasNotesRef.current };
+      boundaryTargets.forEach((targetId) => clearNodeRuntimeCascade(targetId, resetRoots.includes(targetId) ? affected.size : 0, snapshot));
+      markStructureDirty();
+    }
+    setEditingNodeId((current) => (current && selected.has(current) ? null : current));
+    setSubWorkflowPreviewNodeId((current) => (current && selected.has(current) ? null : current));
     setNodeMenu(null);
-  }, [activeSuperNodeId, captureCanvasHistory, clearNodeRuntimeCascade, markStructureDirty, nodeMenu, setSuperNodeGraph]);
+    setEdgeMenu(null);
+  }, [activeSuperNodeId, captureCanvasHistory, clearNodeRuntimeCascade, editorReadOnly, markStructureDirty, setSuperNodeGraph]);
+
+  const requestNodeDeletion = useCallback((nodeIds: string[]) => {
+    if (editorReadOnly || nodeIds.length === 0) return;
+    const currentNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const currentEdges = activeSuperNodeId ? superNodeEdgesRef.current : edgesRef.current;
+    const validIds = nodeIds.filter((id) => currentNodes.some((node) => node.id === id));
+    if (validIds.length === 0) return;
+    if (planNodeDeletion(currentNodes, currentEdges, new Set(validIds)).hasExternalConnections) {
+      setPendingNodeDeletion({ nodeIds: validIds, scopeId: activeSuperNodeId });
+      setNodeMenu(null);
+      return;
+    }
+    applyNodeDeletion(validIds, false);
+  }, [activeSuperNodeId, applyNodeDeletion, editorReadOnly]);
+
+  const deleteNodeFromMenu = useCallback(() => {
+    if (nodeMenu) requestNodeDeletion([nodeMenu.nodeId]);
+  }, [nodeMenu, requestNodeDeletion]);
 
   const clearSelection = useCallback(() => {
     if (activeSuperNodeId) {
@@ -3764,48 +3861,8 @@ function FlowEditorInner({
   );
 
   const deleteSelectedNodes = useCallback(() => {
-    if (editorReadOnly || selectedNodeIds.length === 0) return;
-    const selected = new Set(selectedNodeIds);
-    if (activeSuperNodeId) {
-      const nextNodes = superNodeNodesRef.current.filter((node) => !selected.has(node.id));
-      const nextEdges = superNodeEdgesRef.current.filter((edge) => !selected.has(edge.source) && !selected.has(edge.target));
-      setSuperNodeGraph(nextNodes, nextEdges, true);
-      setEditingNodeId((current) => (current && selected.has(current) ? null : current));
-      setNodeMenu((current) => (current && selected.has(current.nodeId) ? null : current));
-      setEdgeMenu(null);
-      return;
-    }
-    const currentEdges = edgesRef.current;
-    const currentNodes = nodesRef.current;
-    const nextEdges = currentEdges.filter((edge) => !selected.has(edge.source) && !selected.has(edge.target));
-    const resetRoots = currentEdges
-      .filter((edge) => selected.has(edge.source) && !selected.has(edge.target))
-      .map((edge) => edge.target)
-      .filter((targetId) => {
-        const targetData = currentNodes.find((node) => node.id === targetId)?.data as SfNodeData | undefined;
-        return acceptsEtlDatasetInput(targetData?.type);
-      });
-    const affected = new Set<string>();
-    resetRoots.forEach((targetId) => {
-      downstreamNodeKeys(targetId, nextEdges, true).forEach((affectedNodeId) => affected.add(affectedNodeId));
-    });
-    captureCanvasHistory();
-    const remainingNodes = currentNodes.filter((node) => !selected.has(node.id));
-    const nextNodes = affected.size > 0
-      ? resetEtlConfigsForSchemaChange(remainingNodes, nextEdges, affected)
-      : remainingNodes;
-    edgesRef.current = nextEdges;
-    nodesRef.current = nextNodes;
-    setEdges(nextEdges);
-    setNodes(nextNodes);
-    resetRoots.forEach((targetId) => clearNodeRuntimeCascade(targetId, affected.size));
-    setEditingNodeId((current) => (current && selected.has(current) ? null : current));
-    setSubWorkflowPreviewNodeId((current) => (current && selected.has(current) ? null : current));
-    setActiveSuperNodeId((current) => (current && selected.has(current) ? null : current));
-    setNodeMenu((current) => (current && selected.has(current.nodeId) ? null : current));
-    setEdgeMenu(null);
-    markStructureDirty();
-  }, [activeSuperNodeId, captureCanvasHistory, clearNodeRuntimeCascade, editorReadOnly, markStructureDirty, selectedNodeIds, setSuperNodeGraph]);
+    requestNodeDeletion(selectedNodeIds);
+  }, [requestNodeDeletion, selectedNodeIds]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -3983,12 +4040,44 @@ function FlowEditorInner({
     applyAutoLayout();
   }, [applyAutoLayout]);
 
+  const paletteInsertionTargetAtPoint = useCallback((type: NodeType, clientX: number, clientY: number) => {
+    const activeNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const activeEdges = activeSuperNodeId ? superNodeEdgesRef.current : edgesRef.current;
+    const edgeId = insertionEdgeAtClientPoint(
+      wrapperRef.current, clientX, clientY, new Set(activeEdges.map((edge) => edge.id)),
+    );
+    const edge = activeEdges.find((item) => item.id === edgeId);
+    return edge && canInsertPaletteNodeOnEdge(type, edge, activeNodes, Boolean(activeSuperNodeId)) ? edgeId : null;
+  }, [activeSuperNodeId]);
+  const trackPaletteDragAtPoint = useCallback((clientX: number, clientY: number) => {
+    const type = paletteDragTypeRef.current;
+    const bounds = wrapperRef.current?.getBoundingClientRect();
+    if (!type || !bounds) return false;
+    if (clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) {
+      paletteLastHoverRef.current = null;
+      setPaletteInsertionEdgeId(null);
+      return false;
+    }
+    const edgeId = paletteInsertionTargetAtPoint(type, clientX, clientY);
+    paletteLastHoverRef.current = { edgeId, x: clientX, y: clientY };
+    setPaletteInsertionEdgeId((current) => current === edgeId ? current : edgeId);
+    return true;
+  }, [paletteInsertionTargetAtPoint]);
   const onDragOver = useCallback((e: React.DragEvent) => {
+    if (!trackPaletteDragAtPoint(e.clientX, e.clientY)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
+  }, [trackPaletteDragAtPoint]);
+  const onDragLeave = useCallback((e: React.DragEvent) => {
+    if (e.relatedTarget instanceof globalThis.Node && wrapperRef.current?.contains(e.relatedTarget)) return;
+    const bounds = wrapperRef.current?.getBoundingClientRect();
+    if (!bounds || e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) {
+      paletteLastHoverRef.current = null;
+      setPaletteInsertionEdgeId(null);
+    }
   }, []);
   const addNodeFromPalette = useCallback(
-    (type: NodeType, position: { x: number; y: number }) => {
+    (type: NodeType, position: { x: number; y: number }, insertionEdgeId?: string | null) => {
       if (editorReadOnly) return;
       if (activeSuperNodeId && type === "super_node") {
         toast.warning(tr("Super nodo anidado no disponible", "Nested super node not available"), tr("Crea el super nodo en el canvas principal y abre su flujo interno.", "Create the super node on the main canvas and open its internal workflow."));
@@ -4019,31 +4108,111 @@ function FlowEditorInner({
           deadline_seconds: 0,
         } as SfNodeData,
       };
+      const currentNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+      const currentEdges = activeSuperNodeId ? superNodeEdgesRef.current : edgesRef.current;
+      const insertion = insertionEdgeId
+        ? insertPaletteNodeOnEdge(currentNodes, currentEdges, newNode, insertionEdgeId)
+        : null;
+      if (insertionEdgeId && !insertion) return;
       if (activeSuperNodeId) {
-        setSuperNodeGraph(superNodeNodesRef.current.concat(newNode), superNodeEdgesRef.current, true);
+        setSuperNodeGraph(insertion?.nodes ?? currentNodes.concat(newNode), insertion?.edges ?? currentEdges, true);
         return;
       }
       captureCanvasHistory();
-      setNodes((nds) => {
-        const next = nds.concat(newNode);
-        nodesRef.current = next;
-        return next;
-      });
+      const nextNodes = insertion?.nodes ?? currentNodes.concat(newNode);
+      nodesRef.current = nextNodes;
+      setNodes(nextNodes);
+      if (insertion) {
+        edgesRef.current = insertion.edges;
+        setEdges(insertion.edges);
+        const targetId = currentEdges.find((edge) => edge.id === insertionEdgeId)?.target;
+        if (targetId) {
+          const graphSnapshot = { nodes: nextNodes, edges: insertion.edges, canvasNotes: canvasNotesRef.current };
+          clearNodeRuntimeCascade(targetId, 1, graphSnapshot);
+        }
+      }
       markStructureDirty();
       scheduleAutoSave(120);
     },
-    [activeSuperNodeId, captureCanvasHistory, editorReadOnly, markStructureDirty, scheduleAutoSave, setSuperNodeGraph, t, toast],
+    [activeSuperNodeId, captureCanvasHistory, clearNodeRuntimeCascade, editorReadOnly, markStructureDirty, scheduleAutoSave, setSuperNodeGraph, t, toast],
   );
-  const onDrop = useCallback(
-    (e: React.DragEvent) => {
-      if (editorReadOnly) return;
-      e.preventDefault();
-      const type = e.dataTransfer.getData("application/dagflow-type") as NodeType;
-      if (!type) return;
-      addNodeFromPalette(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+  const dropPaletteNodeAtPoint = useCallback(
+    (type: NodeType | null, clientX: number, clientY: number) => {
+      if (editorReadOnly || paletteDropHandledRef.current || !type) return false;
+      const bounds = wrapperRef.current?.getBoundingClientRect();
+      if (!bounds || clientX < bounds.left || clientX > bounds.right || clientY < bounds.top || clientY > bounds.bottom) return false;
+      paletteDropHandledRef.current = true;
+      const lastHover = paletteLastHoverRef.current;
+      const insertionEdgeId = paletteInsertionTargetAtPoint(type, clientX, clientY)
+        ?? (lastHover && Math.hypot(clientX - lastHover.x, clientY - lastHover.y) < 36 ? lastHover.edgeId : null);
+      paletteLastHoverRef.current = null;
+      setPaletteInsertionEdgeId(null);
+      const point = screenToFlowPosition({ x: clientX, y: clientY });
+      addNodeFromPalette(type, insertionEdgeId ? {
+        x: point.x - COMPACT_NODE_WIDTH / 2,
+        y: point.y - COMPACT_NODE_HEIGHT / 2,
+      } : point, insertionEdgeId);
+      return true;
     },
-    [addNodeFromPalette, editorReadOnly, screenToFlowPosition],
+    [addNodeFromPalette, editorReadOnly, paletteInsertionTargetAtPoint, screenToFlowPosition],
   );
+  const onDrop = useCallback((e: React.DragEvent) => {
+    const type = (e.dataTransfer.getData("application/dagflow-type") || paletteDragTypeRef.current) as NodeType | null;
+    if (dropPaletteNodeAtPoint(type, e.clientX, e.clientY)) e.preventDefault();
+  }, [dropPaletteNodeAtPoint]);
+  useEffect(() => {
+    if (editorReadOnly) return;
+    // Safari can dispatch native drag events over SVG edges without reaching
+    // React Flow's drag handlers. Listen at document capture level as well.
+    const onDocumentDragOver = (event: DragEvent) => {
+      if (!trackPaletteDragAtPoint(event.clientX, event.clientY)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    };
+    const onDocumentDrop = (event: DragEvent) => {
+      const type = (event.dataTransfer?.getData("application/dagflow-type") || paletteDragTypeRef.current) as NodeType | null;
+      if (dropPaletteNodeAtPoint(type, event.clientX, event.clientY)) event.preventDefault();
+    };
+    document.addEventListener("dragover", onDocumentDragOver, true);
+    document.addEventListener("drop", onDocumentDrop, true);
+    return () => {
+      document.removeEventListener("dragover", onDocumentDragOver, true);
+      document.removeEventListener("drop", onDocumentDrop, true);
+    };
+  }, [dropPaletteNodeAtPoint, editorReadOnly, trackPaletteDragAtPoint]);
+  const onPaletteNodeDragEnd = useCallback((e: React.DragEvent) => {
+    const type = paletteDragTypeRef.current;
+    const hover = paletteLastHoverRef.current;
+    const needsWebkitFallback = !paletteDropHandledRef.current
+      && e.dataTransfer.dropEffect !== "none" && type && hover?.edgeId;
+    paletteDragTypeRef.current = null;
+    paletteLastHoverRef.current = null;
+    paletteDropHandledRef.current = false;
+    setPaletteInsertionEdgeId(null);
+    // WebKit can deliver dragover and dragend without a drop event over the
+    // SVG canvas. Escape is delivered as keyup *after* dragend in WebKit, so
+    // defer this fallback briefly to distinguish cancellation from release.
+    if (needsWebkitFallback && type && hover?.edgeId) {
+      const pending = { cancelled: false };
+      pendingPaletteDropRef.current = pending;
+      const cancelOnEscape = (event: KeyboardEvent) => {
+        if (event.key === "Escape") pending.cancelled = true;
+      };
+      window.addEventListener("keydown", cancelOnEscape, true);
+      window.addEventListener("keyup", cancelOnEscape, true);
+      window.setTimeout(() => {
+        window.removeEventListener("keydown", cancelOnEscape, true);
+        window.removeEventListener("keyup", cancelOnEscape, true);
+        if (pendingPaletteDropRef.current === pending) pendingPaletteDropRef.current = null;
+        if (pending.cancelled) return;
+        const point = screenToFlowPosition({ x: hover.x, y: hover.y });
+        addNodeFromPalette(type, {
+          x: point.x - COMPACT_NODE_WIDTH / 2,
+          y: point.y - COMPACT_NODE_HEIGHT / 2,
+        }, hover.edgeId);
+      }, 100);
+    }
+  }, [addNodeFromPalette, screenToFlowPosition]);
   const onPaletteNodeAdd = useCallback(
     (type: NodeType) => {
       if (editorReadOnly) return;
@@ -4081,9 +4250,33 @@ function FlowEditorInner({
     setEditingNodeId(n.id);
   }, [activeSuperNodeId, editorReadOnly, enterSuperNode]);
 
+  const existingNodeInsertionTarget = useCallback((draggedNode: Node, clientX: number, clientY: number, draggedNodes?: Node[]) => {
+    if (draggedNodes && draggedNodes.length > 1) return null;
+    const activeNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const activeEdges = activeSuperNodeId ? superNodeEdgesRef.current : edgesRef.current;
+    const eligibleIds = new Set(activeEdges
+      .filter((edge) => canInsertExistingNodeOnEdge(draggedNode.id, edge, activeNodes, activeEdges, Boolean(activeSuperNodeId)))
+      .map((edge) => edge.id));
+    if (eligibleIds.size === 0) return null;
+    const element = Array.from(wrapperRef.current?.querySelectorAll<HTMLElement>(".react-flow__node[data-id]") ?? [])
+      .find((item) => item.dataset.id === draggedNode.id);
+    const bounds = element?.getBoundingClientRect();
+    const points = bounds
+      ? [{ x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 }, { x: clientX, y: clientY }]
+      : [{ x: clientX, y: clientY }];
+    for (const point of points) {
+      const edgeId = insertionEdgeAtClientPoint(wrapperRef.current, point.x, point.y, eligibleIds, 26, draggedNode.id);
+      if (edgeId) return { edgeId, ...point };
+    }
+    return null;
+  }, [activeSuperNodeId]);
+
   const onNodeDragStart = useCallback((_: React.MouseEvent, draggedNode?: Node) => {
     if (editorReadOnly) return;
     nodeDragActiveRef.current = true;
+    nodeInsertionHoverRef.current = null;
+    setPaletteInsertionEdgeId(null);
+    if (activeSuperNodeId) return;
     nodeDragStartSnapshotRef.current = cloneCanvasSnapshot(nodesRef.current, edgesRef.current, canvasNotesRef.current);
     canvasNoteGroupDragRef.current = null;
     if (!draggedNode) return;
@@ -4115,7 +4308,15 @@ function FlowEditorInner({
     };
   }, [activeSuperNodeId, editorReadOnly]);
 
-  const onNodeDrag = useCallback((_: React.MouseEvent, draggedNode?: Node) => {
+  const onNodeDrag = useCallback((event: React.MouseEvent, draggedNode?: Node, draggedNodes?: Node[]) => {
+    if (!editorReadOnly && draggedNode && !isCanvasNoteNodeId(draggedNode.id)) {
+      const target = existingNodeInsertionTarget(draggedNode, event.clientX, event.clientY, draggedNodes);
+      nodeInsertionHoverRef.current = target
+        ? { edgeId: target.edgeId, pointerX: event.clientX, pointerY: event.clientY }
+        : null;
+      setPaletteInsertionEdgeId((current) => current === target?.edgeId ? current : target?.edgeId ?? null);
+    }
+    if (activeSuperNodeId) return;
     const group = canvasNoteGroupDragRef.current;
     if (editorReadOnly || !group || !draggedNode || draggedNode.id !== group.anchorId) return;
     const dx = draggedNode.position.x - group.anchorStart.x;
@@ -4150,12 +4351,30 @@ function FlowEditorInner({
       nodesRef.current = nextNodes;
       setNodes(nextNodes);
     }
-  }, [editorReadOnly]);
+  }, [activeSuperNodeId, editorReadOnly, existingNodeInsertionTarget]);
 
-  const onNodeDragStop = useCallback((_: React.MouseEvent, draggedNode?: Node, draggedNodes?: Node[]) => {
+  const onNodeDragStop = useCallback((event: React.MouseEvent, draggedNode?: Node, draggedNodes?: Node[]) => {
     if (editorReadOnly) return;
     nodeDragActiveRef.current = false;
     canvasNoteGroupDragRef.current = null;
+    const lastInsertionHover = nodeInsertionHoverRef.current;
+    nodeInsertionHoverRef.current = null;
+    setPaletteInsertionEdgeId(null);
+    if (activeSuperNodeId) {
+      if (draggedNode && !isCanvasNoteNodeId(draggedNode.id)) {
+        const target = existingNodeInsertionTarget(draggedNode, event.clientX, event.clientY, draggedNodes);
+        const edgeId = target?.edgeId ?? (lastInsertionHover
+          && Math.hypot(event.clientX - lastInsertionHover.pointerX, event.clientY - lastInsertionHover.pointerY) < 32
+          ? lastInsertionHover.edgeId : null);
+        if (edgeId) {
+          const insertion = insertExistingNodeOnEdge(
+            superNodeNodesRef.current, superNodeEdgesRef.current, draggedNode.id, edgeId, true,
+          );
+          if (insertion) setSuperNodeGraph(insertion.nodes, insertion.edges, true);
+        }
+      }
+      return;
+    }
     const previous = nodeDragStartSnapshotRef.current;
     nodeDragStartSnapshotRef.current = null;
     if (!previous) return;
@@ -4176,6 +4395,27 @@ function FlowEditorInner({
       nodesRef.current = nextNodes;
       setNodes(nextNodes);
     }
+    if (finalDraggedNodes.length === 1) {
+      const dragged = finalDraggedNodes[0];
+      const target = existingNodeInsertionTarget(dragged, event.clientX, event.clientY, finalDraggedNodes);
+      const edgeId = target?.edgeId ?? (lastInsertionHover
+        && Math.hypot(event.clientX - lastInsertionHover.pointerX, event.clientY - lastInsertionHover.pointerY) < 32
+        ? lastInsertionHover.edgeId : null);
+      if (edgeId) {
+        const original = edgesRef.current.find((edge) => edge.id === edgeId);
+        const insertion = insertExistingNodeOnEdge(nodesRef.current, edgesRef.current, dragged.id, edgeId);
+        if (insertion) {
+          nodesRef.current = insertion.nodes;
+          edgesRef.current = insertion.edges;
+          setNodes(insertion.nodes);
+          setEdges(insertion.edges);
+          if (original) {
+            const graphSnapshot = { nodes: insertion.nodes, edges: insertion.edges, canvasNotes: canvasNotesRef.current };
+            clearNodeRuntimeCascade(original.target, 1, graphSnapshot);
+          }
+        }
+      }
+    }
     const before = canvasSnapshotSignature(previous);
     const currentPayload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
     const after = graphSignature(currentPayload);
@@ -4192,7 +4432,7 @@ function FlowEditorInner({
       markNotesDirty();
       scheduleCanvasNoteAutoSave();
     }
-  }, [canvasSnapshotSignature, captureCanvasHistory, editorReadOnly, markNotesDirty, markStructureDirty, scheduleAutoSave, scheduleCanvasNoteAutoSave]);
+  }, [activeSuperNodeId, canvasSnapshotSignature, captureCanvasHistory, clearNodeRuntimeCascade, editorReadOnly, existingNodeInsertionTarget, markNotesDirty, markStructureDirty, scheduleAutoSave, scheduleCanvasNoteAutoSave, setSuperNodeGraph]);
 
   const renameCanvasNode = useCallback(
     (nodeId: string, nextLabel: string) => {
@@ -4281,6 +4521,10 @@ function FlowEditorInner({
         openSensorPreview(nodeId);
         return;
       }
+      if (data.type === "loop_end") {
+        openLoopEndPreview(nodeId);
+        return;
+      }
       openEtlPreview(
         nodeId,
         ["etl_model_backtesting", "etl_data_quality_profile"].includes(data.type)
@@ -4291,6 +4535,7 @@ function FlowEditorInner({
     [
       activeSuperNodeId,
       openEtlPreview,
+      openLoopEndPreview,
       openNodeConsolePreview,
       openNodeMenuAtPoint,
       openSensorPreview,
@@ -4438,7 +4683,11 @@ function FlowEditorInner({
         const deemphasized = (hasSelectionFocus || hasExecutionFocus) && !routeHighlighted;
         return {
         ...edge,
-        type: edge.type === "straight" || edge.type === "step" ? edge.type : SMART_EDGE_TYPE,
+        type: edge.type === "straight" || edge.type === STRAIGHT_EDGE_TYPE
+          ? STRAIGHT_EDGE_TYPE
+          : edge.type === "step" || edge.type === STEP_EDGE_TYPE
+            ? STEP_EDGE_TYPE
+            : SMART_EDGE_TYPE,
         pathOptions: edgeRoutingOptions(),
         data: { ...(edge.data ?? {}), executionActive, routeHighlighted, deemphasized },
         style: {
@@ -4858,11 +5107,20 @@ function FlowEditorInner({
   const resetNodeRuntime = useMutation({
     mutationFn: async ({ nodeKey, includeDownstream }: { nodeKey: string; includeDownstream: boolean }) => {
       await persistGraphForNodeOperation(nodeKey);
+      const pendingApprovalExecutionIds = concurrentRenderableFlowExecutionDetails
+        .filter((detail) => LIVE_EXECUTION_STATUSES.has(detail.status) &&
+          detail.approval_requests?.some((request) => request.node_key === nodeKey && request.status === "pending"))
+        .map((detail) => detail.id);
+      if (pendingApprovalExecutionIds.length > 0) {
+        // A paused approval owns an active execution. Resetting its cache alone
+        // is deferred by the server and leaves the old decision visible.
+        await Promise.all(pendingApprovalExecutionIds.map((executionId) => ExecutionsApi.cancel(executionId)));
+      }
       const result = await WorkflowsApi.resetNodeRuntime(workflow.id, nodeKey, {
         include_downstream: includeDownstream,
         delete_cache: true,
       });
-      return { result };
+      return { result, pendingApprovalExecutionIds };
     },
     onMutate: ({ nodeKey, includeDownstream }) => {
       const optimisticKeys = includeDownstream
@@ -4871,7 +5129,7 @@ function FlowEditorInner({
       setLocalRuntimeResetNodeKeys((current) => new Set([...current, ...optimisticKeys]));
       return { optimisticKeys };
     },
-    onSuccess: ({ result }) => {
+    onSuccess: ({ result, pendingApprovalExecutionIds }) => {
       const resetNodeKeys = [...new Set(result.nodes_reset)];
       const resetFloor = normalizeResetExecutionFloor(result.reset_execution_floor);
       if (resetNodeKeys.length > 0) {
@@ -4893,8 +5151,8 @@ function FlowEditorInner({
       toast.success(
         tr("Ejecución reiniciada", "Restarted execution"),
         tr(
-          `${result.nodes_reset.length} nodo(s), ${result.cache_files_deleted} cache(s)${deferredCount > 0 ? ` · ${deferredCount} activo(s) diferidos` : ""}`,
-          `${result.nodes_reset.length} node(s), ${result.cache_files_deleted} cache(s)${deferredCount > 0 ? ` · ${deferredCount} active deferred` : ""}`,
+          `${result.nodes_reset.length} nodo(s), ${result.cache_files_deleted} cache(s)${pendingApprovalExecutionIds.length ? ` · ${pendingApprovalExecutionIds.length} corrida(s) de aprobación cancelada(s)` : ""}${deferredCount > 0 ? ` · ${deferredCount} activo(s) diferidos` : ""}`,
+          `${result.nodes_reset.length} node(s), ${result.cache_files_deleted} cache(s)${pendingApprovalExecutionIds.length ? ` · ${pendingApprovalExecutionIds.length} approval run(s) cancelled` : ""}${deferredCount > 0 ? ` · ${deferredCount} active deferred` : ""}`,
         ),
       );
     },
@@ -5148,6 +5406,15 @@ function FlowEditorInner({
   const nodeMenuType = nodeMenuData?.type;
   const nodeMenuPreviewKind = nodePreviewKind(nodeMenuType);
   const nodeMenuHasTerminalPreview = nodeHasTerminalPreview(nodeMenuType);
+  const qualityQueriesExecutionId = qualityQueriesNodeId
+    ? flowExecutionNodeByKey.get(qualityQueriesNodeId)?.execution_id ?? null
+    : null;
+  const loopEndPreviewExecutionId = loopEndPreviewNodeId
+    ? flowExecutionNodeByKey.get(loopEndPreviewNodeId)?.execution_id ?? null
+    : null;
+  const loopEndPreviewLabel = loopEndPreviewNodeId
+    ? (canvasNodesRaw.find((node) => node.id === loopEndPreviewNodeId)?.data as SfNodeData | undefined)?.label ?? "Loop End"
+    : "Loop End";
   const nodeMenuRunUntilErrors = useMemo(() => {
     if (!nodeMenu?.nodeId || isEditingSuperNode) return [];
     const scope = branchAwareRunUntilNodeKeys(nodeMenu.nodeId, nodes, edges);
@@ -5295,24 +5562,22 @@ function FlowEditorInner({
     trackedExecutionStatus && !isTerminalExecutionStatus(trackedExecutionStatus),
   );
   const concurrentActiveExecutionCount = concurrentRenderableFlowExecutionDetails.filter(
-    (detail) => !isTerminalExecutionStatus(detail.status),
+    (detail) => detail.status === "running",
   ).length;
   const missionControlExecutions = useMemo<FlowMissionExecutionOption[]>(() => {
     const knownExecutions = new Map<number, FlowMissionExecutionOption>();
     const concurrentIds = new Set(concurrentFlowExecutionIds);
 
     (latestFlowExecutions.data ?? []).forEach((execution) => {
-      if (!concurrentIds.has(execution.id)) return;
-      knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
+      if (!concurrentIds.has(execution.id) || execution.status !== "running") return;
+      if (execution.status === "running") knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
     });
     concurrentRenderableFlowExecutionDetails.forEach((execution) => {
       knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
     });
 
     const executionSession = [...knownExecutions.values()].sort((left, right) => right.id - left.id);
-    if (executionSession.some((execution) => !isTerminalExecutionStatus(execution.status))) {
-      return executionSession;
-    }
+    if (executionSession.length > 0) return executionSession;
     if (trackedExecution) {
       return [{ id: trackedExecution.id, status: trackedExecution.status }];
     }
@@ -5330,17 +5595,17 @@ function FlowEditorInner({
         setPendingNavigationPath(path);
         return;
       }
-      navigate(path);
+      navigate(path, { state: executionReturnState(workflow.id, "canvas") });
     },
-    [dirty, editorReadOnly, navigate],
+    [dirty, editorReadOnly, navigate, workflow.id],
   );
   const missionControlMetrics = useMemo(() => {
     if (!trackedExecution || isEditingSuperNode) return null;
     const hasConcurrentActivity = concurrentRenderableFlowExecutionDetails.some(
-      (execution) => !isTerminalExecutionStatus(execution.status),
+      (execution) => execution.status === "running",
     );
     const metricExecutions = hasConcurrentActivity
-      ? concurrentRenderableFlowExecutionDetails
+      ? concurrentRenderableFlowExecutionDetails.filter((execution) => execution.status === "running")
       : [trackedExecution];
     const summary = concurrentExecutionMissionSummary(metricExecutions, executionClockTick);
     if (!summary) return null;
@@ -5349,6 +5614,7 @@ function FlowEditorInner({
       durationLabel: formatMissionDuration(summary.durationMs),
       completed: summary.completed,
       total: summary.total,
+      progressPercent: summary.progressPercent,
       executionId: summary.executionId,
     };
   }, [
@@ -5658,6 +5924,17 @@ function FlowEditorInner({
     onNameChange: setSuperNodeNameDraft,
     onSubmit: handleCreateSuperNodeSubmit,
   };
+  const pendingDeletionNodes = pendingNodeDeletion?.scopeId ? superNodeNodes : nodes;
+  const pendingDeletionEdges = pendingNodeDeletion?.scopeId ? superNodeEdges : edges;
+  const pendingDeletionPlan = pendingNodeDeletion
+    ? planNodeDeletion(pendingDeletionNodes, pendingDeletionEdges, new Set(pendingNodeDeletion.nodeIds))
+    : null;
+  const pendingBridgeSource = pendingDeletionPlan?.bridge
+    ? pendingDeletionNodes.find((node) => node.id === pendingDeletionPlan.bridge?.incoming.source)
+    : null;
+  const pendingBridgeTarget = pendingDeletionPlan?.bridge
+    ? pendingDeletionNodes.find((node) => node.id === pendingDeletionPlan.bridge?.outgoing.target)
+    : null;
 
   return (
     <div
@@ -5688,7 +5965,7 @@ function FlowEditorInner({
                   <span className="h-1 w-1 rounded-full bg-line-strong" />
                   <span>{canvasSubtitle}</span>
                 </>
-              ) : (
+              ) : !(trackedExecutionIsActive || concurrentExecutionsActive) ? (
                 <>
                   <span className="h-1 w-1 rounded-full bg-line-strong" />
                   <span className="inline-flex items-center gap-1.5">
@@ -5696,7 +5973,7 @@ function FlowEditorInner({
                     {graphHealth.label}
                   </span>
                 </>
-              )}
+              ) : null}
             </div>
           </div>
         </div>
@@ -5711,7 +5988,7 @@ function FlowEditorInner({
           {canvasCommandToolbar}
           <button
             type="button"
-            className={isCanvasFullscreen ? "command-btn command-btn-active shrink-0" : "command-btn shrink-0"}
+            className={isCanvasFullscreen ? "canvas-focus-button command-btn command-btn-active shrink-0" : "canvas-focus-button command-btn shrink-0"}
             onClick={() => setIsCanvasFullscreen((value) => !value)}
             aria-pressed={isCanvasFullscreen}
             aria-label={isCanvasFullscreen ? t("flow.exitFullscreen") : t("flow.enterFullscreen")}
@@ -5751,6 +6028,15 @@ function FlowEditorInner({
           onSearchChange={setPaletteSearch}
           onActiveGroupChange={setActivePaletteGroupId}
           onNodeAdd={onPaletteNodeAdd}
+          onNodeDragStart={(type) => {
+            if (pendingPaletteDropRef.current) pendingPaletteDropRef.current.cancelled = true;
+            pendingPaletteDropRef.current = null;
+            paletteDragTypeRef.current = type;
+            paletteLastHoverRef.current = null;
+            paletteDropHandledRef.current = false;
+            setPaletteInsertionEdgeId(null);
+          }}
+          onNodeDragEnd={onPaletteNodeDragEnd}
         />
       )}
 
@@ -5805,7 +6091,12 @@ function FlowEditorInner({
           onDeleteEdge={deleteEdgeFromMenu}
           onOpenEtlPreview={openEtlPreview}
           onOpenSensorPreview={openSensorPreview}
+          onOpenLoopEndPreview={openLoopEndPreview}
           onOpenNodeConsolePreview={openNodeConsolePreview}
+          onOpenQualityQueries={(nodeId) => {
+            setNodeMenu(null);
+            setQualityQueriesNodeId(nodeId);
+          }}
           onAddLinkedCanvasNote={(nodeId) => {
             setNodeMenu(null);
             addLinkedCanvasNoteForNode(nodeId);
@@ -5832,6 +6123,7 @@ function FlowEditorInner({
           canvasId={activeSuperNodeId ?? "root"}
           nodes={reactFlowNodes}
           edges={canvasEdges}
+          insertionTargetEdgeId={paletteInsertionEdgeId}
           readOnly={editorReadOnly}
           showGrid={showGrid}
           showMiniMap={showMiniMap}
@@ -5853,9 +6145,9 @@ function FlowEditorInner({
           onNodeMouseLeave={(_, node) => {
             setHoveredCanvasNodeId((current) => current === node.id ? null : current);
           }}
-          onNodeDragStart={editorReadOnly || isEditingSuperNode ? undefined : onNodeDragStart}
-          onNodeDrag={editorReadOnly || isEditingSuperNode ? undefined : onNodeDrag}
-          onNodeDragStop={editorReadOnly || isEditingSuperNode ? undefined : onNodeDragStop}
+          onNodeDragStart={editorReadOnly ? undefined : onNodeDragStart}
+          onNodeDrag={editorReadOnly ? undefined : onNodeDrag}
+          onNodeDragStop={editorReadOnly ? undefined : onNodeDragStop}
           onEdgeClick={editorReadOnly ? undefined : (_, e) => {
             setEdgeMenu(null);
             setNodeMenu(null);
@@ -5881,9 +6173,69 @@ function FlowEditorInner({
           onSelectionEnd={handleSelectionEnd}
           onDrop={editorReadOnly ? undefined : onDrop}
           onDragOver={editorReadOnly ? undefined : onDragOver}
+          onDragLeave={editorReadOnly ? undefined : onDragLeave}
         />
       </div>
       </div>
+
+      <QualityQueriesDialog
+        nodeKey={qualityQueriesNodeId}
+        executionId={qualityQueriesExecutionId}
+        onClose={() => setQualityQueriesNodeId(null)}
+      />
+
+      <Modal
+        open={Boolean(pendingNodeDeletion)}
+        onClose={() => setPendingNodeDeletion(null)}
+        title={tr("Eliminar nodos conectados", "Delete connected nodes")}
+        widthClassName="max-w-lg"
+        zIndexClassName="z-[90]"
+        footer={
+          <div className="flex w-full flex-wrap justify-end gap-2">
+            <button type="button" className="btn-secondary" onClick={() => setPendingNodeDeletion(null)}>
+              {tr("Cancelar", "Cancel")}
+            </button>
+            <button type="button" className="btn-danger" onClick={() => {
+              if (pendingNodeDeletion?.scopeId === activeSuperNodeId) applyNodeDeletion(pendingNodeDeletion.nodeIds, false);
+              setPendingNodeDeletion(null);
+            }}>
+              {tr("Eliminar sin conectar", "Delete without reconnecting")}
+            </button>
+            {pendingDeletionPlan?.bridge && (
+              <button type="button" className="btn-primary" onClick={() => {
+                if (pendingNodeDeletion?.scopeId === activeSuperNodeId) applyNodeDeletion(pendingNodeDeletion.nodeIds, true);
+                setPendingNodeDeletion(null);
+              }}>
+                {tr("Conectar y eliminar", "Reconnect and delete")}
+              </button>
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-2 text-sm leading-6 text-ink-secondary">
+        <p>
+          {pendingDeletionPlan?.bridge
+            ? tr(
+                `¿Deseas conectar «${String((pendingBridgeSource?.data as SfNodeData | undefined)?.label ?? pendingBridgeSource?.id ?? "") }» con «${String((pendingBridgeTarget?.data as SfNodeData | undefined)?.label ?? pendingBridgeTarget?.id ?? "") }» al eliminar los ${pendingNodeDeletion?.nodeIds.length ?? 0} nodos seleccionados? También se cerrará el espacio entre ellos cuando sea seguro.`,
+                `Reconnect “${String((pendingBridgeSource?.data as SfNodeData | undefined)?.label ?? pendingBridgeSource?.id ?? "") }” to “${String((pendingBridgeTarget?.data as SfNodeData | undefined)?.label ?? pendingBridgeTarget?.id ?? "") }” when deleting the ${pendingNodeDeletion?.nodeIds.length ?? 0} selected nodes? The gap will also close when safe.`,
+              )
+            : tr(
+                "La selección tiene conexiones externas, pero no hay una ruta única y segura para unir los nodos restantes. Puedes eliminar sin conectar o cancelar.",
+                "The selection has external connections, but there is no single safe route between the remaining nodes. You can delete without reconnecting or cancel.",
+              )}
+        </p>
+        {pendingDeletionPlan?.additionalNodeIds.map((id) => {
+          const node = pendingDeletionNodes.find((item) => item.id === id);
+          const label = String((node?.data as SfNodeData | undefined)?.label ?? id);
+          return <p key={id} className="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-ink-primary">
+            {tr(
+              `También se eliminará «${label}» para no dejar un cierre de loop sin inicio.${pendingDeletionPlan.tailBridge ? " Su continuación quedará conectada." : ""}`,
+              `“${label}” will also be deleted to avoid leaving a loop end without its start.${pendingDeletionPlan.tailBridge ? " Its continuation will be reconnected." : ""}`,
+            )}
+          </p>;
+        })}
+        </div>
+      </Modal>
 
       <Suspense fallback={null}>
         <CreateSuperNodeModal ctx={createSuperNodeModalContext} />
@@ -5919,6 +6271,10 @@ function FlowEditorInner({
             nodeKey={editingNode.id}
             nodeDatabaseId={Number((editingNode.data as SfNodeData).node_id) || null}
             runtimeExecutionId={flowExecutionNodeByKey.get(editingNode.id)?.execution_id ?? null}
+            onPreviewLoopEnd={() => {
+              setEditingNodeId(null);
+              openLoopEndPreview(editingNode.id);
+            }}
             onSave={(state) => {
               if (!editingNodeId) return;
               const savedNodeId = editingNodeId;
@@ -6020,43 +6376,7 @@ function FlowEditorInner({
               window.requestAnimationFrame(() => updateNodeInternals(savedNodeId));
             }}
             onDelete={() => {
-              if (!editingNodeId) return;
-              if (activeSuperNodeId) {
-                const nextNodes = superNodeNodesRef.current.filter((node) => node.id !== editingNodeId);
-                const nextEdges = superNodeEdgesRef.current.filter(
-                  (edge) => edge.source !== editingNodeId && edge.target !== editingNodeId,
-                );
-                setSuperNodeGraph(nextNodes, nextEdges, true);
-                setEditingNodeId(null);
-                return;
-              }
-              const currentEdges = edgesRef.current;
-              const currentNodes = nodesRef.current;
-              const nextEdges = currentEdges.filter(
-                (edge) => edge.source !== editingNodeId && edge.target !== editingNodeId,
-              );
-              const resetRoots = currentEdges
-                .filter((edge) => edge.source === editingNodeId && edge.target !== editingNodeId)
-                .map((edge) => edge.target)
-                .filter((targetId) => {
-                  const targetData = currentNodes.find((node) => node.id === targetId)?.data as SfNodeData | undefined;
-                  return acceptsEtlDatasetInput(targetData?.type);
-                });
-              const affected = new Set<string>();
-              resetRoots.forEach((targetId) => {
-                downstreamNodeKeys(targetId, nextEdges, true).forEach((affectedNodeId) => affected.add(affectedNodeId));
-              });
-              captureCanvasHistory();
-              setEdges(nextEdges);
-              setNodes((nds) => {
-                const remainingNodes = nds.filter((n) => n.id !== editingNodeId);
-                return affected.size > 0
-                  ? resetEtlConfigsForSchemaChange(remainingNodes, nextEdges, affected)
-                  : remainingNodes;
-              });
-              resetRoots.forEach((targetId) => clearNodeRuntimeCascade(targetId, affected.size));
-              markStructureDirty();
-              setEditingNodeId(null);
+              if (editingNodeId) requestNodeDeletion([editingNodeId]);
             }}
             onRunFromNode={
               editingNodeId &&
@@ -6165,7 +6485,7 @@ function FlowEditorInner({
               onClick={() => {
                 const path = pendingNavigationPath;
                 setPendingNavigationPath(null);
-                if (path) navigate(path);
+                if (path) navigate(path, { state: executionReturnState(workflow.id, "canvas") });
               }}
             >
               <T es={"Salir sin guardar"} en={"Exit without saving"} />
@@ -6196,6 +6516,7 @@ function FlowEditorInner({
         loading={nodeConsoleLoadingLogs}
         fetching={sparkyConsoleRecentExecutionFetching}
         lines={sparkyConsoleSnapshot.lines}
+        outputOnly={sparkyConsoleSnapshot.outputOnly}
         scrollRef={nodeConsoleScrollRef}
         onRefresh={refreshSparkyConsolePreview}
       />
@@ -6208,9 +6529,19 @@ function FlowEditorInner({
         <EtlPreviewModal ctx={etlPreviewModalContext} />
       </Suspense>
 
+      <LoopEndPreviewModal
+        key={`${loopEndPreviewNodeId ?? "none"}:${loopEndPreviewExecutionId ?? "latest"}`}
+        nodeKey={loopEndPreviewNodeId}
+        nodeLabel={loopEndPreviewLabel}
+        workflowId={workflow.id}
+        executionId={loopEndPreviewExecutionId}
+        onClose={() => setLoopEndPreviewNodeId(null)}
+      />
+
       <ExecutionStartedModal
         execution={startedExecution}
         onClose={() => setStartedExecution(null)}
+        navigationState={executionReturnState(workflow.id, "canvas")}
       />
     </div>
   );

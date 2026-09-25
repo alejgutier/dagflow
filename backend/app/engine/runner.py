@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..database import SessionLocal
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus, NodeExecution, NodeXCom
+from ..models.execution_platform import ExecutionLease
 from ..models.approval_request import ApprovalRequest
 from ..models.edge import Edge
 from ..models.node import Node, NodeType, coerce_node_type, node_type_value
@@ -64,6 +65,8 @@ from ..services.runtime_locks import (
 from ..services.runtime_security import sanitize_log_line
 from ..services.resource_usage import NodeResourceSampler
 from ..services.dataset_handles import persist_dataset_handle
+from ..services.etl_cache import managed_node_cache_dir
+from ..services.user_settings import etl_cache_root_for_owner
 from ..services.execution_agents import (
     claim_execution_lease,
     embedded_agent_key,
@@ -1906,14 +1909,13 @@ def _latest_node_xcom_value(
     return historical.value if historical is not None else None
 
 
-def _loop_dataset_column_values(
+def _loop_dataset_source_frame(
     config: Mapping[str, Any],
     *,
     db: Session,
     execution_id: int,
     workflow_id: Optional[int],
-    max_iterations: int,
-) -> List[Any]:
+) -> Tuple[str, str, Any]:
     source_node_key = str(
         config.get("input_node_key")
         or config.get("dataset_node_key")
@@ -1973,6 +1975,25 @@ def _loop_dataset_column_values(
             f"Columnas disponibles: {available}{suffix_msg}"
         )
 
+    return source_node_key, column, lf
+
+
+def _loop_dataset_column_values(
+    config: Mapping[str, Any],
+    *,
+    db: Session,
+    execution_id: int,
+    workflow_id: Optional[int],
+    max_iterations: int,
+) -> List[Any]:
+    _source_node_key, column, lf = _loop_dataset_source_frame(
+        config,
+        db=db,
+        execution_id=execution_id,
+        workflow_id=workflow_id,
+    )
+    import polars as pl
+
     selected = lf.select(pl.col(column).alias(column))
     if config.get("dataset_drop_nulls") is not False:
         selected = selected.filter(pl.col(column).is_not_null())
@@ -1983,6 +2004,81 @@ def _loop_dataset_column_values(
     if config.get("dataset_drop_nulls") is not False:
         safe_values = [value for value in safe_values if value is not None]
     return safe_values
+
+
+def _materialize_loop_dataset_slice(
+    config: Mapping[str, Any],
+    *,
+    db: Session,
+    workflow: Any,
+    execution_id: int,
+    loop_start_key: str,
+    iteration_index: int,
+    value: Any,
+) -> Tuple[str, Path]:
+    """Write one pass's rows without changing the upstream node's shared XCom."""
+    source_node_key, column, lf = _loop_dataset_source_frame(
+        config,
+        db=db,
+        execution_id=execution_id,
+        workflow_id=int(workflow.id),
+    )
+    import polars as pl
+
+    dtype = lf.collect_schema()[column]
+    if value is None:
+        predicate = pl.col(column).is_null()
+        if dtype in {pl.Float32, pl.Float64}:
+            predicate = predicate | pl.col(column).is_nan()
+    else:
+        predicate = pl.col(column) == pl.lit(value).cast(dtype, strict=False)
+    cache_dir = managed_node_cache_dir(
+        etl_cache_root_for_owner(db, getattr(workflow, "owner_id", None)),
+        int(workflow.id),
+        loop_start_key,
+    ) / f"execution_{execution_id}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    output_path = cache_dir / f"iteration_{iteration_index}.parquet"
+    partial_path = cache_dir / f"iteration_{iteration_index}.partial.parquet"
+    try:
+        lf.filter(predicate).sink_parquet(partial_path)
+        partial_path.replace(output_path)
+    finally:
+        partial_path.unlink(missing_ok=True)
+    return source_node_key, output_path
+
+
+def _loop_body_payload_with_filtered_source(
+    node: Any,
+    *,
+    source_node_key: str,
+    filtered_path: Path,
+) -> Dict[str, Any]:
+    """Route source-dataset references in this body worker to its own slice."""
+    payload = _runtime_node_payload(node)
+    config = dict(payload["config"])
+    path = str(filtered_path)
+    token = re.compile(
+        r"\{\{\s*xcom\." + re.escape(source_node_key) + r"\.output_path\s*\}\}"
+    )
+
+    def replace_source_path(value: Any) -> Any:
+        if isinstance(value, str):
+            return token.sub(lambda _match: path, value)
+        if isinstance(value, list):
+            return [replace_source_path(item) for item in value]
+        if isinstance(value, dict):
+            return {key: replace_source_path(item) for key, item in value.items()}
+        return value
+
+    config = replace_source_path(config)
+    if source_node_key in {
+        str(config.get(key) or "").strip()
+        for key in ("input_node_key", "dataset_node_key", "source_node_key")
+    }:
+        config["input_path"] = path
+    payload["config"] = config
+    return payload
 
 
 def _loop_iteration_values(
@@ -2475,11 +2571,14 @@ def _run_loop_region(
     successful = 0
     failed = 0
     output_paths: List[Any] = []
+    iteration_timings: List[Dict[str, Any]] = []
     last_iteration_index = 0
     last_iteration_value: Any = None
 
+    loop_started_monotonic = time.monotonic()
     _mark_node_execution(db, node_exec_by_key, region.start_key, ExecutionStatus.RUNNING, progress_percent=0)
-    _mark_node_execution(db, node_exec_by_key, region.end_key, ExecutionStatus.RUNNING, progress_percent=0)
+    # Loop End closes only after every body pass has finished. Marking it
+    # RUNNING here makes the canvas infer that an active body node succeeded.
     log(
         f"[dagflow] loop '{start_node.name}' starting: {total} iteration(s), "
         f"body={len(body_order)} node(s)",
@@ -2494,6 +2593,7 @@ def _run_loop_region(
             if cancel_event.is_set():
                 failed += 1
                 break
+            iteration_started_monotonic = time.monotonic()
             last_iteration_index = iteration_index
             last_iteration_value = value
             parameters = _loop_iteration_parameters(
@@ -2512,6 +2612,35 @@ def _run_loop_region(
                         key=key,
                         value=item_value,
                     )
+
+            filtered_source_key = ""
+            filtered_source_path: Optional[Path] = None
+            if (
+                str(start_config.get("iteration_mode") or "").strip().lower()
+                in {"dataset_column", "dataset", "dataframe_column", "column"}
+                and start_config.get("dataset_filter_body") is not False
+            ):
+                filtered_source_key, filtered_source_path = _materialize_loop_dataset_slice(
+                    start_config,
+                    db=db,
+                    workflow=workflow,
+                    execution_id=execution_id,
+                    loop_start_key=region.start_key,
+                    iteration_index=iteration_index,
+                    value=value,
+                )
+                upsert_node_xcom(
+                    db,
+                    execution_id=execution_id,
+                    node_key=region.start_key,
+                    key="output_path",
+                    value=str(filtered_source_path),
+                )
+                log(
+                    f"[dagflow] loop '{start_node.name}' iteration {iteration_index}/{total}: "
+                    f"dataset filtrado por {start_config.get('iteration_column') or start_config.get('column')}={value!r}",
+                    region.start_key,
+                )
 
             # Open every body row at the iteration boundary, not immediately
             # before its worker starts. The whole region therefore exposes an
@@ -2654,6 +2783,16 @@ def _run_loop_region(
                             ne = _get_node_execution(db, node_exec_by_key, key)
                             if ne:
                                 db.refresh(ne)
+                            body_payload = (
+                                _loop_body_payload_with_filtered_source(
+                                    body_node,
+                                    source_node_key=filtered_source_key,
+                                    filtered_path=filtered_source_path,
+                                )
+                                if filtered_source_path is not None
+                                else _runtime_node_payload(body_node)
+                            )
+                            runtime_body_node = _runtime_node_from_payload(body_payload, workflow.id)
                             if (
                                 not disable_etl_cache_reuse
                                 and key not in forced_node_keys
@@ -2662,7 +2801,7 @@ def _run_loop_region(
                                     db,
                                     workflow=workflow,
                                     execution_id=execution_id,
-                                    node=body_node,
+                                    node=runtime_body_node,
                                     node_execution=ne,
                                     log=log,
                                 )
@@ -2680,12 +2819,17 @@ def _run_loop_region(
                                     key, body_edges, iteration_status, iteration_return_codes,
                                     iteration_node_types, iteration_node_configs,
                                 )
+                            # Release the scheduler session's transaction before
+                            # a body worker writes logs/state in its own session.
+                            # SQLite otherwise keeps the write lock while this
+                            # thread waits for the worker to finish.
+                            db.commit()
                             body_futures[
                                 body_pool.submit(
                                     _execute_node_in_worker,
                                     workflow.id,
                                     execution_id,
-                                    _runtime_node_payload(body_node),
+                                    body_payload,
                                     override_args,
                                     cancel_event,
                                     **email_kwargs,
@@ -2752,8 +2896,6 @@ def _run_loop_region(
                     f"[dagflow] loop '{start_node.name}' iteration {iteration_index}/{total} failed",
                     region.start_key,
                 )
-                if fail_fast:
-                    break
             else:
                 successful += 1
                 for body_node in body_order:
@@ -2777,6 +2919,18 @@ def _run_loop_region(
                     f"[dagflow] loop '{start_node.name}' iteration {iteration_index}/{total} OK",
                     region.start_key,
                 )
+            iteration_timings.append(
+                {
+                    "iteration": iteration_index,
+                    "value": _loop_json_safe_scalar(value),
+                    "status": (
+                        "cancelled" if cancel_event.is_set() else "failed" if iteration_failed else "success"
+                    ),
+                    "duration_ms": round((time.monotonic() - iteration_started_monotonic) * 1000),
+                }
+            )
+            if iteration_failed and fail_fast:
+                break
     finally:
         _restore_execution_run_config(db, execution_id, base_run_config)
         if last_iteration_index > 0:
@@ -2825,6 +2979,8 @@ def _run_loop_region(
         "iterations_total": total,
         "iterations_success": successful,
         "iterations_failed": failed,
+        "loop_total_duration_ms": round((time.monotonic() - loop_started_monotonic) * 1000),
+        "loop_iteration_timings": iteration_timings,
         "fail_fast": fail_fast,
         "output_paths": output_paths,
     }
@@ -3597,6 +3753,15 @@ def cancel_execution(execution_id: int) -> bool:
         execution.run_config = config
 
         now = datetime.utcnow()
+        # The public run state can become CANCELLED immediately, but a worker
+        # may still be unwinding a subprocess or an ODBC call. Keep its node
+        # reservations and lease until its finalizer has actually completed.
+        # The registry covers embedded runs; the durable lease covers workers
+        # in another process. An orphan with neither owner can be cleaned now.
+        lease = db.scalar(select(ExecutionLease).where(ExecutionLease.execution_id == execution_id))
+        worker_still_owns_resources = cancelled_in_process or bool(
+            lease and lease.status == "active" and lease.expires_at > now
+        )
         was_pending = execution.status in {ExecutionStatus.PENDING, ExecutionStatus.QUEUED}
         transition_execution(
             execution,
@@ -3658,13 +3823,14 @@ def cancel_execution(execution_id: int) -> bool:
                 )
             )
         db.commit()
-        release_workflow_node_instance_lock(db, execution_id=execution_id)
-        release_workflow_node_locks(db, execution_id=execution_id)
-        try:
-            finalize_execution_capsule(db, execution_id)
-            release_execution_lease(db, execution_id=execution_id, reason="execution cancelled")
-        except Exception:
-            pass
+        if not worker_still_owns_resources:
+            release_workflow_node_instance_lock(db, execution_id=execution_id)
+            release_workflow_node_locks(db, execution_id=execution_id)
+            try:
+                finalize_execution_capsule(db, execution_id)
+                release_execution_lease(db, execution_id=execution_id, reason="execution cancelled")
+            except Exception:
+                pass
         return True
     finally:
         db.close()
@@ -3960,6 +4126,16 @@ def _execute_node_in_worker(
             if parsed_xcom:
                 key, value = parsed_xcom
                 captured_xcom[key] = value
+                if key == "quality_progress" and isinstance(value, dict):
+                    try:
+                        completed, total = int(value["completed"]), int(value["total"])
+                        if 0 <= completed <= total and total > 0:
+                            update_node_execution_progress(ne, min(99, completed * 95 // total))
+                            upsert_node_xcom(db, execution_id=execution_id, node_key=node.node_key, key=key, value=value)
+                            db.commit()
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                    return
                 if key == "progress":
                     progress = _coerce_progress_percent(value)
                     if progress is not None:
@@ -4010,7 +4186,7 @@ def _execute_node_in_worker(
         )
         yield_first_transition_to_live_observer(execution_id)
         progress_stop_event = threading.Event()
-        progress_thread = _start_progress_heartbeat(
+        progress_thread = None if coerce_node_type(node.type) == NodeType.DATA_QUALITY_LZ else _start_progress_heartbeat(
             execution_id=execution_id,
             node_key=node.node_key,
             node=node,
@@ -4108,7 +4284,8 @@ def _execute_node_in_worker(
         finally:
             resource_metrics = resource_sampler.stop()
             progress_stop_event.set()
-            progress_thread.join(timeout=0.2)
+            if progress_thread is not None:
+                progress_thread.join(timeout=0.2)
 
         finished_at = datetime.utcnow()
         duration_seconds = _elapsed_seconds(ne.started_at, finished_at)
@@ -4217,6 +4394,7 @@ def _execute_node_in_worker(
                 key=output_key,
                 value=output_value,
             )
+        dataset_log: str | None = None
         if final_status == ExecutionStatus.SUCCESS:
             try:
                 handle = persist_dataset_handle(
@@ -4226,13 +4404,17 @@ def _execute_node_in_worker(
                     outputs=outputs,
                 )
                 if handle:
-                    log(
-                        "system",
+                    dataset_log = (
                         "[dagflow] dataset handle v1 registered "
-                        f"({handle.get('format')}, {handle.get('size_bytes') or 0} bytes)",
+                        f"({handle.get('format')}, {handle.get('size_bytes') or 0} bytes)"
                     )
             except Exception as exc:
-                log("system", f"[dagflow] dataset metadata unavailable: {type(exc).__name__}")
+                dataset_log = f"[dagflow] dataset metadata unavailable: {type(exc).__name__}"
+        # The logger owns a separate session. Commit XComs and dataset metadata
+        # first so SQLite does not wait on this session's own write lock.
+        db.commit()
+        if dataset_log:
+            log("system", dataset_log)
         if resource_metrics:
             log(
                 "system",
@@ -4241,8 +4423,6 @@ def _execute_node_in_worker(
                 f"cpu_avg={resource_metrics.get('resource_cpu_percent_avg') or 0}% "
                 f"cpu_s={resource_metrics.get('resource_cpu_seconds') or 0}s",
             )
-
-        db.commit()
         _log_node_runtime_event(
             execution_id,
             node_key=node.node_key,
@@ -5176,7 +5356,11 @@ def _run_execution(
                             workflow.id,
                             execution_id,
                             region,
-                            [_runtime_node_payload(graph_node) for graph_node in nodes],
+                            # The scoped edge list can still reference a frozen upstream
+                            # producer. Keep its node metadata available to the loop
+                            # shape validator so a legitimate dataset input is not
+                            # mistaken for an undeclared external connection.
+                            [_runtime_node_payload(graph_node) for graph_node in graph_node_by_key.values()],
                             [_runtime_edge_payload(graph_edge) for graph_edge in edges],
                             dict(node_exec_by_key),
                             override_args,

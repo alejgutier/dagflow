@@ -43,6 +43,8 @@ class GraphIssue(BaseModel):
 
 CONFIGURATION_ISSUE_CODES = {
     "python_project_missing_project",
+    "python_project_missing_main_file",
+    "python_project_invalid_main_file",
     "python_script_missing_path",
     "shell_missing_command",
     "shell_invalid_command",
@@ -431,6 +433,31 @@ def validate_graph_payload(
                         message=f"El nodo '{node.name}' necesita un proyecto.",
                     )
                 )
+            if config.get("execution_mode") == "file":
+                main_file = str(config.get("main_file") or "").strip().replace("\\", "/")
+                if not main_file:
+                    issues.append(
+                        GraphIssue(
+                            severity="error",
+                            code="python_project_missing_main_file",
+                            node_key=node.node_key,
+                            message=f"El nodo '{node.name}' necesita un archivo principal .py.",
+                        )
+                    )
+                elif (
+                    main_file.startswith("/")
+                    or (len(main_file) > 1 and main_file[1] == ":")
+                    or ".." in main_file.split("/")
+                    or not main_file.lower().endswith(".py")
+                ):
+                    issues.append(
+                        GraphIssue(
+                            severity="error",
+                            code="python_project_invalid_main_file",
+                            node_key=node.node_key,
+                            message=f"El nodo '{node.name}' necesita una ruta .py relativa al proyecto.",
+                        )
+                    )
         elif node.type == NodeType.PYTHON_SCRIPT:
             if not _has_python_script_path(config):
                 issues.append(

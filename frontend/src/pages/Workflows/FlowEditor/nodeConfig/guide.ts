@@ -66,7 +66,12 @@ export function guideRequiredItems(
   });
   switch (type) {
     case "python_project":
-      return [item("Proyecto", "Project", Boolean(config.project_id))];
+      return [
+        item("Proyecto", "Project", Boolean(config.project_id)),
+        ...(config.execution_mode === "file"
+          ? [item("Archivo principal .py", "Main .py file", guideHasText(config.main_file))]
+          : []),
+      ];
     case "python_script":
       return [item("Script .py activo", "Active .py script", guideHasScriptPath(config))];
     case "query_lz":
@@ -284,7 +289,7 @@ export function guideCopy(
       return {
         purpose: tr("Ejecuta SQL en Impala y publica el resultado como dataset.", "Runs SQL in Impala and publishes the result as a dataset."),
         firstStep: tr("Selecciona conexión y escribe SQL.", "Select a connection and write SQL."),
-        nextStep: tr("Usa Explain o prueba el nodo antes de conectarlo aguas abajo.", "Use Explain or test the node before connecting downstream."),
+        nextStep: tr("Usa Explain o prueba el nodo antes de conectarlo con los siguientes nodos.", "Use Explain or test the node before connecting downstream."),
       };
     case "python_project":
     case "python_script":
@@ -387,7 +392,7 @@ export function guideCopy(
       return {
         purpose: tr("Lee una hoja Excel y la publica como dataset del flujo.", "Reads an Excel sheet and publishes it as a flow dataset."),
         firstStep: tr("Indica archivo y hoja de entrada.", "Set the input file and sheet."),
-        nextStep: tr("Valida columnas antes de conectarlo aguas abajo.", "Validate columns before connecting downstream."),
+        nextStep: tr("Valida las columnas antes de conectarlo con los siguientes nodos.", "Validate columns before connecting downstream."),
       };
     case "etl_read_parquet":
       return {

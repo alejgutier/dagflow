@@ -172,10 +172,11 @@ export function nodePresentationFor(
   executionStatus?: ExecutionStatus | null,
   visualStatus?: NodeVisualStatus | string | null,
   attempt = 0,
+  inLoopIteration = false,
 ): NodePresentation {
   const normalized = normalizedVisualStatus(executionStatus, visualStatus);
   const state =
-    attempt > 1 && (normalized === "pending" || normalized === "queued" || normalized === "running")
+    !inLoopIteration && attempt > 1 && (normalized === "pending" || normalized === "queued" || normalized === "running")
       ? "retry"
       : normalized;
   return { state, ...NODE_PRESENTATIONS[state] };

@@ -60,13 +60,7 @@ function formatAttachmentBytes(value?: number | null): string {
 function CorporateRecipientsPreview({ label, value }: { label: string; value: unknown }) {
   const raw = Array.isArray(value) ? value.join(", ") : String(value ?? "");
   const parsed = parseEmailRecipients(raw);
-  if (!raw.trim()) {
-    return (
-      <div className="mt-1 text-xs text-ink-muted">
-        {label}<T es={": escribe usuarios de red o correos completos. Sin dominio se usa"} en={": Write network users or complete emails. No domain is used"} /> {CORPORATE_EMAIL_SUFFIX}.
-      </div>
-    );
-  }
+  if (!raw.trim()) return null;
   return (
     <div className="mt-2 space-y-2">
       {parsed.emails.length > 0 && (
@@ -162,106 +156,88 @@ export function SendEmailConfig({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-3">
-        <div className="flex items-start gap-3">
-          <div className="rounded-lg bg-sky-500/15 p-2 text-sky-600 dark:text-sky-300">
-            <Mail className="h-4 w-4" />
-          </div>
-          <div>
-            <div className="text-sm font-semibold text-ink-primary">
-              {tr("Outlook corporativo vía Tulki", "Corporate Outlook via Tulki")}
-            </div>
-            <p className="mt-1 text-xs text-ink-secondary">
-              {tr(
-                "Por defecto este nodo usa Tulki/Outlook local desde el equipo donde corre Dagflow. Solo configuras destinatario, asunto y cuerpo.",
-                "By default this node uses local Tulki/Outlook from the machine running Dagflow. You only configure recipients, subject, and body.",
-              )}
-            </p>
-          </div>
-        </div>
+      <div className="flex items-center gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-ink-secondary">
+        <Mail className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-300" />
+        <span><strong className="text-ink-primary">{tr("Outlook corporativo", "Corporate Outlook")}</strong> · {tr("Envío desde el equipo donde corre Dagflow, vía Tulki.", "Sent via Tulki from the machine running Dagflow.")}</span>
       </div>
 
-      <section className="rounded-xl border border-line bg-bg-panel p-3 space-y-3" aria-label={tr("Cuándo enviar", "When to send")}>
-        <label className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
-          <input type="checkbox" className="h-4 w-4 accent-brand-500"
-            checked={messageConfig.message_mode === "by_result"}
-            onChange={(event) => onMessageModeChange(event.target.checked)} />
-          {tr("Personalizar por resultado", "Customize by result")}
-        </label>
-        <p className="text-xs text-ink-secondary">
-          {messageConfig.message_mode === "by_result"
-            ? tr("Elige cuándo enviar y configura cada mensaje. Se evalúan las entradas conectadas: un fallo tiene prioridad. Las ramas independientes no afectan el correo.", "Choose when to send and configure each message. Connected inputs are evaluated: a failure takes priority. Independent branches do not affect this email.")
-            : tr("Mensaje único: conserva las condiciones de las conexiones del flujo.", "Single message: follows the workflow's connection conditions.")}
-        </p>
-        {messageConfig.message_mode === "by_result" && <>
-          <div className="rounded-lg border border-line bg-bg-input px-3 py-2">
-            <label className="flex items-center gap-2 text-sm font-medium text-ink-primary">
-              <input type="checkbox" className="h-4 w-4 accent-brand-500"
-                checked={!independentRecipients}
-                onChange={(event) => onRecipientSharingChange(event.target.checked)} />
-              {tr("Compartir destinatarios", "Share recipients")}
-            </label>
-            <p className="mt-1 text-xs text-ink-secondary">
-              {independentRecipients
-                ? tr("Cada mensaje tiene sus propios Para, CC y BCC. Selecciona éxito o fallo para editarlos.", "Each message has its own To, CC and BCC. Select success or failure to edit them.")
-                : tr("Éxito y fallo usan los mismos Para, CC y BCC. Desmarca esta opción para notificar a equipos diferentes.", "Success and failure use the same To, CC and BCC. Uncheck to notify different teams.")}
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            {(["success", "failure"] as const).map((outcome) => (
-              <label key={outcome} className="flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-sm font-medium text-ink-primary">
-                <input type="checkbox" className="h-4 w-4 accent-brand-500"
-                  checked={emailResultMessage(messageConfig, outcome).enabled === true}
-                  onChange={(event) => onOutcomeEnabledChange(outcome, event.target.checked)} />
-                {outcome === "success" ? tr("Si termina bien", "On success") : tr("Si falla", "On failure")}
-              </label>
-            ))}
-          </div>
-          {!(["success", "failure"] as const).some((outcome) => emailResultMessage(messageConfig, outcome).enabled === true) &&
-            <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{tr("Habilita al menos una opción para enviar el correo.", "Enable at least one option to send email.")}</p>}
-          <div className="flex gap-2" role="group" aria-label={tr("Mensaje a editar", "Message to edit")}>
-            {(["success", "failure"] as const).map((outcome) => (
-              <button key={outcome} type="button" aria-pressed={activeOutcome === outcome}
-                onClick={() => onSelectOutcome(outcome)}
-                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${activeOutcome !== outcome
-                  ? "border-line bg-bg-input text-ink-secondary"
-                  : outcome === "success" ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200" : "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200"}`}>
-                {outcome === "success" ? tr("Mensaje de éxito", "Success message") : tr("Mensaje de fallo", "Failure message")}
+      <section className="space-y-2" aria-label={tr("Cuándo enviar", "When to send")}>
+        <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">{tr("1. ¿Cuándo enviar?", "1. When to send?")}</h3>
+        <div className="grid grid-cols-2 gap-2" role="group" aria-label={tr("Tipo de mensaje", "Message type")}>
+          {([
+            { byResult: false, title: tr("Mensaje único", "Single message"), detail: tr("Sigue las conexiones", "Follows connections") },
+            { byResult: true, title: tr("Según resultado", "By result"), detail: tr("Éxito o fallo", "Success or failure") },
+          ] as const).map(({ byResult, title, detail }) => {
+            const selected = (messageConfig.message_mode === "by_result") === byResult;
+            return (
+              <button key={title} type="button" aria-pressed={selected} onClick={() => onMessageModeChange(byResult)}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors ${selected ? "border-brand-500/50 bg-brand-500/10 text-ink-primary" : "border-line bg-bg-panel text-ink-secondary hover:border-brand-500/30"}`}>
+                <span className="block text-sm font-semibold">{title}</span>
+                <span className="block text-xs opacity-80">{detail}</span>
               </button>
-            ))}
-          </div>
-          <p className="text-xs text-ink-secondary">
-            {independentRecipients
-              ? tr("Los destinatarios, el asunto, el cuerpo y los adjuntos de abajo pertenecen solo al mensaje seleccionado.", "The recipients, subject, body and attachments below belong only to the selected message.")
-              : tr("El asunto, el cuerpo y los adjuntos de abajo pertenecen solo al mensaje seleccionado. Los destinatarios son comunes.", "The subject, body and attachments below belong only to the selected message. Recipients are shared.")}
-            {emailResultMessage(messageConfig, activeOutcome).enabled !== true && <span className="block mt-1 font-semibold">{tr("Este mensaje está deshabilitado: puedes editarlo, pero no se enviará.", "This message is disabled: you can edit it, but it will not be sent.")}</span>}
-          </p>
-          {activeOutcome === "failure" && <p className="text-xs text-ink-secondary">{tr("Usa adjuntos disponibles aunque el proceso falle; un reporte que no se generó no podrá enviarse.", "Use attachments available even if the process fails; a report that was not generated cannot be sent.")}</p>}
-        </>}
+            );
+          })}
+        </div>
+        {messageConfig.message_mode === "by_result" && (
+          <>
+            <p className="text-xs text-ink-secondary">{tr("Activa los resultados que enviarán correo y selecciona uno para editarlo. Si una entrada conectada falla, tiene prioridad.", "Enable the outcomes that send email and select one to edit. A failed connected input takes priority.")}</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label={tr("Mensajes por resultado", "Outcome messages")}>
+              {(["success", "failure"] as const).map((outcome) => {
+                const enabled = emailResultMessage(messageConfig, outcome).enabled === true;
+                const selected = activeOutcome === outcome;
+                return (
+                  <div key={outcome} className={`rounded-lg border px-2.5 py-2 ${selected ? (outcome === "success" ? "border-emerald-500/50 bg-emerald-500/10" : "border-rose-500/50 bg-rose-500/10") : "border-line bg-bg-panel"}`}>
+                    <button type="button" aria-pressed={selected} onClick={() => onSelectOutcome(outcome)}
+                      className="w-full text-left text-sm font-semibold text-ink-primary">
+                      {outcome === "success" ? tr("Si termina bien", "On success") : tr("Si falla", "On failure")}
+                      <span className="block text-xs font-normal text-ink-secondary">{selected ? tr("Editando este mensaje", "Editing this message") : tr("Seleccionar para editar", "Select to edit")}</span>
+                    </button>
+                    <label className="mt-2 flex items-center gap-2 border-t border-line pt-2 text-xs font-medium text-ink-secondary">
+                      <input type="checkbox" className="h-4 w-4 accent-brand-500" checked={enabled}
+                        onChange={(event) => onOutcomeEnabledChange(outcome, event.target.checked)} />
+                      {tr("Enviar este correo", "Send this email")}
+                    </label>
+                  </div>
+                );
+              })}
+            </div>
+            {!(["success", "failure"] as const).some((outcome) => emailResultMessage(messageConfig, outcome).enabled === true) &&
+              <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{tr("Activa al menos un correo.", "Enable at least one email.")}</p>}
+          </>
+        )}
       </section>
 
-      <div>
-        {messageConfig.message_mode === "by_result" && <p className="mb-2 text-sm font-semibold text-ink-primary">
-          {independentRecipients
-            ? (editingFailure ? tr("Destinatarios del mensaje de fallo", "Failure message recipients") : tr("Destinatarios del mensaje de éxito", "Success message recipients"))
-            : tr("Destinatarios compartidos", "Shared recipients")}
-        </p>}
-        <label className="label" htmlFor="send-email-to">{tr("Destinatarios", "Recipients")}</label>
+      <section className="space-y-2" aria-label={tr("Destinatarios", "Recipients")}>
+        <div className="flex flex-wrap items-baseline justify-between gap-1">
+          <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">{tr("2. Destinatarios", "2. Recipients")}</h3>
+          {messageConfig.message_mode === "by_result" && (
+            <span className="text-xs text-ink-secondary">
+              {independentRecipients
+                ? (editingFailure ? tr("Del mensaje de fallo", "For failure") : tr("Del mensaje de éxito", "For success"))
+                : tr("Comunes a ambos mensajes", "Shared by both messages")}
+            </span>
+          )}
+        </div>
+        {messageConfig.message_mode === "by_result" && (
+          <label className="flex items-center gap-2 text-xs font-medium text-ink-secondary">
+            <input type="checkbox" className="h-4 w-4 accent-brand-500" checked={!independentRecipients}
+              onChange={(event) => onRecipientSharingChange(event.target.checked)} />
+            {tr("Usar los mismos destinatarios para éxito y fallo", "Use the same recipients for success and failure")}
+          </label>
+        )}
+        <label className="label" htmlFor="send-email-to">{tr("Para", "To")}</label>
         <input
           id="send-email-to"
-          className="input-mono mt-1"
+          className="input-mono"
           value={Array.isArray(config.to) ? (config.to as string[]).join(", ") : ((config.to as string) ?? "")}
           onChange={(event) => setCfg("to", event.target.value)}
           placeholder="juan.perez, maria.gomez"
         />
         <CorporateRecipientsPreview label={tr("Para", "To")} value={config.to} />
-        <div className="helper">
-          {tr(
-            `Puedes separar múltiples usuarios con coma. Dominios sugeridos: ${ATTACHMENT_SAFE_EMAIL_DOMAIN_LABEL}. Otros dominios son válidos sin adjuntos.`,
-            `Separate multiple users with commas. Suggested domains: ${ATTACHMENT_SAFE_EMAIL_DOMAIN_LABEL}. Other domains are valid without attachments.`,
-          )}
-        </div>
-      </div>
+        <p className="text-xs text-ink-muted">
+          {tr("Escribe usuarios o correos separados por coma. Sin dominio se usa", "Enter users or emails separated by commas. Without a domain, uses")} {CORPORATE_EMAIL_SUFFIX}.
+        </p>
+      </section>
 
       <div className="grid gap-3 md:grid-cols-2">
         <div>
@@ -276,7 +252,7 @@ export function SendEmailConfig({
           <CorporateRecipientsPreview label="CC" value={config.cc} />
         </div>
         <div>
-          <label className="label" htmlFor="send-email-bcc">{tr("BCC", "BCC")}</label>
+          <label className="label" htmlFor="send-email-bcc">{tr("CCO (copia oculta)", "BCC (blind copy)")}</label>
           <input
             id="send-email-bcc"
             className="input-mono mt-1"
@@ -288,16 +264,18 @@ export function SendEmailConfig({
             onChange={(event) => setCfg("hidden_recipients", event.target.value)}
             placeholder="auditoria.operativa"
           />
-          <CorporateRecipientsPreview label="BCC" value={config.hidden_recipients ?? config.bcc} />
+          <CorporateRecipientsPreview label={tr("CCO", "BCC")} value={config.hidden_recipients ?? config.bcc} />
         </div>
       </div>
 
-      <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-200">
-        {tr(
-          "Política de seguridad activa: Dagflow permite correos externos, pero bloquea adjuntos si algún destinatario no pertenece a los dominios sugeridos.",
-          "Security policy active: Dagflow allows external email, but blocks attachments if any recipient is outside the suggested domains.",
-        )}
-      </div>
+      <h3 className="border-t border-line pt-3 text-xs font-bold uppercase tracking-wide text-ink-muted">
+        {messageConfig.message_mode === "by_result"
+          ? (editingFailure ? tr("3. Mensaje de fallo", "3. Failure message") : tr("3. Mensaje de éxito", "3. Success message"))
+          : tr("3. Mensaje", "3. Message")}
+      </h3>
+      {messageConfig.message_mode === "by_result" && emailResultMessage(messageConfig, activeOutcome).enabled !== true && (
+        <p className="text-xs font-medium text-amber-700 dark:text-amber-300">{tr("Este correo está desactivado: puedes editarlo, pero no se enviará.", "This email is off: you can edit it, but it will not be sent.")}</p>
+      )}
 
       <div>
         <label className="label" htmlFor="send-email-subject">{tr("Asunto", "Subject")}</label>

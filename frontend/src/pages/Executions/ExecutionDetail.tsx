@@ -1,7 +1,8 @@
 import { T, useTr } from "../../lib/i18n";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { readWorkflowReturnState } from "../../lib/executionNavigation";
 import {
   Background,
   BackgroundVariant,
@@ -64,6 +65,8 @@ import {
 } from "../../components/RecoveryPolicyModal";
 import { StatusBadge } from "../../components/StatusBadge";
 import { PythonOperationMap } from "./PythonOperationMap";
+import { isRoutineExecutionLog } from "./executionLogVisibility";
+import { executionNodeProgressSummary } from "../Workflows/FlowEditor/executionState";
 import { useToast } from "../../components/Toast";
 import { formatDate, formatDuration, parseApiDate } from "../../lib/format";
 import { formatNodeDurationMs } from "../../lib/nodeReuse";
@@ -183,21 +186,21 @@ const ANSI_SEQUENCE_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const ANSI_SGR_RE = /\x1b\[([0-9;]*)m/g;
 const ANSI_FG_CLASSES: Record<number, string> = {
   30: "text-slate-900 dark:text-slate-300",
-  31: "text-rose-300",
-  32: "text-emerald-300",
-  33: "text-amber-300",
-  34: "text-sky-300",
-  35: "text-fuchsia-300",
-  36: "text-cyan-300",
-  37: "text-slate-100",
-  90: "text-slate-500",
-  91: "text-rose-300",
-  92: "text-emerald-300",
-  93: "text-yellow-300",
-  94: "text-blue-300",
-  95: "text-purple-300",
-  96: "text-teal-300",
-  97: "text-white",
+  31: "text-rose-700 dark:text-rose-300",
+  32: "text-emerald-700 dark:text-emerald-300",
+  33: "text-amber-800 dark:text-amber-300",
+  34: "text-sky-800 dark:text-sky-300",
+  35: "text-fuchsia-700 dark:text-fuchsia-300",
+  36: "text-cyan-800 dark:text-cyan-300",
+  37: "text-slate-800 dark:text-slate-100",
+  90: "text-slate-600 dark:text-slate-500",
+  91: "text-rose-700 dark:text-rose-300",
+  92: "text-emerald-700 dark:text-emerald-300",
+  93: "text-amber-800 dark:text-yellow-300",
+  94: "text-blue-700 dark:text-blue-300",
+  95: "text-purple-700 dark:text-purple-300",
+  96: "text-teal-700 dark:text-teal-300",
+  97: "text-slate-900 dark:text-white",
 };
 
 type TerminalLogLine = ExecutionLog & {
@@ -332,21 +335,22 @@ function statusTone(status: ExecutionStatus | string) {
         bar: token.bar,
       };
     case "running":
+    case "checking":
       return {
         dot: token.dot,
-        ring: "ring-brand-400/40",
-        bg: "bg-brand-500/10",
-        text: "text-brand-300",
-        border: "border-brand-500/40",
+        ring: "status-ring-running",
+        bg: "status-badge-running",
+        text: "status-badge-running",
+        border: "status-ring-running",
         bar: token.bar,
       };
     case "cancelled":
       return {
         dot: token.dot,
-        ring: "ring-amber-400/30",
-        bg: "bg-amber-500/10",
-        text: "text-amber-300",
-        border: "border-amber-500/30",
+        ring: "status-ring-cancelled",
+        bg: "status-badge-cancelled",
+        text: "status-badge-cancelled",
+        border: "status-ring-cancelled",
         bar: token.bar,
       };
     case "skipped":
@@ -869,6 +873,7 @@ export function ExecutionDetail() {
   const toast = useToast();
   const { language } = useLanguage();
   const navigate = useNavigate();
+  const location = useLocation();
   const tr = (es: string, en: string) => (language === "en" ? en : es);
   const tunneledAccess = isTunneledAccess();
 
@@ -895,6 +900,7 @@ export function ExecutionDetail() {
   const [showOnlySelectedLogs, setShowOnlySelectedLogs] = useState(false);
   const [logSearch, setLogSearch] = useState("");
   const [showErrorLogsOnly, setShowErrorLogsOnly] = useState(false);
+  const [showTechnicalLogs, setShowTechnicalLogs] = useState(false);
   const [, setLiveTick] = useState(0);
   const logsBoxRef = useRef<HTMLDivElement | null>(null);
   const logsSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1102,14 +1108,14 @@ export function ExecutionDetail() {
     mutationFn: () => ExecutionsApi.retry(execId),
     onSuccess: (newExec) => {
       toast.success(tr("Reintento iniciado", "Retry started"), `#${newExec.id}`);
-      navigate(`/executions/${newExec.id}`);
+      navigate(`/executions/${newExec.id}`, { state: location.state });
     },
   });
   const replay = useMutation({
     mutationFn: () => ExecutionsApi.replay(execId),
     onSuccess: (newExec) => {
       toast.success(tr("Replay iniciado", "Replay started"), `#${newExec.id}`);
-      navigate(`/executions/${newExec.id}`);
+      navigate(`/executions/${newExec.id}`, { state: location.state });
     },
     onError: (error) => {
       toast.error(
@@ -1163,7 +1169,7 @@ export function ExecutionDetail() {
             : tr("Recuperación exacta iniciada", "Exact recovery started"),
           `#${result.execution_id}`,
         );
-        navigate(`/executions/${result.execution_id}`);
+        navigate(`/executions/${result.execution_id}`, { state: location.state });
       } else {
         toast.success(
           tr("Recuperación programada", "Recovery scheduled"),
@@ -1223,18 +1229,22 @@ export function ExecutionDetail() {
         : [],
     [selectedNode, xcomsQuery.data],
   );
+  const readableLogs = useMemo(
+    () => showTechnicalLogs ? logs : logs.filter((log) => !isRoutineExecutionLog(log)),
+    [logs, showTechnicalLogs],
+  );
   const logCountsByNode = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const log of logs) {
+    for (const log of readableLogs) {
       if (!log.node_key) continue;
       counts.set(log.node_key, (counts.get(log.node_key) ?? 0) + 1);
     }
     return counts;
-  }, [logs]);
+  }, [readableLogs]);
   const visibleLogs = useMemo(
     () => {
       const needle = logSearch.trim().toLowerCase();
-      return logs.filter((log) => {
+      return readableLogs.filter((log) => {
         const plainLine = stripTerminalControlCodes(String(log.line ?? ""));
         if (showOnlySelectedLogs && selectedNode && log.node_key !== selectedNode.node_key) {
           return false;
@@ -1248,7 +1258,7 @@ export function ExecutionDetail() {
         return true;
       });
     },
-    [logSearch, logs, selectedNode, showErrorLogsOnly, showOnlySelectedLogs],
+    [logSearch, readableLogs, selectedNode, showErrorLogsOnly, showOnlySelectedLogs],
   );
   const terminalLogs = useMemo(() => foldTerminalLogs(visibleLogs), [visibleLogs]);
   const renderedTerminalLogs = terminalLogs;
@@ -1274,7 +1284,11 @@ export function ExecutionDetail() {
   const pendingApprovals = (exec.approval_requests ?? []).filter((request) => request.status === "pending");
   const canDecideApprovals = workflow.data?.can_edit === true;
   const isLive = LIVE_EXECUTION_STATUSES.includes(status);
-  const completed = orderedNodes.filter((node) => TERMINAL.includes(node.status)).length;
+  const plannedNodeKeys = Array.isArray(exec.run_config?._dagflow_reserved_node_keys)
+    ? exec.run_config._dagflow_reserved_node_keys.filter((key): key is string => typeof key === "string")
+    : undefined;
+  const progressSummary = executionNodeProgressSummary(orderedNodes, plannedNodeKeys, status);
+  const completed = progressSummary.completed;
   const running = orderedNodes.filter((node) => ACTIVE_NODE_STATUSES.includes(node.status)).length;
   const failed = orderedNodes.filter((node) => node.status === "failed").length;
   const success = orderedNodes.filter((node) => node.status === "success").length;
@@ -1293,14 +1307,19 @@ export function ExecutionDetail() {
             : status === "cancelled"
               ? tr("Workflow cancelado", "Workflow cancelled")
               : selectedNode?.node_name ?? tr("Sin nodo activo", "No active node");
-  const progress = orderedNodes.length > 0 ? Math.round((completed / orderedNodes.length) * 100) : 0;
+  const progress = progressSummary.progressPercent;
   const runId = exec.run_id ?? `legacy__${exec.id}`;
   const logicalDate = exec.logical_date ?? exec.created_at;
   const runConfigKeys = Object.keys(exec.run_config ?? {});
+  const workflowReturn = readWorkflowReturnState(location.state, exec.workflow_id);
+  const backPath = workflowReturn
+    ? `/workflows/${exec.workflow_id}${workflowReturn.returnToWorkflow.tab === "runs" ? "?tab=runs" : ""}`
+    : "/executions";
   const currentErrorText =
     selectedNode?.error_message ||
     exec.error_message ||
-    [...logs].reverse().find((log) => log.stream === "stderr" || /error|failed|exception|traceback/i.test(log.line))?.line ||
+    [...logs].reverse().find((log) => !isRoutineExecutionLog(log) &&
+      (log.stream === "stderr" || /error|failed|exception|traceback/i.test(log.line)))?.line ||
     "";
   const visibleLogsText = terminalLogs
     .map((log) => stripTerminalControlCodes(log.displayLine))
@@ -1325,7 +1344,9 @@ export function ExecutionDetail() {
             <div className="mt-0.5 text-xs text-ink-secondary">
               {showOnlySelectedLogs && selectedNode
                 ? `${tr("Filtrado por", "Filtered by")} ${selectedNode.node_name}`
-                : tr("Todos los eventos de ejecución", "All execution events")}
+                : showTechnicalLogs
+                  ? tr("Todos los eventos de ejecución", "All execution events")
+                  : tr("Eventos relevantes de la ejecución", "Relevant execution events")}
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -1346,6 +1367,13 @@ export function ExecutionDetail() {
               onClick={() => setShowErrorLogsOnly((value) => !value)}
             >
               {tr("Solo errores", "Errors only")}
+            </button>
+            <button
+              className="btn-secondary"
+              onClick={() => setShowTechnicalLogs((value) => !value)}
+              aria-pressed={showTechnicalLogs}
+            >
+              {showTechnicalLogs ? tr("Ocultar detalles técnicos", "Hide technical details") : tr("Ver detalles técnicos", "Show technical details")}
             </button>
             <button
               className="btn-secondary"
@@ -1416,12 +1444,12 @@ export function ExecutionDetail() {
                   }) ?? log.timestamp
                 }
                 className={
-                  "block w-full whitespace-pre-wrap rounded px-1 py-0.5 text-left transition-colors hover:bg-white/5 " +
+                  "block w-full whitespace-pre-wrap rounded px-1 py-0.5 text-left transition-colors hover:bg-slate-900/5 dark:hover:bg-white/5 " +
                   (log.stream === "stderr"
-                    ? "text-sky-300"
+                    ? "text-sky-800 dark:text-sky-300"
                     : log.stream === "system"
-                      ? "text-amber-300"
-                      : "text-slate-200")
+                      ? "text-amber-800 dark:text-amber-300"
+                      : "text-slate-800 dark:text-slate-200")
                 }
               >
                 {renderAnsiLine(log.displayLine || " ")}
@@ -1436,8 +1464,14 @@ export function ExecutionDetail() {
 
   return (
     <>
-      <Link to="/executions" className="mb-3 inline-flex items-center gap-1 text-xs text-ink-secondary hover:text-ink-primary">
-        <ArrowLeft className="h-3 w-3" /> {tr("Volver a Ejecuciones", "Back to Executions")}
+      <Link
+        to={backPath}
+        className={workflowReturn
+          ? "btn-primary mb-3 gap-2 rounded-lg px-4 py-2.5 text-[14px] font-semibold leading-5"
+          : "mb-3 inline-flex items-center gap-1 text-xs text-ink-secondary hover:text-ink-primary"}
+      >
+        <ArrowLeft className={workflowReturn ? "h-4 w-4" : "h-3 w-3"} />
+        {workflowReturn ? tr("Volver al flujo", "Back to workflow") : tr("Volver a Ejecuciones", "Back to Executions")}
       </Link>
 
       <PageHeader
@@ -1623,6 +1657,7 @@ export function ExecutionDetail() {
                     ? latestRecovery.source_execution_id
                     : latestRecovery.child_execution_id
                 }`}
+                state={location.state}
               >
                 {latestRecovery.child_execution_id === exec.id
                   ? tr("Ver ejecución origen", "View source execution")
@@ -1673,7 +1708,7 @@ export function ExecutionDetail() {
           icon={Activity}
           label={tr("Progreso", "Progress")}
           value={`${progress}%`}
-          hint={`${completed}/${orderedNodes.length} ${tr("nodos cerrados", "nodes closed")}`}
+          hint={`${completed}/${progressSummary.total} ${tr("nodos cerrados", "nodes closed")}`}
         />
         <Kpi
           icon={Radio}

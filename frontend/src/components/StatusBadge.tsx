@@ -61,7 +61,7 @@ export function StatusBadge({
     >
       {s === "running" ? (
         <span className="relative flex h-2 w-2">
-          <span className="absolute inset-0 animate-pulse-dot rounded-full bg-brand-400/60" />
+          <span className="status-dot-running-pulse absolute inset-0 animate-pulse-dot rounded-full" />
           <span className={clsx("relative h-2 w-2 rounded-full", m.dot)} />
         </span>
       ) : s === "loading" || s === "checking" ? (

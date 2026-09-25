@@ -4,13 +4,16 @@ import { Activity, PlayCircle } from "lucide-react";
 
 import { Modal } from "./Modal";
 import type { Execution } from "../lib/types";
+import type { ExecutionNavigationState } from "../lib/executionNavigation";
 
 export function ExecutionStartedModal({
   execution,
   onClose,
+  navigationState,
 }: {
   execution: Execution | null;
   onClose: () => void;
+  navigationState?: ExecutionNavigationState;
 }) {
   const tr = useTr();
   return (
@@ -25,7 +28,7 @@ export function ExecutionStartedModal({
             <T es={"Ejecutar en segundo plano"} en={"Run in the background"} />
           </button>
           {execution && (
-            <Link className="btn-primary" to={`/executions/${execution.id}`}>
+            <Link className="btn-primary" to={`/executions/${execution.id}`} state={navigationState}>
               <Activity className="h-4 w-4" />
               <T es={"Visualizar ejecución en vivo"} en={"View live execution"} />
             </Link>

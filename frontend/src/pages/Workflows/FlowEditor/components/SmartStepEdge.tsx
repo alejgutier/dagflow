@@ -1,6 +1,8 @@
 import {
   BaseEdge,
   EdgeLabelRenderer,
+  getSmoothStepPath,
+  getStraightPath,
   type Edge,
   type EdgeProps,
   type EdgeTypes,
@@ -9,12 +11,15 @@ import {
 import type { EdgeIn } from "../../../../lib/types";
 
 export const SMART_EDGE_TYPE = "smartstep";
+export const STRAIGHT_EDGE_TYPE = "dagflow-straight";
+export const STEP_EDGE_TYPE = "dagflow-step";
 
 type FlowEdgeData = {
   condition?: EdgeIn["condition"];
   sourceLabel?: string;
   executionActive?: boolean;
   deemphasized?: boolean;
+  insertionTarget?: boolean;
 };
 
 type FlowPoint = { x: number; y: number };
@@ -78,18 +83,34 @@ function smartEdgePath({
   };
 }
 
-function SmartStepEdge(props: EdgeProps) {
-  const { path, labelX, labelY } = smartEdgePath({
+function DagflowEdge(props: EdgeProps & { shape: "smooth" | "straight" | "step" }) {
+  const smartPath = smartEdgePath({
     sourceX: props.sourceX,
     sourceY: props.sourceY,
     targetX: props.targetX,
     targetY: props.targetY,
     pathOptions: props.pathOptions,
   });
+  const routedPath = props.shape === "straight"
+    ? getStraightPath({ sourceX: props.sourceX, sourceY: props.sourceY, targetX: props.targetX, targetY: props.targetY })
+    : props.shape === "step"
+      ? getSmoothStepPath({
+          sourceX: props.sourceX,
+          sourceY: props.sourceY,
+          sourcePosition: props.sourcePosition,
+          targetX: props.targetX,
+          targetY: props.targetY,
+          targetPosition: props.targetPosition,
+          borderRadius: 0,
+          offset: (props.pathOptions as { offset?: number } | undefined)?.offset,
+        })
+      : null;
+  const [path, labelX, labelY] = routedPath ?? [smartPath.path, smartPath.labelX, smartPath.labelY];
   const labelStyle = props.labelStyle as { fill?: string } | undefined;
   const labelBackgroundStyle = props.labelBgStyle as { fill?: string; stroke?: string } | undefined;
   const executionActive = Boolean((props.data as FlowEdgeData | undefined)?.executionActive);
   const deemphasized = Boolean((props.data as FlowEdgeData | undefined)?.deemphasized);
+  const insertionTarget = Boolean((props.data as FlowEdgeData | undefined)?.insertionTarget);
 
   return (
     <>
@@ -109,7 +130,17 @@ function SmartStepEdge(props: EdgeProps) {
           aria-hidden="true"
         />
       ) : null}
-      {props.label ? (
+      {insertionTarget ? (
+        <EdgeLabelRenderer>
+          <div
+            className="dagflow-edge-insert-indicator nodrag nopan pointer-events-none flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-brand-500 text-lg font-bold leading-none text-white shadow-lg"
+            style={{ position: "absolute", transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+            aria-hidden="true"
+          >
+            +
+          </div>
+        </EdgeLabelRenderer>
+      ) : props.label ? (
         <EdgeLabelRenderer>
           <div
             className="nodrag nopan pointer-events-none rounded-md border px-1.5 py-0.5 text-[9px] font-extrabold leading-none shadow-sm"
@@ -131,5 +162,7 @@ function SmartStepEdge(props: EdgeProps) {
 }
 
 export const FLOW_EDGE_TYPES: EdgeTypes = {
-  [SMART_EDGE_TYPE]: SmartStepEdge,
+  [SMART_EDGE_TYPE]: (props) => <DagflowEdge {...props} shape="smooth" />,
+  [STRAIGHT_EDGE_TYPE]: (props) => <DagflowEdge {...props} shape="straight" />,
+  [STEP_EDGE_TYPE]: (props) => <DagflowEdge {...props} shape="step" />,
 };

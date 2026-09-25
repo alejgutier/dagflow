@@ -109,9 +109,21 @@ const CAUSALLY_STARTED_NODE_STATUSES = new Set(["running", "success", "failed", 
 export function reconcileCausalNodeExecutionStates(
   nodeExecutionsByKey: Map<string, NodeExecution>,
   edges: Edge[],
+  nodes: readonly Node[] = [],
 ) {
+  const loopControlNodeKeys = new Set(
+    nodes
+      .filter((node) => ["loop_start", "loop_end"].includes(
+        String((node.data as { type?: unknown } | undefined)?.type ?? node.type ?? ""),
+      ))
+      .map((node) => node.id),
+  );
   let reconciled = nodeExecutionsByKey;
   for (const edge of edges) {
+    // A loop edge describes membership in the region, not a one-time
+    // handoff. Loop Start remains active across passes and Loop End closes
+    // after the entire body, so neither can prove a neighbor succeeded.
+    if (loopControlNodeKeys.has(edge.source) || loopControlNodeKeys.has(edge.target)) continue;
     const condition = String((edge.data as { condition?: unknown } | undefined)?.condition ?? "on_success");
     if (condition !== "on_success") continue;
     const source = reconciled.get(edge.source);
@@ -121,9 +133,10 @@ export function reconcileCausalNodeExecutionStates(
     if (!CAUSALLY_ACTIVE_NODE_STATUSES.has(source.status)) continue;
     if (!CAUSALLY_STARTED_NODE_STATUSES.has(target.status) || !target.started_at) continue;
 
-    if (reconciled === nodeExecutionsByKey) reconciled = new Map(nodeExecutionsByKey);
     const startedAtMs = source.started_at ? Date.parse(source.started_at) : Number.NaN;
     const finishedAtMs = Date.parse(target.started_at);
+    if (Number.isFinite(startedAtMs) && Number.isFinite(finishedAtMs) && finishedAtMs < startedAtMs) continue;
+    if (reconciled === nodeExecutionsByKey) reconciled = new Map(nodeExecutionsByKey);
     const elapsedMs =
       Number.isFinite(startedAtMs) && Number.isFinite(finishedAtMs)
         ? Math.max(0, finishedAtMs - startedAtMs)
@@ -222,8 +235,13 @@ export function mergeActiveFlowExecutionNodeByKey({
         return resetFloor === undefined || Number(item.execution_id ?? 0) > resetFloor;
       })
       .forEach((item) => {
+        const settled = isTerminalExecutionStatus(detail.status) && LIVE_EXECUTION_STATUSES.has(item.status)
+          ? { ...item, status: detail.status === "cancelled" ? "cancelled" as const : detail.status === "failed" ? "failed" as const : "success" as const,
+              visual_status: detail.status === "cancelled" ? "cancelled" as const : detail.status === "failed" ? "failed" as const : "success" as const,
+              finished_at: detail.finished_at ?? item.finished_at }
+          : item;
         const previous = merged.get(item.node_key);
-        merged.set(item.node_key, preferNewestNodeExecution(previous, item));
+        merged.set(item.node_key, preferNewestNodeExecution(previous, settled));
       });
   });
   return merged;

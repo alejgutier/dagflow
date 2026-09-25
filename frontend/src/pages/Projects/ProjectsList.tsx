@@ -544,8 +544,11 @@ export function ProjectsList() {
                     )}
 
                     <div className="mt-auto flex items-center justify-between gap-3 border-t border-line pt-4">
-                      <div className="min-w-0 truncate text-xs text-ink-secondary">
-                        <T es={"Actualizado"} en={"Updated"} /> {formatDate(p.updated_at)}
+                      <div className="min-w-0 flex-1 text-xs leading-4">
+                        <span className="block text-ink-muted"><T es={"Actualizado"} en={"Updated"} /></span>
+                        <time className="mt-1 block break-words text-ink-secondary" dateTime={p.updated_at}>
+                          {formatDate(p.updated_at)}
+                        </time>
                       </div>
                       {canOpenOrchestrator ? (
                         <button

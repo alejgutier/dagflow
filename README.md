@@ -2,8 +2,8 @@
 
 **Versión 1.0.2 · Fecha de producción: 18 de septiembre de 2026.**
 
-Consulta el [changelog completo de esta entrega](CHANGELOG.md) para conocer
-las novedades, correcciones, recomendaciones de actualización y pendientes conocidos.
+Consulta las novedades, correcciones y limitaciones conocidas en
+**Ayuda → Novedades** o en el [changelog completo](CHANGELOG.md).
 
 Dagflow es una libreria local de Python para construir y ejecutar flujos de datos
 desde una interfaz visual en `localhost`. Esta edición corre en una sola

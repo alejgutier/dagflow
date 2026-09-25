@@ -2,6 +2,7 @@ import type { Edge, Node } from "@xyflow/react";
 
 import type { EtlNodeRuntimeState, NodeType } from "../../../lib/types";
 import type { GraphIssue } from "./graphValidation";
+import { compactNodeVisualSize } from "./canvasGeometry";
 import { acceptsEtlDatasetInput } from "./flowRuntimeState";
 import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import type { SensorOutputParameterOption } from "./nodeConfig/types";
@@ -340,68 +341,115 @@ export function graphIssueActionMessage(
 }
 
 export function layoutFlowNodes(sourceNodes: Node[], sourceEdges: Edge[]): Map<string, { x: number; y: number }> {
-  const nodeTypeById = new Map(
-    sourceNodes.map((node) => {
-      const data = node.data as FlowNodeDataForGraph | undefined;
-      return [node.id, data?.type];
-    }),
-  );
-  const layoutEdges = sourceEdges.filter(
-    (edge) => !(nodeTypeById.get(edge.source) === "loop_end" && nodeTypeById.get(edge.target) === "loop_start"),
-  );
-  const incoming = new Map(sourceNodes.map((node) => [node.id, 0]));
-  const children = new Map<string, string[]>();
-  const parents = new Map<string, string[]>();
-  for (const edge of layoutEdges) {
-    if (!incoming.has(edge.source) || !incoming.has(edge.target)) continue;
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
-    children.set(edge.source, [...(children.get(edge.source) ?? []), edge.target]);
-    parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
+  const nodeById = new Map(sourceNodes.map((node) => [node.id, node]));
+  const sizes = new Map(sourceNodes.map((node) => [node.id, compactNodeVisualSize(node)]));
+  const children = new Map(sourceNodes.map((node) => [node.id, new Set<string>()]));
+  const neighbors = new Map(sourceNodes.map((node) => [node.id, new Set<string>()]));
+  for (const edge of sourceEdges) {
+    const source = nodeById.get(edge.source);
+    const target = nodeById.get(edge.target);
+    if (!source || !target) continue;
+    const sourceType = (source.data as FlowNodeDataForGraph | undefined)?.type;
+    const targetType = (target.data as FlowNodeDataForGraph | undefined)?.type;
+    if (sourceType === "loop_end" && targetType === "loop_start") continue;
+    children.get(source.id)!.add(target.id);
+    neighbors.get(source.id)!.add(target.id);
+    neighbors.get(target.id)!.add(source.id);
   }
 
-  const queue = sourceNodes
-    .filter((node) => (incoming.get(node.id) ?? 0) === 0)
-    .sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y)
-    .map((node) => node.id);
-  const level = new Map<string, number>();
-  for (const id of queue) level.set(id, 0);
-  for (let i = 0; i < queue.length; i += 1) {
-    const id = queue[i];
-    const nextLevel = (level.get(id) ?? 0) + 1;
-    for (const child of children.get(id) ?? []) {
-      const current = level.get(child);
-      if (current == null || nextLevel > current) {
-        level.set(child, nextLevel);
-        queue.push(child);
+  // Keep disconnected pipelines in separate lanes. Otherwise nodes at the same
+  // graph depth can overlap even though they belong to different workflows.
+  const components: Node[][] = [];
+  const visited = new Set<string>();
+  for (const node of sourceNodes) {
+    if (visited.has(node.id)) continue;
+    const component: Node[] = [];
+    const pending = [node.id];
+    visited.add(node.id);
+    while (pending.length) {
+      const id = pending.pop()!;
+      component.push(nodeById.get(id)!);
+      for (const neighbor of neighbors.get(id)!) {
+        if (visited.has(neighbor)) continue;
+        visited.add(neighbor);
+        pending.push(neighbor);
       }
     }
+    components.push(component);
+  }
+  components.sort((a, b) =>
+    Math.min(...a.map((node) => node.position.y)) - Math.min(...b.map((node) => node.position.y))
+    || Math.min(...a.map((node) => node.position.x)) - Math.min(...b.map((node) => node.position.x)),
+  );
+
+  const horizontalGap = 64;
+  const verticalGap = 56;
+  const componentGap = 96;
+  const nextPositions = new Map<string, { x: number; y: number }>();
+  let componentTop = 180;
+  for (const component of components.filter((items) => items.length > 1)) {
+    const componentIds = new Set(component.map((node) => node.id));
+    const incoming = new Map(component.map((node) => [node.id, 0]));
+    for (const node of component) {
+      for (const child of children.get(node.id)!) {
+        if (componentIds.has(child)) incoming.set(child, incoming.get(child)! + 1);
+      }
+    }
+    const compareOriginal = (a: Node, b: Node) =>
+      a.position.y - b.position.y || a.position.x - b.position.x || a.id.localeCompare(b.id);
+    const queue = component.filter((node) => incoming.get(node.id) === 0).sort(compareOriginal);
+    const levels = new Map(queue.map((node) => [node.id, 0]));
+    const processed = new Set<string>();
+    for (let i = 0; i < queue.length; i += 1) {
+      const node = queue[i];
+      processed.add(node.id);
+      for (const childId of children.get(node.id)!) {
+        if (!componentIds.has(childId)) continue;
+        levels.set(childId, Math.max(levels.get(childId) ?? 0, levels.get(node.id)! + 1));
+        incoming.set(childId, incoming.get(childId)! - 1);
+        if (incoming.get(childId) === 0) queue.push(nodeById.get(childId)!);
+      }
+    }
+    // Invalid cycles can still be present in an editable canvas. Place their
+    // remaining nodes deterministically without hanging the layout.
+    let lastLevel = Math.max(-1, ...levels.values());
+    for (const node of component.filter((item) => !processed.has(item.id)).sort(compareOriginal)) {
+      levels.set(node.id, ++lastLevel);
+    }
+
+    const columns = new Map<number, Node[]>();
+    for (const node of component) {
+      const level = levels.get(node.id)!;
+      columns.set(level, [...(columns.get(level) ?? []), node]);
+    }
+    const sortedColumns = [...columns.entries()].sort(([a], [b]) => a - b);
+    const columnHeight = (nodes: Node[]) =>
+      nodes.reduce((sum, node) => sum + sizes.get(node.id)!.height, 0) + verticalGap * (nodes.length - 1);
+    const componentHeight = Math.max(...sortedColumns.map(([, nodes]) => columnHeight(nodes)));
+    let columnLeft = 90;
+    for (const [, nodes] of sortedColumns) {
+      nodes.sort(compareOriginal);
+      let nodeTop = componentTop + (componentHeight - columnHeight(nodes)) / 2;
+      for (const node of nodes) {
+        nextPositions.set(node.id, { x: columnLeft, y: nodeTop });
+        nodeTop += sizes.get(node.id)!.height + verticalGap;
+      }
+      columnLeft += Math.max(...nodes.map((node) => sizes.get(node.id)!.width)) + horizontalGap;
+    }
+    componentTop += componentHeight + componentGap;
   }
 
-  const sortedByOriginalPosition = [...sourceNodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
-  const grouped = new Map<number, Node[]>();
-  sortedByOriginalPosition.forEach((node, index) => {
-    const nodeLevel = level.get(node.id) ?? Math.floor(index / 4);
-    grouped.set(nodeLevel, [...(grouped.get(nodeLevel) ?? []), node]);
-  });
-
-  const originalY = new Map(sourceNodes.map((node) => [node.id, node.position.y]));
-  const parentLane = (node: Node) => {
-    const parentIds = parents.get(node.id) ?? [];
-    if (parentIds.length === 0) return node.position.y;
-    const total = parentIds.reduce((sum, parentId) => sum + (originalY.get(parentId) ?? node.position.y), 0);
-    return total / parentIds.length;
-  };
-  const spacing = { xStart: 90, xGap: 170, yStart: 180, yGap: 84 };
-  const nextPositions = new Map<string, { x: number; y: number }>();
-  [...grouped.entries()].forEach(([nodeLevel, group]) => {
-    group
-      .sort((a, b) => parentLane(a) - parentLane(b) || a.position.y - b.position.y)
-      .forEach((node, index) => {
-        nextPositions.set(node.id, {
-          x: spacing.xStart + nodeLevel * spacing.xGap,
-          y: spacing.yStart + index * spacing.yGap,
-        });
-      });
-  });
+  // Unconnected nodes have no path to align. Keep them in a compact grid
+  // instead of making every isolated node consume a full pipeline lane.
+  const isolatedNodes = components.filter((items) => items.length === 1).map(([node]) => node);
+  for (let index = 0; index < isolatedNodes.length; index += 4) {
+    const row = isolatedNodes.slice(index, index + 4);
+    let columnLeft = 90;
+    for (const node of row) {
+      nextPositions.set(node.id, { x: columnLeft, y: componentTop });
+      columnLeft += sizes.get(node.id)!.width + horizontalGap;
+    }
+    componentTop += Math.max(...row.map((node) => sizes.get(node.id)!.height)) + verticalGap;
+  }
   return nextPositions;
 }

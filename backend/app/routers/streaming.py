@@ -48,6 +48,7 @@ TERMINAL = {
 _SENSOR_EVENT_PREFIX = "::dagflow:sensor "
 _NODE_EVENT_LOG_PREFIX = "::dagflow:node "
 _LOOP_XCOM_KEY_MAP = {
+    "quality_progress": "quality_progress",
     "loop_index": "loop_index",
     "loop_total": "loop_total",
     "loop_label": "loop_label",
@@ -315,6 +316,7 @@ def _serialize_node(
         loop_total = None
     loop_label_value = loop_state.get("loop_label")
     loop_active = _is_truthy_cache_marker(loop_state.get("loop_active"))
+    quality_progress = loop_state.get("quality_progress")
     return {
         "id": row.id,
         "execution_id": row.execution_id,
@@ -331,6 +333,7 @@ def _serialize_node(
         "loop_total": loop_total,
         "loop_label": str(loop_label_value) if loop_label_value is not None else None,
         "loop_active": loop_active,
+        "quality_progress": quality_progress if isinstance(quality_progress, dict) else None,
         "visual_status": _visual_status_for_node(row.status, sensor_state=sensor_state),
         "queued_at": _iso(row.queued_at),
         "started_at": _iso(row.started_at),

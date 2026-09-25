@@ -46,6 +46,7 @@ export function LoopStartConfig({
   const monthParameter = String(state.config.month_parameter ?? "loop.month").trim() || "loop.month";
   const dayParameter = String(state.config.day_parameter ?? "loop.day").trim() || "loop.day";
   const selectedLoopColumn = String(state.config.iteration_column ?? "").trim();
+  const datasetFilterBody = state.config.dataset_filter_body !== false;
   const datasetUniqueValues = state.config.dataset_unique_values !== false;
   const datasetDropNulls = state.config.dataset_drop_nulls !== false;
   const rangeStart = Number(state.config.range_start ?? 1);
@@ -180,6 +181,7 @@ export function LoopStartConfig({
               dataset_node_key: s.config.dataset_node_key || selectedLoopInputOption?.nodeId || "",
               iteration_column:
                 s.config.iteration_column || loopAvailableColumns[0] || "",
+              dataset_filter_body: s.config.dataset_filter_body ?? true,
               dataset_unique_values: s.config.dataset_unique_values ?? true,
               dataset_drop_nulls: s.config.dataset_drop_nulls ?? true,
             }
@@ -332,8 +334,8 @@ export function LoopStartConfig({
                 </div>
                 <div className="mt-1 text-xs leading-5 text-ink-secondary">
                   {tr(
-                    "Conecta un nodo ETL antes de Loop Start y elige la columna que define cada vuelta. El valor quedará disponible como ***loop.item dentro del bloque.",
-                    "Connect an ETL node before Loop Start and choose the column that defines each pass. The value becomes available as ***loop.item inside the block.",
+                    "Conecta un nodo ETL antes de Loop Start y elige la columna que define cada vuelta. Por defecto, los nodos que usen ese dataset recibirán solo las filas del valor actual. También puedes usar ***loop.item.",
+                    "Connect an ETL node before Loop Start and choose the column for each pass. By default, nodes using that dataset receive only rows for the current value. You can also use ***loop.item.",
                   )}
                 </div>
               </div>
@@ -404,7 +406,24 @@ export function LoopStartConfig({
               </div>
             </div>
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+          <label className="mt-3 flex items-start gap-3 rounded-lg border border-line bg-bg-subtle p-3 text-sm font-semibold text-ink-primary">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={datasetFilterBody}
+              onChange={(e) => setCfg("dataset_filter_body", e.target.checked)}
+            />
+            <span>
+              {tr("Filtrar el dataset para cada vuelta", "Filter the dataset for each pass")}
+              <span className="mt-1 block text-xs font-normal leading-5 text-ink-secondary">
+                {tr(
+                  "Los nodos del cuerpo que usan este dataset recibirán solo las filas cuyo valor coincida con la vuelta actual.",
+                  "Body nodes using this dataset receive only rows matching the current pass value.",
+                )}
+              </span>
+            </span>
+          </label>
+          <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
             <label className="flex items-start gap-3 rounded-lg border border-line bg-bg-subtle p-3 text-sm font-semibold text-ink-primary">
               <input
                 type="checkbox"

@@ -81,31 +81,68 @@ export function isTerminalExecutionStatus(status?: ExecutionStatus | null) {
   return Boolean(status && TERMINAL_EXECUTION_STATUSES.has(status));
 }
 
-export function executionNodeCompletionSummary(
-  nodeExecutions: readonly { status: NodeExecution["status"]; node_key?: string }[],
+type ProgressNode = Pick<NodeExecution, "status"> &
+  Partial<Pick<NodeExecution, "node_key" | "loop_iteration" | "loop_total" | "loop_active">>;
+
+export function executionNodeProgressSummary(
+  nodeExecutions: readonly ProgressNode[],
   plannedNodeKeys?: readonly string[],
+  executionStatus?: ExecutionStatus,
 ) {
   const plannedKeys = new Set(
     (plannedNodeKeys ?? []).map((nodeKey) => String(nodeKey).trim()).filter(Boolean),
   );
-  if (plannedKeys.size > 0) {
-    const terminalKeys = new Set(
-      nodeExecutions
-        .filter(
-          (nodeExecution) =>
-            plannedKeys.has(String(nodeExecution.node_key ?? "")) &&
-            isTerminalExecutionStatus(nodeExecution.status),
-        )
-        .map((nodeExecution) => String(nodeExecution.node_key ?? "")),
-    );
-    return { completed: terminalKeys.size, total: plannedKeys.size };
+  const plannedRows = new Map(
+    nodeExecutions
+      .filter((nodeExecution) => plannedKeys.has(String(nodeExecution.node_key ?? "")))
+      .map((nodeExecution) => [String(nodeExecution.node_key), nodeExecution]),
+  );
+  const rows = plannedKeys.size > 0 ? [...plannedRows.values()] : nodeExecutions;
+  const total = plannedKeys.size > 0 ? plannedKeys.size : rows.length;
+  const executionFinished = isTerminalExecutionStatus(executionStatus);
+  let completed = 0;
+  let progressUnits = 0;
+
+  for (const row of rows) {
+    const terminal = isTerminalExecutionStatus(row.status);
+    const iteration = Number(row.loop_iteration);
+    const loopTotal = Number(row.loop_total);
+    const hasLoopProgress = Number.isInteger(iteration) && Number.isInteger(loopTotal) &&
+      iteration >= 1 && loopTotal >= iteration;
+
+    if (terminal && (executionFinished || !hasLoopProgress || !row.loop_active || iteration === loopTotal)) {
+      completed += 1;
+    }
+    if (!executionFinished && hasLoopProgress) {
+      // A loop body row is reset between passes. Preserve credit for completed
+      // passes instead of treating that reset as lost workflow progress.
+      progressUnits += row.loop_active
+        ? (iteration - 1 + (terminal ? 1 : 0)) / loopTotal
+        : terminal ? 1 : iteration / loopTotal;
+    } else if (terminal) {
+      progressUnits += 1;
+    }
   }
+
+  const rawProgressPercent = total > 0
+    ? Math.max(0, Math.min(100, Math.round((progressUnits / total) * 100)))
+    : executionFinished ? 100 : 0;
   return {
-    completed: nodeExecutions.filter((nodeExecution) =>
-      isTerminalExecutionStatus(nodeExecution.status),
-    ).length,
-    total: nodeExecutions.length,
+    completed,
+    total,
+    progressUnits,
+    progressPercent: !executionFinished && completed < total
+      ? Math.min(99, rawProgressPercent)
+      : rawProgressPercent,
   };
+}
+
+export function executionNodeCompletionSummary(
+  nodeExecutions: readonly ProgressNode[],
+  plannedNodeKeys?: readonly string[],
+) {
+  const { completed, total } = executionNodeProgressSummary(nodeExecutions, plannedNodeKeys);
+  return { completed, total };
 }
 
 function reservedExecutionNodeKeys(execution: Pick<ExecutionDetail, "run_config">) {
@@ -162,16 +199,18 @@ export function concurrentExecutionMissionSummary(
       ).status;
   const nodeSummary = uniqueExecutions.reduce(
     (summary, execution) => {
-      const current = executionNodeCompletionSummary(
+      const current = executionNodeProgressSummary(
         execution.node_executions ?? [],
         reservedExecutionNodeKeys(execution),
+        execution.status,
       );
       return {
         completed: summary.completed + current.completed,
         total: summary.total + current.total,
+        progressUnits: summary.progressUnits + current.progressUnits,
       };
     },
-    { completed: 0, total: 0 },
+    { completed: 0, total: 0, progressUnits: 0 },
   );
   const startedAtMs = uniqueExecutions
     .map((execution) => timestampMs(execution.started_at) ?? timestampMs(execution.created_at))
@@ -186,10 +225,17 @@ export function concurrentExecutionMissionSummary(
       ? Math.max(...finishedAtMs)
       : null;
 
+  const rawProgressPercent = nodeSummary.total > 0
+    ? Math.max(0, Math.min(100, Math.round((nodeSummary.progressUnits / nodeSummary.total) * 100)))
+    : isTerminalExecutionStatus(status) ? 100 : 0;
   return {
     status,
     durationMs: start !== null && finish !== null && finish >= start ? finish - start : null,
-    ...nodeSummary,
+    completed: nodeSummary.completed,
+    total: nodeSummary.total,
+    progressPercent: !isTerminalExecutionStatus(status) && nodeSummary.completed < nodeSummary.total
+      ? Math.min(99, rawProgressPercent)
+      : rawProgressPercent,
     executionId: Math.max(...uniqueExecutions.map((execution) => execution.id)),
   };
 }
@@ -509,6 +555,11 @@ export function preferNewestNodeExecution(current: NodeExecution | undefined, in
     current.loop_total === incoming.loop_total &&
     current.loop_label === incoming.loop_label &&
     current.loop_active === incoming.loop_active &&
+    current.quality_progress?.completed === incoming.quality_progress?.completed &&
+    current.quality_progress?.total === incoming.quality_progress?.total &&
+    current.quality_progress?.table_index === incoming.quality_progress?.table_index &&
+    current.quality_progress?.checks_completed === incoming.quality_progress?.checks_completed &&
+    current.quality_progress?.period_index === incoming.quality_progress?.period_index &&
     (current.state_changed_at ?? current.updated_at ?? current.event_timestamp ?? current.finished_at) ===
       (incoming.state_changed_at ?? incoming.updated_at ?? incoming.event_timestamp ?? incoming.finished_at)
   ) {
@@ -671,6 +722,7 @@ export function mergeNodeExecution(current: NodeExecution, incoming: NodeExecuti
     loop_total: preferred.loop_total ?? fallback.loop_total,
     loop_label: preferred.loop_label ?? fallback.loop_label,
     loop_active: preferred.loop_active ?? fallback.loop_active,
+    quality_progress: preferred.quality_progress ?? fallback.quality_progress,
     visual_status: preferred.visual_status ?? fallback.visual_status,
     state_version: Math.max(current.state_version ?? 0, incoming.state_version ?? 0),
     state_changed_at: preferred.state_changed_at ?? fallback.state_changed_at,
