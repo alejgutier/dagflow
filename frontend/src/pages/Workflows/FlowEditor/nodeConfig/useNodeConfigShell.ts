@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 
 import {
   collectVariableReferences,
@@ -17,10 +17,13 @@ export function useNodeConfigDrawerWidth(type: NodeType, open: boolean) {
     clampNodeConfigDrawerWidth(defaultNodeConfigDrawerWidth(type), defaultNodeConfigDrawerWidth(type)),
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const stored = Number(window.localStorage.getItem(`${NODE_CONFIG_DRAWER_WIDTH_KEY}.${type}`));
-    setDrawerWidth(clampNodeConfigDrawerWidth(stored || defaultDrawerWidth, defaultDrawerWidth));
+    // The loop editor needs room for its four mode cards even if an older
+    // narrow width was saved before it gained a dedicated default.
+    const preferred = type === "loop_start" ? Math.max(stored || 0, defaultDrawerWidth) : (stored || defaultDrawerWidth);
+    setDrawerWidth(clampNodeConfigDrawerWidth(preferred, defaultDrawerWidth));
   }, [defaultDrawerWidth, open, type]);
 
   useEffect(() => {

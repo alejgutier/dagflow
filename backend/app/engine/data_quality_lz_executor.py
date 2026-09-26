@@ -15,7 +15,7 @@ from ..models.integration_connection import IntegrationConnection, IntegrationPr
 from ..services import data_quality_lz as quality
 from ..services import data_quality_periods as periods
 from ..services import odbc_runner
-from ..services.report_presentation import write_csv
+from ..services.report_presentation import localized_rows, write_csv
 from ..services.runtime_locks import acquire_runtime_lock, release_runtime_lock
 
 
@@ -276,7 +276,10 @@ def execute(ctx, node) -> int:
 
     if ctx.cancel_event.is_set():
         return CANCELLED_RETURN_CODE
-    frame = _odbc_rows_to_dataframe(quality.RESULT_COLUMNS, rows)
+    # The cached dataframe is also the dataset consumed by downstream nodes.
+    # Give it the same Spanish schema and values as the Results preview/CSV.
+    localized = localized_rows(rows, quality.RESULT_LABELS, quality.VALUE_LABELS)
+    frame = _odbc_rows_to_dataframe(list(quality.RESULT_LABELS.values()), localized)
     exit_code = materialize_dataframe_cache(ctx, node, frame, config, source_label="Data Quality LZ")
     if exit_code:
         return exit_code

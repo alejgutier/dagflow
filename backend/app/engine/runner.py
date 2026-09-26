@@ -1794,10 +1794,12 @@ def _scheduler_edges_for_loop_regions(
     managed = _loop_managed_keys(regions)
     forward_edges = _edges_without_loop_back_edges(nodes, edges)
     next_edges: List[Any] = []
-    existing: Set[Tuple[str, str]] = set()
+    existing: Set[Tuple[str, str, str]] = set()
 
     def add_edge(edge: Any) -> None:
-        key = (edge.source_node_key, edge.target_node_key)
+        # A and R can deliberately connect the same two nodes. They are
+        # separate routes even though their endpoints match.
+        key = (edge.source_node_key, edge.target_node_key, getattr(edge, "condition", "on_success"))
         if key in existing:
             return
         existing.add(key)
@@ -1967,6 +1969,11 @@ def _loop_dataset_source_frame(
 
     schema = lf.collect_schema()
     columns = list(schema.keys())
+    source_type = db.scalar(
+        select(Node.type)
+        .where(Node.workflow_id == workflow_id, Node.node_key == source_node_key)
+    ) if workflow_id is not None else None
+    column = _compatible_quality_loop_column(column, columns, source_type)
     if column not in columns:
         available = ", ".join(columns[:12])
         suffix_msg = "..." if len(columns) > 12 else ""
@@ -1976,6 +1983,16 @@ def _loop_dataset_source_frame(
         )
 
     return source_node_key, column, lf
+
+
+def _compatible_quality_loop_column(column: str, columns: List[str], source_type: Any) -> str:
+    if column in columns or coerce_node_type(source_type) != NodeType.DATA_QUALITY_LZ:
+        return column
+    from ..services.data_quality_lz import RESULT_LABELS
+
+    aliases = {**RESULT_LABELS, **{label: key for key, label in RESULT_LABELS.items()}}
+    candidate = aliases.get(column, column)
+    return candidate if candidate in columns else column
 
 
 def _loop_dataset_column_values(

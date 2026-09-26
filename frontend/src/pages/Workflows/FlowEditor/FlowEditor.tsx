@@ -221,6 +221,7 @@ import {
   workflowToFlow,
 } from "./flowSerialization";
 import {
+  hydrateMissingEtlDatasetInputs,
   patchEtlConnectionConfig,
   patchLoopStartDatasetConfig,
   resetEtlConfigsForSchemaChange,
@@ -743,7 +744,7 @@ function FlowEditorInner({
   const canRedoCanvas = !editorReadOnly && !activeSuperNodeId && canvasHistoryVersion >= 0 && redoStackRef.current.length > 0;
 
   const graphIssues = useMemo(
-    () => validateFlowGraph({ workflowId: workflow.id, nodes, edges }),
+    () => validateFlowGraph({ workflowId: workflow.id, nodes: hydrateMissingEtlDatasetInputs(nodes, edges), edges }),
     [edges, nodes, workflow.id],
   );
 
@@ -1487,14 +1488,17 @@ function FlowEditorInner({
       // execution snapshot. Keep a light poll while paused so decision actions
       // appear immediately on the canvas inspector.
       if (status === "paused") return pollInterval(500, 2_000);
-      return flowStreamConnected ? false : pollInterval(500, 2_000);
+      // Reconcile a missed terminal SSE (notably after an approval decision).
+      return flowStreamConnected ? pollInterval(4_000, 8_000) : pollInterval(500, 2_000);
     },
     refetchIntervalInBackground: false,
     retry: 1,
   });
   const [streamedFlowExecutionDetail, setStreamedFlowExecutionDetail] = useState<ExecutionDetail | null>(null);
   const visibleFlowExecutionDetail =
-    streamedFlowExecutionDetail?.id === Number(trackedExecutionId)
+    flowExecutionDetail.data && isTerminalExecutionStatus(flowExecutionDetail.data.status)
+      ? flowExecutionDetail.data
+      : streamedFlowExecutionDetail?.id === Number(trackedExecutionId)
       ? streamedFlowExecutionDetail
       : flowExecutionDetail.data;
   const activeFlowExecutionDetail = visibleFlowExecutionDetail ?? undefined;
@@ -4739,11 +4743,12 @@ function FlowEditorInner({
       if (!baseNodes.some((node) => node.id === nodeKey)) {
         throw new Error(`El nodo '${nodeKey}' ya no existe en el canvas.`);
       }
-      const currentNodes = stateOverride
+      const editedNodes = stateOverride
         ? baseNodes.map((node) =>
             node.id === nodeKey ? applyNodeFormStateToFlowNode(node, stateOverride) : node,
           )
         : baseNodes;
+      const currentNodes = hydrateMissingEtlDatasetInputs(editedNodes, currentEdges);
       const payload = flowToPayload(currentNodes, currentEdges, canvasNotesRef.current);
       const signature = graphSignature(payload);
       // Executing and resetting are runtime operations. Persist the graph only
@@ -4751,7 +4756,7 @@ function FlowEditorInner({
       // wait for graph versioning even when autosave had already committed it.
       if (!graphPayloadRequiresPersistence(payload, savedGraphSignatureRef.current)) return;
       const savedWorkflow = await WorkflowsApi.saveGraph(workflow.id, payload);
-      if (stateOverride) {
+      if (stateOverride || currentNodes !== baseNodes) {
         void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
         const patched = patchPersistedNodeIds(currentNodes, savedWorkflow);
         nodesRef.current = patched.nodes;
@@ -4829,12 +4834,13 @@ function FlowEditorInner({
       const validationOverride = runtimeStateOverride ?? stateOverride;
       const scope = branchAwareRunUntilNodeKeys(nodeKey, nodesRef.current, edgesRef.current);
       if (!scope.includes(nodeKey)) scope.push(nodeKey);
-      const validationNodes = validationOverride
+      const editedValidationNodes = validationOverride
         ? nodesRef.current.map((node) =>
             node.id === nodeKey ? applyNodeFormStateToFlowNode(node, validationOverride) : node,
           )
         : nodesRef.current;
-      const validationIssues = validationOverride
+      const validationNodes = hydrateMissingEtlDatasetInputs(editedValidationNodes, edgesRef.current);
+      const validationIssues = validationOverride || validationNodes !== nodesRef.current
         ? validateFlowGraph({ workflowId: workflow.id, nodes: validationNodes, edges: edgesRef.current })
         : graphErrors;
       const scopedIssues = graphErrorsForScope(validationIssues, scope);
@@ -5569,19 +5575,21 @@ function FlowEditorInner({
     const concurrentIds = new Set(concurrentFlowExecutionIds);
 
     (latestFlowExecutions.data ?? []).forEach((execution) => {
-      if (!concurrentIds.has(execution.id) || execution.status !== "running") return;
-      if (execution.status === "running") knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
+      if (!concurrentIds.has(execution.id)) return;
+      knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
     });
     concurrentRenderableFlowExecutionDetails.forEach((execution) => {
       knownExecutions.set(execution.id, { id: execution.id, status: execution.status });
     });
 
-    const executionSession = [...knownExecutions.values()].sort((left, right) => right.id - left.id);
-    if (executionSession.length > 0) return executionSession;
+    const liveExecutions = [...knownExecutions.values()]
+      .filter((execution) => LIVE_EXECUTION_STATUSES.has(execution.status))
+      .sort((left, right) => right.id - left.id);
+    if (liveExecutions.length > 0) return liveExecutions;
     if (trackedExecution) {
       return [{ id: trackedExecution.id, status: trackedExecution.status }];
     }
-    return executionSession;
+    return [];
   }, [
     concurrentFlowExecutionIds,
     concurrentRenderableFlowExecutionDetails,

@@ -55,10 +55,10 @@ La instalacion inicial de Dagflow incluye `harbor-transporter` y
 `atlas-generator>=1.1.6` y `PyQt6>=6.10,<6.11` para la interfaz externa de Atlas. Esto tambien aplica al restaurar Kadabra y ejecutar
 `pip install -e .` sobre el proyecto restaurado.
 
-El EXE contiene el motor Atlas, pero la ventana «Abrir Atlas» usa un Python
-externo. Dagflow prepara automáticamente un entorno aislado la primera vez si
-hay acceso al repositorio de paquetes. En instalaciones sin acceso, prepara
-Atlas y PyQt6 en un Python externo y selecciónalo en «Entorno de Atlas».
+El EXE contiene el motor y la interfaz de Atlas/PyQt6. «Abrir Atlas» la inicia
+desde el mismo ejecutable en otro proceso y la muestra al frente, sin crear
+otro entorno ni descargar paquetes. En una instalación desde Python se usa el
+entorno donde ya está instalado Atlas; puedes elegir otro en «Entorno de Atlas».
 
 Sparky permanece aislado y se instala solo cuando el flujo lo use:
 

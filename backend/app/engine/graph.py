@@ -54,7 +54,7 @@ def email_result_for_node(
         code = return_codes.get(key)
         is_decision = (kind == NodeType.BRANCH and code in {0, 1}) or (
             kind == NodeType.SENSOR and status != ExecutionStatus.FAILED
-        )
+        ) or (kind == NodeType.HUMAN_APPROVAL and status in {ExecutionStatus.SUCCESS, ExecutionStatus.FAILED})
         if is_decision:
             edge = decision_edges.get((key, condition))
             if edge is None:
@@ -67,7 +67,14 @@ def email_result_for_node(
                 parent_node_types=node_types,
                 parent_node_configs=node_configs,
             )
-            return "success" if matched else None
+            if not matched:
+                return None
+            return "failure" if kind == NodeType.HUMAN_APPROVAL and status == ExecutionStatus.FAILED else "success"
+        if kind == NodeType.FLOW_CONTROL and status == ExecutionStatus.SUCCESS:
+            # A join can complete after the rejection route was selected. Keep
+            # that input result for a result-aware notification after the join.
+            ancestors = [result(parent, cond, visiting | {key}) for parent, cond in incoming[key]]
+            return "failure" if "failure" in ancestors else "success"
         if status == ExecutionStatus.FAILED:
             return "failure"
         if status == ExecutionStatus.SUCCESS:
@@ -179,8 +186,8 @@ def should_node_run(
     """Resolve direct-parent readiness without imposing global graph barriers.
 
     Regular nodes use OR semantics after all direct parents become terminal.
-    A flow-control join is the explicit exception and requires every incoming
-    edge (or merely every terminal parent for ``all_done``).
+    A flow-control join is the explicit exception and requires every distinct
+    parent. Alternative outputs from one decision parent count as one input.
 
     A Sensor's ``on_failure`` edge is its explicit FALSE output. It is only
     satisfied when the check completed normally without a match (return code
@@ -252,9 +259,24 @@ def should_node_run(
     flow_control_mode = str((node_config or {}).get("mode") or "join").strip().lower()
     if effective_node_type == NodeType.FLOW_CONTROL and flow_control_mode == "join":
         completion_policy = str((node_config or {}).get("completion_policy") or "all_success").strip().lower()
+        by_parent: dict[str, list[str]] = defaultdict(list)
+        for parent_key, condition in parents:
+            by_parent[parent_key].append(condition)
         if completion_policy == "all_done":
-            return all(parent_status.get(parent_key) is not None for parent_key, _condition in parents)
-        # A join is an explicit barrier: every incoming edge must be satisfied.
-        # This differs intentionally from the general graph's OR semantics.
-        return all(edge_is_satisfied(parent_key, condition) for parent_key, condition in parents)
+            return all(
+                parent_status.get(parent_key) is not None
+                and (
+                    (parent_node_types or {}).get(parent_key) is None
+                    or coerce_node_type((parent_node_types or {})[parent_key])
+                    not in {NodeType.BRANCH, NodeType.SENSOR, NodeType.HUMAN_APPROVAL}
+                    or any(edge_is_satisfied(parent_key, condition) for condition in conditions)
+                )
+                for parent_key, conditions in by_parent.items()
+            )
+        # Distinct upstream tasks are a barrier; A/R from one approval are
+        # alternatives, so only its selected output needs to be satisfied.
+        return all(
+            any(edge_is_satisfied(parent_key, condition) for condition in conditions)
+            for parent_key, conditions in by_parent.items()
+        )
     return any(edge_is_satisfied(parent_key, condition) for parent_key, condition in parents)

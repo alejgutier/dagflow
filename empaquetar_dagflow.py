@@ -100,7 +100,7 @@ BUILD_IMPORTS = {
     "ordered_set": "ordered-set",
     "zstandard": "zstandard",
     "PIL": "Pillow (icono de Windows)",
-    "PyQt6": "PyQt6 6.10.x (interfaz de build)",
+    "PyQt6": "PyQt6 6.10.x (interfaz de build y Atlas en Windows)",
 }
 
 REQUIRED_DISTRIBUTIONS = (
@@ -211,6 +211,23 @@ def distribution_available(distribution: str) -> tuple[bool, str]:
     except Exception as exc:
         return False, f"metadatos ilegibles: {exc}"
     return True, f"version={version}"
+
+
+def atlas_gui_entry_module() -> str:
+    """Include the installed Atlas UI entry module without its optional tree."""
+    try:
+        distribution = metadata.distribution("atlas-generator")
+    except metadata.PackageNotFoundError as exc:
+        raise PackagingError("Instala atlas-generator antes de empaquetar Dagflow.") from exc
+    entry = next(
+        (item for item in distribution.entry_points
+         if item.name == "atlas" and item.group in {"console_scripts", "gui_scripts"}),
+        None,
+    )
+    module = str(entry.value if entry else "").split(":", 1)[0].strip()
+    if not re.fullmatch(r"atlas_generator(?:\.[A-Za-z_][A-Za-z_0-9]*)+", module):
+        raise PackagingError("atlas-generator no expone un módulo válido para su interfaz gráfica.")
+    return module
 
 
 def pinned_runtime_versions_detail(requirements_path: Path = RUNTIME_REQUIREMENTS) -> tuple[bool, str]:
@@ -1204,6 +1221,19 @@ def nuitka_command(
         embedded_data.append((destination, data_name))
     executable_name = f"{EXECUTABLE_BASENAME}.exe" if sys.platform.startswith("win") else EXECUTABLE_BASENAME
     report = output_dir / "nuitka-compilation-report.xml"
+    # On Windows Atlas runs as a child of this same EXE, with Nuitka's Qt
+    # platform plugins included. Keep the existing non-Windows build lean.
+    atlas_ui_options = (
+        [
+            "--include-module=" + atlas_gui_entry_module(),
+            "--include-module=PyQt6.QtCore",
+            "--include-module=PyQt6.QtWidgets",
+            "--include-distribution-metadata=PyQt6",
+            "--enable-plugin=pyqt6",
+        ]
+        if sys.platform.startswith("win")
+        else ["--enable-plugin=no-qt", "--nofollow-import-to=PyQt6"]
+    )
     command = [
         sys.executable,
         "-m",
@@ -1234,6 +1264,7 @@ def nuitka_command(
         # exposed the build to unrelated anti-bloat transforms.
         "--include-module=harbor_transporter",
         "--include-module=atlas_generator.atlas",
+        *atlas_ui_options,
         # Use the exact tree verified above. ``--include-package-data`` may
         # resolve an older installed Dagflow distribution in editable or
         # manually copied Windows workspaces and mix its assets with the
@@ -1262,11 +1293,6 @@ def nuitka_command(
         "--include-distribution-metadata=scikit-learn",
         "--include-distribution-metadata=SQLAlchemy",
         "--include-distribution-metadata=fastapi",
-        # Dagflow renders reports headlessly and its desktop shell is the
-        # browser, not Qt. Tell Nuitka's Matplotlib plugin explicitly so it
-        # neither warns nor pulls an accidental GUI toolkit into the EXE.
-        "--enable-plugin=no-qt",
-        "--nofollow-import-to=PyQt6",
         "--nofollow-import-to=pytest",
         "--nofollow-import-to=playwright",
         "--nofollow-import-to=streamlit",
@@ -1483,6 +1509,11 @@ def validate_onefile(
             raise PackagingError(
                 "Dagflow.exe fallo su autodiagnostico "
                 f"(codigo {result.returncode}). El ejecutable anterior se conserva."
+            )
+        if "Exception in thread dagflow-" in output:
+            raise PackagingError(
+                "Un servicio de Dagflow fallo durante el autodiagnostico. "
+                "El ejecutable anterior se conserva."
             )
     return size, digest
 

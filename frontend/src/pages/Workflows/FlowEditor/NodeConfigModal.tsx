@@ -2092,8 +2092,11 @@ export function NodeConfigModal({
           if (waitConfigurationError) return;
           if (type === "data_quality_lz" && qualityConfigErrors(state.config).length) return;
           if (type === "loop_start" && usesMonthlyRange(state.config) && monthlyLoopPreview(state.config).error) return;
-          if (type === "wait" || type === "data_quality_lz" || type === "loop_start") {
-            onRunFromNode({ stateOverride: normalizeNodeStateForSave(state, type) });
+          if (type === "wait" || type === "data_quality_lz" || type === "loop_start" || isEtlNode(type)) {
+            const runState = isEtlNode(type)
+              ? { ...state, config: normalizeEtlConfigForSave(type, state.config, availableColumns) }
+              : state;
+            onRunFromNode({ stateOverride: normalizeNodeStateForSave(runState, type) });
           } else {
             onRunFromNode();
           }

@@ -40,7 +40,14 @@ export function resolveEtlDatasetSources(
 ): ResolvedEtlDatasetSource[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const parents = new Map<string, string[]>();
-  for (const edge of edges) parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
+  for (const edge of edges) {
+    const sourceType = (byId.get(edge.source)?.data as SfNodeData | undefined)?.type;
+    const targetType = (byId.get(edge.target)?.data as SfNodeData | undefined)?.type;
+    // A loop-back closes control flow; it does not make the body output an
+    // upstream input for Loop Start or its first child.
+    if (sourceType === "loop_end" && targetType === "loop_start") continue;
+    parents.set(edge.target, [...(parents.get(edge.target) ?? []), edge.source]);
+  }
   const sources = new Map<string, ResolvedEtlDatasetSource>();
   const pending = nodeId ? [nodeId] : [];
   while (pending.length) {
@@ -171,6 +178,40 @@ export function patchEtlConnectionConfig(
       } as SfNodeData,
     };
   });
+}
+
+/** Restore an unambiguous dataset reference on graphs saved before automatic
+ * ETL source binding. The loop nodes are transparent for dataset lineage. */
+export function hydrateMissingEtlDatasetInputs(
+  nodes: Node[],
+  edges: Pick<Edge, "source" | "target">[],
+): Node[] {
+  let changed = false;
+  const hydrated = nodes.map((node) => {
+    const data = node.data as SfNodeData;
+    if (!acceptsEtlDatasetInput(data.type) || ["etl_join", "etl_union", "etl_dataset_comparison"].includes(data.type)) return node;
+    const config = data.config ?? {};
+    if (config.input_node_key || config.dataset_node_key || config.input_path) return node;
+    const sources = new Map<string, ResolvedEtlDatasetSource>();
+    edges.filter((edge) => edge.target === node.id).forEach((edge) => {
+      resolveEtlDatasetSources(nodes, edges, edge.source).forEach((source) => sources.set(source.nodeId, source));
+    });
+    if (sources.size !== 1) return node;
+    const source = [...sources.values()][0];
+    changed = true;
+    return {
+      ...node,
+      data: {
+        ...data,
+        config: {
+          ...config,
+          input_node_key: source.nodeId,
+          input_path: etlOutputToken(source.nodeId),
+        },
+      } as SfNodeData,
+    };
+  });
+  return changed ? hydrated : nodes;
 }
 
 export function resetEtlConfigsForSchemaChange(

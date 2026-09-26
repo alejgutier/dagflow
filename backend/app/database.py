@@ -14,7 +14,7 @@ from typing import Any, Iterator
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-from sqlalchemy.pool import QueuePool
+from sqlalchemy.pool import QueuePool, StaticPool
 from sqlalchemy.sql.dml import Delete, Insert, Update
 from sqlalchemy.sql.elements import TextClause
 
@@ -37,7 +37,11 @@ engine_kwargs = {
     "future": True,
     "pool_pre_ping": True,
 }
-if is_sqlite and not _sqlite_is_memory:
+if _sqlite_is_memory:
+    # The packaged self-test starts coordinators in background threads. A
+    # thread-local SQLite pool would give each thread a different empty DB.
+    engine_kwargs["poolclass"] = StaticPool
+elif is_sqlite:
     engine_kwargs.update(
         {
             "poolclass": QueuePool,

@@ -186,7 +186,12 @@ def execute_etl_node(ctx: Any, node: Any) -> int:
     config = dict(node.config or {})
     config_hash = etl_config_hash(config, node.type)
     config[ETL_CONFIG_HASH_KEY] = config_hash
-    _hydrate_input_path_from_xcom(ctx, config)
+    _hydrate_input_path_from_xcom(
+        ctx, config,
+        node_key=node.node_key if node.type in {
+            NodeType.ETL_WRITE_CSV, NodeType.ETL_WRITE_EXCEL, NodeType.ETL_WRITE_PARQUET,
+        } else None,
+    )
     _emit(ctx, "config_hash", config_hash)
     ctx.log("system", f"[dagflow] ETL node {node_type_value(node.type)} starting")
 
@@ -390,7 +395,50 @@ def _latest_input_path_from_xcom(ctx: Any, source_node_key: str) -> str:
     return _coerce_xcom_path_value(previous)
 
 
-def _hydrate_input_path_from_xcom(ctx: Any, config: dict[str, Any]) -> None:
+def _infer_single_upstream_dataset_path(ctx: Any, node_key: str) -> str:
+    """Follow control nodes to one available dataset; never guess at a join."""
+    db = getattr(ctx, "db", None)
+    workflow_id = getattr(ctx, "workflow_id", None)
+    if db is None or not workflow_id or not node_key:
+        return ""
+    node_types: dict[str, str] = {}
+    node_configs: dict[str, dict[str, Any]] = {}
+    for key, node_type, raw_config in db.execute(text(
+        "SELECT node_key, type, config FROM nodes WHERE workflow_id = :workflow_id"
+    ), {"workflow_id": workflow_id}).all():
+        node_types[key] = str(node_type or "").lower()
+        try:
+            parsed_config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
+        except (TypeError, ValueError):
+            parsed_config = {}
+        node_configs[key] = parsed_config if isinstance(parsed_config, dict) else {}
+    parents: dict[str, list[str]] = {}
+    for source, target in db.execute(text(
+        "SELECT source_node_key, target_node_key FROM edges WHERE workflow_id = :workflow_id"
+    ), {"workflow_id": workflow_id}).all():
+        if node_types.get(source) == "loop_end" and node_types.get(target) == "loop_start":
+            continue
+        parents.setdefault(target, []).append(source)
+    frontier = list(parents.get(node_key, []))
+    visited = {node_key}
+    paths: set[str] = set()
+    while frontier:
+        source = frontier.pop()
+        if source in visited:
+            continue
+        visited.add(source)
+        if node_types.get(source) == "loop_start" and node_configs.get(source, {}).get("dataset_filter_body") is False:
+            frontier.extend(parents.get(source, []))
+            continue
+        path = _latest_input_path_from_xcom(ctx, source)
+        if path:
+            paths.add(path)
+        else:
+            frontier.extend(parents.get(source, []))
+    return next(iter(paths)) if len(paths) == 1 else ""
+
+
+def _hydrate_input_path_from_xcom(ctx: Any, config: dict[str, Any], *, node_key: str | None = None) -> None:
     input_path = str(config.get("input_path") or "").strip()
     if input_path and "{{ xcom." not in input_path:
         return
@@ -400,9 +448,10 @@ def _hydrate_input_path_from_xcom(ctx: Any, config: dict[str, Any]) -> None:
         or config.get("source_node_key")
         or ""
     ).strip()
-    if not source_node_key:
-        return
-    input_path = _latest_input_path_from_xcom(ctx, source_node_key)
+    input_path = (
+        _latest_input_path_from_xcom(ctx, source_node_key)
+        if source_node_key else _infer_single_upstream_dataset_path(ctx, node_key or "")
+    )
     if input_path:
         config["input_path"] = input_path
 

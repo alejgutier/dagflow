@@ -897,7 +897,7 @@ export function AtlasYamlConfig({
           >
             {launchingAtlas ? <RefreshCw className="h-4 w-4 animate-spin" /> : <AppWindow className="h-4 w-4" />}
             {launchingAtlas
-              ? tr("Preparando Atlas...", "Preparing Atlas...")
+              ? tr("Abriendo Atlas...", "Opening Atlas...")
               : atlasSession?.running
                 ? tr("Atlas abierto", "Atlas open")
                 : tr("Abrir Atlas", "Open Atlas")}
@@ -966,7 +966,7 @@ export function AtlasYamlConfig({
 
       <details className="rounded-lg border border-line bg-bg-panel p-3" open={atlasDesktopError ? true : undefined}>
         <summary className="cursor-pointer text-xs font-semibold text-ink-secondary">{tr("Entorno de Atlas", "Atlas environment")}</summary>
-        <p className="mt-2 text-xs leading-5 text-ink-secondary">{tr("Dagflow busca Atlas y, si falta su interfaz, prepara un entorno aislado la primera vez. También puedes elegir el Python de otro entorno. La ventana se abre por separado.", "Dagflow finds Atlas and prepares an isolated environment on first use if its interface is missing. You can also choose another environment's Python. The window opens separately.")}</p>
+        <p className="mt-2 text-xs leading-5 text-ink-secondary">{tr("En Dagflow.exe se usa la interfaz de Atlas incluida, sin crear otro entorno. En una instalación Python se usa el entorno donde ya está instalado Atlas; puedes elegir otro Python aquí. La ventana se abre por separado y pasa al frente en Windows.", "Dagflow.exe uses its bundled Atlas interface without creating another environment. A Python installation uses an environment with Atlas already installed; you can select another Python here. The separate window comes to the front on Windows.")}</p>
         <label className="label mt-2">{tr("Python de la interfaz (opcional)", "Interface Python (optional)")}</label>
         <input className="input mt-1" aria-label={tr("Python de la interfaz de Atlas", "Atlas interface Python")}
           placeholder={tr("Automático · C:\\entorno\\Scripts\\python.exe", "Automatic · C:\\environment\\Scripts\\python.exe")}

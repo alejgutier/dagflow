@@ -227,6 +227,25 @@ proyecto Dagflow ya restaurado. Se instala con el mismo
 `kadabra_builder_<fecha>.txt`, por lo que todo el transporte del empaquetador
 permanece en formato TXT.
 
+## Publicar cambios a GitHub
+
+Desde el proyecto de trabajo, ejecuta:
+
+```bash
+python3 scripts/publicar_github.py
+```
+
+Solo pide el nombre del commit. Compila el frontend, verifica la copia estática,
+prepara los archivos publicables y sincroniza el clon hermano
+`dagflow-github-pr` sin tocar su directorio `.git` ni los archivos locales
+ajenos a la entrega. Después crea el commit, publica la rama y abre un pull
+request hacia `main`. Si `gh` no tiene una sesión iniciada, deja la rama
+publicada y abre en el navegador el enlace para terminar el PR. Los comandos
+de red no piden credenciales en la consola y tienen un tiempo límite.
+
+Este flujo publica el código y el frontend compilado. El ejecutable de Windows
+se genera por separado con `empaquetar_dagflow.py` en un equipo Windows.
+
 ## QA regresivo
 
 Antes de mover Dagflow a otro equipo o entregar cambios importantes, corre la

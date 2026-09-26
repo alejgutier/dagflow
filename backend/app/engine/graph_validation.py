@@ -341,6 +341,33 @@ def validate_graph_payload(
         children_by_key[edge.source_node_key].append(edge.target_node_key)
         parents_by_key[edge.target_node_key].append(edge.source_node_key)
 
+    dataset_producer_types = {
+        NodeType.QUERY_LZ.value,
+        NodeType.DATA_QUALITY_LZ.value,
+        NodeType.TABLE_INGESTION_STATS.value,
+        NodeType.PYTHON_SCRIPT.value,
+        *(node_type.value for node_type in NodeType if node_type.value.startswith("etl_")),
+    }
+
+    def has_unambiguous_upstream_dataset(node_key: str) -> bool:
+        """Allow a write node to use one connected dataset across control nodes."""
+        producers: set[str] = set()
+        pending = list(parents_by_key.get(node_key, []))
+        visited = {node_key}
+        while pending:
+            parent_key = pending.pop()
+            if parent_key in visited:
+                continue
+            visited.add(parent_key)
+            parent = nodes_by_key.get(parent_key)
+            if parent is None:
+                continue
+            if node_type_value(parent.type) in dataset_producer_types:
+                producers.add(parent_key)
+            else:
+                pending.extend(parents_by_key.get(parent_key, []))
+        return len(producers) == 1
+
     reachable_by_source: dict[str, set[str]] = {}
 
     def has_visible_dependency_path(source_key: str, target_key: str) -> bool:
@@ -930,7 +957,10 @@ def validate_graph_payload(
                 if not str(config.get("date_column") or config.get("period_column") or "").strip():
                     missing.append("columna de fecha o periodo")
             else:
-                if not _has_single_etl_input(config):
+                if not _has_single_etl_input(config) and not (
+                    node.type in {NodeType.ETL_WRITE_CSV, NodeType.ETL_WRITE_EXCEL, NodeType.ETL_WRITE_PARQUET}
+                    and has_unambiguous_upstream_dataset(node.node_key)
+                ):
                     missing.append("dataset de entrada")
             if node.type == NodeType.ETL_SELECT_COLUMNS and not _has_list_value(config.get("columns")):
                 missing.append("columnas a seleccionar")

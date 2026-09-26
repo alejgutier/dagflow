@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import asyncio
 import faulthandler
@@ -53,11 +54,12 @@ def _desktop_log_path() -> Path:
     raise last_error
 
 
-def _redirect_windowed_output() -> Path:
+def _redirect_windowed_output(path: Path | None = None) -> Path:
     """Persist diagnostics that would otherwise disappear without a console."""
 
     global _DESKTOP_LOG_STREAM
-    path = _desktop_log_path()
+    path = path or _desktop_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
     _DESKTOP_LOG_STREAM = path.open("a", encoding="utf-8", buffering=1)
     sys.stdout = _DESKTOP_LOG_STREAM
     sys.stderr = _DESKTOP_LOG_STREAM
@@ -140,12 +142,27 @@ def _packaged_self_test() -> int:
             # schema bootstrap/migrations against the isolated self-test DB so
             # a onefile with broken SQLite resources cannot be published.
             from sqlalchemy import text
-            from app.database import SessionLocal, init_db
+            from app.database import Base, SessionLocal, init_db
 
             init_db()
             with SessionLocal() as db:
                 if db.execute(text("SELECT 1")).scalar_one() != 1:
                     raise RuntimeError("SQLite no respondió después de inicializar el esquema")
+
+            # Coordinators use their own threads. Verify that every registered
+            # table is visible there before the startup lifecycle begins.
+            def _tables_visible_to_coordinators() -> set[str]:
+                with SessionLocal() as db:
+                    return set(db.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'")).scalars())
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                visible_tables = executor.submit(_tables_visible_to_coordinators).result(timeout=10)
+            missing_tables = set(Base.metadata.tables) - visible_tables
+            if missing_tables:
+                raise RuntimeError(
+                    "SQLite no comparte el esquema con los servicios de fondo: "
+                    + ", ".join(sorted(missing_tables))
+                )
 
             # Exercise the same startup/shutdown lifecycle used by Uvicorn.
             # This catches scheduler, sensor, recovery and maintenance defects
@@ -251,9 +268,20 @@ def _packaged_self_test() -> int:
             if "__compiled__" in globals():
                 import harbor_transporter
                 from atlas_generator.atlas import Atlas
-
                 if not harbor_transporter or Atlas is None:
                     raise RuntimeError("los runtimes corporativos Harbor/Atlas no están disponibles")
+                if sys.platform.startswith("win"):
+                    from PyQt6 import QtCore, QtWidgets
+                    from app.services.atlas_desktop import ATLAS_DISTRIBUTION, ATLAS_ENTRY_POINT
+                    from importlib import metadata
+
+                    atlas_entries = [
+                        entry for entry in metadata.distribution(ATLAS_DISTRIBUTION).entry_points
+                        if entry.group in ("console_scripts", "gui_scripts") and entry.name == ATLAS_ENTRY_POINT
+                    ]
+                    if not QtCore or not QtWidgets or not atlas_entries:
+                        raise RuntimeError("la interfaz de Atlas no está disponible en el EXE")
+                    atlas_entries[0].load()
 
             if sys.platform.startswith("win"):
                 import pyodbc
@@ -280,6 +308,19 @@ def _packaged_self_test() -> int:
 def _run() -> int:
     if sys.argv[1:] == ["--packaged-self-test"]:
         return _packaged_self_test()
+
+    if sys.argv[1:] == ["--atlas-desktop-ui"]:
+        # This is a dedicated child process. Do not start the Dagflow server or
+        # a second desktop control window just to open the bundled Atlas UI.
+        from dagflow.windows_desktop import dismiss_nuitka_bootstrap_splash
+
+        dismiss_nuitka_bootstrap_splash()
+        if _windows_without_console():
+            atlas_log = os.environ.get("DAGFLOW_ATLAS_UI_LOG", "").strip()
+            _redirect_windowed_output(Path(atlas_log) if atlas_log else None)
+        from app.services.atlas_desktop import run_embedded_atlas_ui
+
+        return run_embedded_atlas_ui()
 
     if "__compiled__" in globals() or Path(sys.executable).stem.lower() == "dagflow":
         os.environ.setdefault("DAGFLOW_DESKTOP_PACKAGED", "1")
