@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 import subprocess
 import threading
@@ -24,7 +25,6 @@ _MAX_WATCHED_YAML_FILES = 2_000
 _MAX_SCANNED_FILES = 20_000
 _MAX_WATCH_DEPTH = 6
 _SESSION_RETENTION_SECONDS = 6 * 60 * 60
-_runtime_install_lock = threading.Lock()
 
 
 class AtlasDesktopError(RuntimeError):
@@ -41,6 +41,7 @@ class AtlasDesktopSession:
     started_at: datetime
     started_epoch: float
     initial_files: dict[str, tuple[int, int]] = field(default_factory=dict)
+    bundled: bool = False
     log_path: Optional[Path] = None
     _log_handle: Any = None
 
@@ -114,9 +115,11 @@ def _atlas_python_candidates(configured: object = None) -> list[str]:
             raise AtlasDesktopError(f"El Python de Atlas no existe o no es válido: {explicit}. Selecciona el python.exe del entorno donde funciona Atlas.")
         return [candidate]
 
-    candidates: list[str] = []
-    # Prefer the environment providing the actual Atlas command, not simply
-    # the first Python on PATH (which often differs in a packaged desktop).
+    # A source installation already has Atlas in its active environment when
+    # installed from Dagflow's requirements. Try it before other interpreters.
+    candidates: list[str] = [] if external_python.is_packaged_desktop_runtime() else [sys.executable]
+    # Then try the environment providing the actual Atlas command before a
+    # generic Python on PATH (which can differ in a packaged desktop).
     entrypoint = shutil.which(ATLAS_ENTRY_POINT)
     if entrypoint:
         scripts = Path(entrypoint).parent
@@ -127,7 +130,7 @@ def _atlas_python_candidates(configured: object = None) -> list[str]:
                 with Path(entrypoint).open(encoding="utf-8") as handle:
                     shebang = handle.readline(1024).strip()
                 if shebang.startswith("#!/") and " " not in shebang[2:]:
-                    candidates.insert(0, shebang[2:])
+                    candidates.append(shebang[2:])
             except (OSError, UnicodeError):
                 pass
     virtualenv = os.environ.get("VIRTUAL_ENV")
@@ -208,46 +211,87 @@ def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
     )
 
 
-def _prepare_managed_atlas_runtime() -> dict[str, str]:
-    """Install the GUI in its own persistent venv, never in the user's Python."""
-    try:
-        base_python = external_python.resolve_python()
-    except RuntimeError as exc:
-        raise AtlasDesktopError(
-            "Atlas necesita un Python externo para su ventana PyQt6. Instala Python o selecciona su entorno en «Entorno de Atlas»."
-        ) from exc
-    root = Path(settings.workspaces_dir).expanduser() / "atlas-ui-runtime"
-    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    with _runtime_install_lock:
-        if python.is_file():
-            try:
-                return _probe_atlas_python(str(python))
-            except AtlasDesktopError:
-                pass
+def run_embedded_atlas_ui() -> int:
+    """Run the bundled Atlas entry point in a second Dagflow.exe process."""
+    from importlib import metadata
+
+    entry_points = [
+        entry for entry in metadata.distribution(ATLAS_DISTRIBUTION).entry_points
+        if entry.group in ("console_scripts", "gui_scripts") and entry.name == ATLAS_ENTRY_POINT
+    ]
+    if not entry_points:
+        raise AtlasDesktopError("El ejecutable no contiene la interfaz de Atlas Generator.")
+    sys.argv = [ATLAS_ENTRY_POINT]
+    result = entry_points[0].load()()
+    return result if isinstance(result, int) else 0
+
+
+def _find_atlas_window(pid: int) -> int | None:
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    found: list[int] = []
+
+    @callback_type
+    def check(hwnd: int, _data: int) -> bool:
+        window_pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
+        if window_pid.value == pid and user32.IsWindowVisible(hwnd):
+            found.append(int(hwnd))
+            return False
+        return True
+
+    user32.EnumWindows(check, 0)
+    return found[0] if found else None
+
+
+def _restore_atlas_window(hwnd: int) -> None:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    window = wintypes.HWND(hwnd)
+    user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+    user32.SetWindowPos.argtypes = (
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    )
+    user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+    user32.ShowWindow(window, 9)  # SW_RESTORE
+    flags = 0x0001 | 0x0002 | 0x0040  # NOMOVE | NOSIZE | SHOWWINDOW
+    # A short topmost transition reliably lifts a newly started Qt window
+    # above Edge without leaving it permanently over the user's other apps.
+    user32.SetWindowPos(window, wintypes.HWND(-1), 0, 0, 0, 0, flags)
+    user32.SetWindowPos(window, wintypes.HWND(-2), 0, 0, 0, 0, flags)
+    user32.SetForegroundWindow(window)
+
+
+def _present_atlas_window(process: subprocess.Popen[Any], *, timeout: float = 60) -> None:
+    if os.name != "nt":
+        return
+    deadline = time.monotonic() + timeout
+    while process.poll() is None and time.monotonic() < deadline:
         try:
-            root.parent.mkdir(parents=True, exist_ok=True)
-            if not python.is_file():
-                created = subprocess.run(
-                    [base_python, "-m", "venv", str(root)], capture_output=True,
-                    text=True, timeout=120, check=False,
-                    env=_clean_gui_environment(), **_subprocess_window_options(),
-                )
-                if created.returncode != 0:
-                    raise AtlasDesktopError(f"No se pudo crear el entorno de Atlas: {(created.stderr or created.stdout)[-1200:]}")
-            installed = subprocess.run(
-                [str(python), "-m", "pip", "--disable-pip-version-check", "install",
-                 "atlas-generator>=1.1.6", "PyQt6>=6.10,<6.11"],
-                capture_output=True, text=True, timeout=600, check=False,
-                env=_clean_gui_environment(), **_subprocess_window_options(),
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise AtlasDesktopError(f"No se pudo preparar la interfaz de Atlas: {exc}") from exc
-        if installed.returncode != 0:
-            raise AtlasDesktopError(
-                "No se pudo instalar Atlas/PyQt6 en el entorno aislado de Dagflow. "
-                f"Detalle: {(installed.stderr or installed.stdout)[-1200:]}"
-            )
-        return _probe_atlas_python(str(python))
+            hwnd = _find_atlas_window(int(process.pid))
+        except OSError:
+            return
+        if hwnd:
+            try:
+                _restore_atlas_window(hwnd)
+            except OSError:
+                pass
+            return
+        time.sleep(0.15)
 
 
 def _default_watch_directory(yaml_path: str | None, workspace_directory: str | None) -> Path:
@@ -317,12 +361,16 @@ def launch_atlas_desktop(
     yaml_path: str | None = None,
     workspace_directory: str | None = None,
 ) -> dict[str, Any]:
-    try:
-        runtime = probe_atlas_desktop(python_executable)
-    except AtlasDesktopError:
-        if str(python_executable or "").strip() or os.environ.get("DAGFLOW_ATLAS_PYTHON"):
-            raise
-        runtime = _prepare_managed_atlas_runtime()
+    use_embedded = (
+        sys.platform.startswith("win")
+        and external_python.is_packaged_desktop_runtime()
+        and not str(python_executable or "").strip()
+        and not os.environ.get("DAGFLOW_ATLAS_PYTHON")
+    )
+    runtime = (
+        {"python_executable": sys.executable, "version": "incluida en Dagflow"}
+        if use_embedded else probe_atlas_desktop(python_executable)
+    )
     watch_directory = _default_watch_directory(yaml_path, workspace_directory)
     started_epoch = time.time()
     started_at = datetime.now(app_timezone())
@@ -334,13 +382,20 @@ def launch_atlas_desktop(
         logs_dir.mkdir(parents=True, exist_ok=True)
         log_path = logs_dir / f"atlas-ui-{session_id[:12]}.log"
         log_handle = log_path.open("a", encoding="utf-8", buffering=1)
+        command = (
+            [sys.executable, "--atlas-desktop-ui"]
+            if use_embedded else [runtime["python_executable"], "-c", _atlas_launch_script()]
+        )
+        env = _clean_gui_environment()
+        if use_embedded:
+            env["DAGFLOW_ATLAS_UI_LOG"] = str(log_path)
         process = subprocess.Popen(
-            [runtime["python_executable"], "-c", _atlas_launch_script()],
+            command,
             cwd=str(watch_directory),
             stdin=subprocess.DEVNULL,
             stdout=log_handle,
             stderr=subprocess.STDOUT,
-            env=_clean_gui_environment(),
+            env=env,
             close_fds=os.name != "nt",
             **_subprocess_window_options(),
         )
@@ -361,12 +416,15 @@ def launch_atlas_desktop(
         started_at=started_at,
         started_epoch=started_epoch,
         initial_files=initial_files,
+        bundled=use_embedded,
         log_path=log_path,
         _log_handle=log_handle,
     )
     with _sessions_lock:
         _cleanup_sessions(started_epoch)
         _sessions[session_id] = session
+    if os.name == "nt":
+        threading.Thread(target=_present_atlas_window, args=(process,), daemon=True).start()
     return _serialize_session(session, runtime=runtime)
 
 
@@ -410,7 +468,11 @@ def _serialize_session(
         "return_code": return_code,
         "error": (
             f"Atlas no pudo continuar (código {return_code}). "
-            "Revisa la instalación de Atlas/PyQt6 en el Python seleccionado."
+            + (
+                "Revisa el registro de la sesión para ver el error de la interfaz incluida."
+                if session.bundled else
+                "Revisa la instalación de Atlas/PyQt6 en el Python seleccionado."
+            )
             if return_code not in (None, 0) else None
         ),
         "started_at": session.started_at.isoformat(),

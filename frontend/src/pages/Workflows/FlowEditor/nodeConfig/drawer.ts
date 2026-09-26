@@ -14,6 +14,7 @@ export function defaultNodeConfigDrawerWidth(
   if (type === "run_cdp_job") return 720;
   if (type === "query_lz") return 860;
   if (type === "data_quality_lz") return 900;
+  if (type === "loop_start") return Math.max(960, Math.round(viewportWidth * 0.72));
   return 560;
 }
 

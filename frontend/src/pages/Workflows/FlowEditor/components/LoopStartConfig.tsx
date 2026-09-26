@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { ArrowRight, CalendarDays, Hash, ListChecks, Repeat2, Route, Table2 } from "lucide-react";
 
 import type { EtlDatasetOption, NodeFormState } from "../nodeConfig/types";
+import { QUALITY_DATASET_COLUMN_LABELS } from "../dataQualityLz";
 import { normalizeLoopIterationMode } from "../nodeConfig/sensorLoopConfig";
 import {
   bogotaYearMonth,
@@ -45,7 +46,13 @@ export function LoopStartConfig({
   const yearParameter = String(state.config.year_parameter ?? "loop.year").trim() || "loop.year";
   const monthParameter = String(state.config.month_parameter ?? "loop.month").trim() || "loop.month";
   const dayParameter = String(state.config.day_parameter ?? "loop.day").trim() || "loop.day";
-  const selectedLoopColumn = String(state.config.iteration_column ?? "").trim();
+  const configuredLoopColumn = String(state.config.iteration_column ?? "").trim();
+  const translatedLoopColumn = selectedLoopInputOption?.type === "data_quality_lz"
+    ? QUALITY_DATASET_COLUMN_LABELS[configuredLoopColumn]
+    : undefined;
+  const selectedLoopColumn = translatedLoopColumn && loopAvailableColumns.includes(translatedLoopColumn)
+    ? translatedLoopColumn
+    : configuredLoopColumn;
   const datasetFilterBody = state.config.dataset_filter_body !== false;
   const datasetUniqueValues = state.config.dataset_unique_values !== false;
   const datasetDropNulls = state.config.dataset_drop_nulls !== false;

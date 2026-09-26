@@ -1259,14 +1259,14 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const qualityProgress = d.type === "data_quality_lz" && !runtimeResetActive ? d.flow_quality_progress : null;
   const qualityHasTable = Boolean(qualityProgress && Number(qualityProgress.table_index) > 0 && Number(qualityProgress.checks_total) > 0);
   const qualityPosition = qualityHasTable
-    ? `[${qualityProgress!.table_index}T${Number(qualityProgress!.period_total) > 0 && Number(qualityProgress!.period_index) > 0 ? `·${qualityProgress!.period_index}P` : ""}]`
+    ? `${qualityProgress!.table_index}T`
     : null;
   const qualityChecks = qualityHasTable
     ? `${qualityProgress!.checks_completed ?? 0}/${qualityProgress!.checks_total}`
     : qualityProgress ? `${qualityProgress.completed}/${qualityProgress.total}` : null;
   const qualityElapsed = formatDurationMs(displayFlowDurationMs);
   const qualityProgressText = qualityProgress && qualityProgress.total > 0
-    ? `${qualityPosition ? `${qualityPosition} · ` : ""}${qualityChecks}${qualityElapsed ? ` · ${qualityElapsed}` : ""}`
+    ? `${qualityPosition ? `${qualityPosition} · ` : ""}${qualityChecks}`
     : null;
   const hasMeasuredProgress = explicitProgress !== null && explicitProgress > 0;
   const hasActiveFlowProgress =

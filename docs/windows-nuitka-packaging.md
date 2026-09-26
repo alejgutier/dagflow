@@ -334,25 +334,19 @@ permanece desmarcada para la entrega a usuarios finales.
 
 ## Nota sobre PyQt6
 
-PyQt6 se usa en la interfaz del empaquetador y en la ventana externa de Atlas.
-Se excluye explícitamente de `Dagflow.exe`: el EXE incluye el motor
-`atlas_generator.atlas`, pero no convierte sus paquetes embebidos en librerías
-del Python externo. Las instalaciones de Dagflow desde Python incluyen PyQt6
-en `backend/requirements.txt`.
+`Dagflow.exe` incluye el motor, el punto de entrada gráfico de
+`atlas-generator` y PyQt6. «Abrir Atlas» inicia un segundo proceso del mismo
+ejecutable para mostrar la ventana. No crea un virtualenv ni descarga paquetes
+en la primera apertura. El autodiagnóstico del ejecutable valida el import de
+Qt y del punto de entrada de Atlas antes de publicar el build.
 
-Para «Abrir Atlas», Dagflow busca primero el entorno del comando `atlas`, luego
-el entorno virtual activo y los Python disponibles. En el nodo, «Entorno de
-Atlas» permite indicar el `python.exe` correcto; también se admite la variable
+En una instalación desde Python, Dagflow prueba primero su Python activo y
+luego el entorno del comando `atlas`, el virtualenv activo y los Python
+disponibles. En el nodo, «Entorno de Atlas»
+permite indicar otro `python.exe`; también se admite la variable
 `DAGFLOW_ATLAS_PYTHON`. Una selección explícita inválida se informa sin cambiarla
-silenciosamente por otra instalación.
-
-Si no hay un entorno válido y no se eligió uno explícitamente, «Abrir Atlas»
-crea `atlas-ui-runtime` en la carpeta de workspaces e instala allí Atlas y
-PyQt6. La primera apertura requiere acceso al repositorio de paquetes y puede
-tardar varios minutos. Las siguientes aperturas reutilizan ese entorno.
-
-En instalaciones sin acceso al repositorio de paquetes, prepara un Python
-externo con las dependencias y selecciónalo en «Entorno de Atlas»:
+silenciosamente por otra instalación. Si Atlas no está instalado en ese Python,
+instálalo en el entorno elegido:
 
 ```bat
 "C:\ruta\entorno\Scripts\python.exe" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"
@@ -360,5 +354,6 @@ externo con las dependencias y selecciónalo en «Entorno de Atlas»:
 ```
 
 Si Atlas abre correctamente con ese comando, selecciona ese mismo `python.exe`
-en el nodo. Dagflow lanza el entry point en otro proceso y limpia las variables
-de Qt/Python heredadas del EXE. Guardar un YAML sigue proponiendo «Usar este YAML».
+en el nodo. Dagflow lanza el entry point en otro proceso, limpia las variables
+de Qt/Python heredadas y trae la ventana al frente en Windows. Guardar un YAML
+sigue proponiendo «Usar este YAML».

@@ -1,5 +1,18 @@
 import { isQualityRange, qualityRangePreview } from "./qualityPeriodRange";
 
+// Keep saved loop-column choices readable when an older English quality cache
+// is replaced by the Spanish dataframe schema used by Results and CSV.
+export const QUALITY_DATASET_COLUMN_LABELS: Record<string, string> = {
+  table: "Tabla", column: "Variable", control: "Control",
+  current_period: "Período actual", reference_period: "Período de referencia",
+  current_value: "Valor actual", reference_value: "Valor de referencia",
+  change: "Variación o valor evaluado", comparison: "Tipo de comparación",
+  limit: "Umbral", status: "Resultado", action: "Acción",
+  current_rows: "Registros actuales", reference_rows: "Registros de referencia",
+  reference_reused: "Referencia reutilizada", detail: "Detalle",
+  direction: "Dirección evaluada", analysis_mode: "Modalidad",
+};
+
 export type QualityMetric = "row_count" | "null_pct" | "mean" | "stddev" | "min" | "max" | "zero_pct" | "negative_pct" | "range_pct" | "category_pct" | "ndv";
 export type QualityMode = "value_max" | "change_pct" | "change_pp" | "change_abs";
 export type QualityFilter = { column: string; op: "=" | ">=" | "<=" | ">" | "<" | "in"; value: string | string[] };

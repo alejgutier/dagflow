@@ -1,8 +1,8 @@
 """Native Windows desktop lifecycle helpers for the packaged Dagflow app.
 
 The final executable must not depend on a console window to remain manageable.
-This module deliberately uses only ``ctypes`` and the Windows shell API so the
-runtime does not inherit the PyQt6 dependency used by the build assistant.
+This module deliberately uses only ``ctypes`` and the Windows shell API. The
+packaged Atlas interface uses PyQt6 in a separate child process.
 """
 
 from __future__ import annotations
@@ -352,7 +352,7 @@ class WindowsTray:
             SW_HIDE, SW_SHOW, SW_MINIMIZE = 0, 5, 6
             WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX = 0x00C00000, 0x00080000, 0x00020000
             WS_CHILD, WS_VISIBLE, WS_TABSTOP = 0x40000000, 0x10000000, 0x00010000
-            WS_EX_APPWINDOW, WS_EX_CLIENTEDGE = 0x00040000, 0x00000200
+            WS_EX_APPWINDOW = 0x00040000
             BS_OWNERDRAW = 0x0000000B
             ES_CENTER, ES_AUTOHSCROLL, ES_NUMBER = 0x0001, 0x0080, 0x2000
             EM_SETLIMITTEXT = 0x00C5
@@ -362,6 +362,9 @@ class WindowsTray:
             ODS_SELECTED, ODS_FOCUS, ODS_HOTLIGHT = 0x0001, 0x0010, 0x0040
             SRCCOPY, HALFTONE = 0x00CC0020, 4
             CLIENT_WIDTH, IMAGE_HEIGHT, CLIENT_HEIGHT = 840, 560, 722
+            OPEN_BUTTON = (28, 655, 258, 46)
+            PORT_FRAME = (431, 655, 92, 46)
+            RESTART_BUTTON = (542, 655, 270, 46)
 
             def colorref(red: int, green: int, blue: int) -> int:
                 return red | (green << 8) | (blue << 16)
@@ -677,8 +680,8 @@ class WindowsTray:
             error_border_pen = gdi32.CreatePen(0, 1, colorref(121, 59, 60))
             ready_check_pen = gdi32.CreatePen(0, 3, colorref(93, 220, 156))
             primary_border_pen = gdi32.CreatePen(0, 1, colorref(245, 178, 100))
-            secondary_border_pen = gdi32.CreatePen(0, 1, colorref(83, 99, 114))
-            secondary_hover_pen = gdi32.CreatePen(0, 1, colorref(114, 132, 149))
+            secondary_border_pen = gdi32.CreatePen(0, 1, colorref(64, 79, 95))
+            secondary_hover_pen = gdi32.CreatePen(0, 1, colorref(93, 111, 129))
             focus_border_pen = gdi32.CreatePen(0, 2, colorref(241, 170, 91))
             title_font = gdi32.CreateFontW(
                 -22, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI"
@@ -761,18 +764,23 @@ class WindowsTray:
                 pressed = bool(item.itemState & ODS_SELECTED)
                 focused = bool(item.itemState & ODS_FOCUS)
                 hovered = bool(item.itemState & ODS_HOTLIGHT)
+                # Owner-drawn buttons must also paint their square client-area
+                # corners; otherwise Windows leaves native gray around the
+                # rounded face, especially visible at 125–150% scaling.
+                fill_vertical_gradient(hdc, rect, (17, 23, 30), (13, 19, 26))
+                face = wintypes.RECT(rect.left + 1, rect.top + 1, rect.right - 1, rect.bottom - 1)
                 border = focus_border_pen if focused else (
                     primary_border_pen if is_primary else (
                         secondary_hover_pen if hovered else secondary_border_pen
                     )
                 )
                 if is_primary:
-                    draw_rounded_rect(hdc, rect, primary_fallback_brush, border)
+                    draw_rounded_rect(hdc, face, primary_fallback_brush, border, 18)
                     # Keep the native button semantics while painting the copper
                     # gradient inside its rounded border.
                     clipped = gdi32.CreateRoundRectRgn(
-                        rect.left + 1, rect.top + 1,
-                        rect.right - 1, rect.bottom - 1, 11, 11,
+                        face.left + 1, face.top + 1,
+                        face.right - 1, face.bottom - 1, 16, 16,
                     )
                     saved = gdi32.SaveDC(hdc)
                     if clipped and saved:
@@ -783,7 +791,7 @@ class WindowsTray:
                             top, bottom = (228, 154, 71), (213, 132, 52)
                         else:
                             top, bottom = (216, 137, 56), (201, 118, 46)
-                        fill_vertical_gradient(hdc, rect, top, bottom)
+                        fill_vertical_gradient(hdc, face, top, bottom)
                         gdi32.RestoreDC(hdc, saved)
                     elif saved:
                         gdi32.RestoreDC(hdc, saved)
@@ -794,7 +802,7 @@ class WindowsTray:
                         secondary_pressed_brush if pressed else
                         secondary_hover_brush if hovered else secondary_button_brush
                     )
-                    draw_rounded_rect(hdc, rect, brush, border)
+                    draw_rounded_rect(hdc, face, brush, border, 18)
 
                 gdi32.SetBkMode(hdc, TRANSPARENT)
                 gdi32.SetTextColor(
@@ -802,15 +810,7 @@ class WindowsTray:
                     colorref(31, 26, 20) if is_primary else colorref(226, 233, 240),
                 )
                 previous_font = gdi32.SelectObject(hdc, control_font)
-                icon_rect = wintypes.RECT(rect.left + 14, rect.top, rect.left + 40, rect.bottom)
-                label_rect = wintypes.RECT(rect.left + 34, rect.top, rect.right - 10, rect.bottom)
-                user32.DrawTextW(
-                    hdc,
-                    "↗" if is_primary else "↻",
-                    -1,
-                    ctypes.byref(icon_rect),
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                )
+                label_rect = wintypes.RECT(face.left + 12, face.top, face.right - 12, face.bottom)
                 user32.DrawTextW(
                     hdc,
                     "Abrir en el navegador" if is_primary else "Aplicar y reiniciar",
@@ -850,16 +850,25 @@ class WindowsTray:
                         gdi32.SelectObject(memory_dc, previous)
                         gdi32.DeleteDC(memory_dc)
                     gdi32.SetBkMode(hdc, TRANSPARENT)
+                    # Keep release metadata in the empty area below the logo.
+                    # A single long line reached the wolf and was truncated on
+                    # Windows at common display scaling levels.
+                    release_mark = wintypes.RECT(84, 353, 87, 400)
+                    user32.FillRect(hdc, ctypes.byref(release_mark), footer_accent_brush)
                     gdi32.SetTextColor(hdc, colorref(229, 160, 91))
                     release_old_font = gdi32.SelectObject(hdc, release_font)
-                    release_rect = wintypes.RECT(84, 352, 420, 377)
+                    release_rect = wintypes.RECT(100, 352, 336, 376)
                     user32.DrawTextW(
                         hdc,
-                        desktop_release_label(),
+                        f"Versión {get_versions()['version']}",
                         -1,
                         ctypes.byref(release_rect),
-                        DT_SINGLELINE | DT_END_ELLIPSIS,
+                        DT_SINGLELINE,
                     )
+                    gdi32.SelectObject(hdc, detail_font)
+                    gdi32.SetTextColor(hdc, colorref(202, 210, 220))
+                    date_rect = wintypes.RECT(100, 378, 344, 400)
+                    user32.DrawTextW(hdc, DAGFLOW_DESKTOP_RELEASE_DATE, -1, ctypes.byref(date_rect), DT_SINGLELINE)
                     gdi32.SelectObject(hdc, release_old_font)
                     footer = wintypes.RECT(0, IMAGE_HEIGHT, CLIENT_WIDTH, CLIENT_HEIGHT)
                     user32.FillRect(hdc, ctypes.byref(footer), footer_brush)
@@ -904,7 +913,7 @@ class WindowsTray:
                     user32.DrawTextW(hdc, detail, -1, ctypes.byref(detail_rect), DT_SINGLELINE | DT_END_ELLIPSIS)
                     if phase == "ready" and self._on_change_port is not None:
                         gdi32.SetTextColor(hdc, colorref(203, 213, 225))
-                        port_label = wintypes.RECT(346, 655, 444, 701)
+                        port_label = wintypes.RECT(326, 655, 424, 701)
                         user32.DrawTextW(
                             hdc,
                             "Puerto local",
@@ -912,6 +921,11 @@ class WindowsTray:
                             ctypes.byref(port_label),
                             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
                         )
+                        port_frame = wintypes.RECT(
+                            PORT_FRAME[0], PORT_FRAME[1],
+                            PORT_FRAME[0] + PORT_FRAME[2], PORT_FRAME[1] + PORT_FRAME[3],
+                        )
+                        draw_rounded_rect(hdc, port_frame, port_edit_brush, secondary_border_pen, 18)
                     gdi32.SelectObject(hdc, old_font)
                     divider = wintypes.RECT(28, 637, CLIENT_WIDTH - 28, 638)
                     user32.FillRect(hdc, ctypes.byref(divider), divider_brush)
@@ -1106,6 +1120,25 @@ class WindowsTray:
             if not hwnd:
                 raise ctypes.WinError(ctypes.get_last_error())
             self._hwnd = int(hwnd)
+            # Match the native caption to the dark Dagflow window. Explicit
+            # caption colors also work when Windows itself uses a light theme.
+            try:
+                dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+                dwmapi.DwmSetWindowAttribute.argtypes = (
+                    wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                )
+                dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+                dark = ctypes.c_int(1)
+                if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark)) != 0:
+                    dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark), ctypes.sizeof(dark))
+                for attribute, rgb in (
+                    (35, (15, 22, 31)),   # caption
+                    (36, (236, 240, 245)),  # caption text
+                ):
+                    value = ctypes.c_uint32(colorref(*rgb))
+                    dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+            except (AttributeError, OSError):
+                pass
             big_icon_value = handle_value(large_icon) or handle_value(icon)
             small_icon_value = handle_value(small_icon) or handle_value(icon)
             user32.SendMessageW(wintypes.HWND(hwnd), 0x0080, 1, big_icon_value)  # WM_SETICON/BIG
@@ -1117,10 +1150,7 @@ class WindowsTray:
                 "BUTTON",
                 "Abrir en el navegador",
                 control_style,
-                28,
-                655,
-                238,
-                46,
+                *OPEN_BUTTON,
                 wintypes.HWND(hwnd),
                 wintypes.HMENU(CTRL_OPEN),
                 instance,
@@ -1131,14 +1161,14 @@ class WindowsTray:
 
             if self._on_change_port is not None:
                 port_edit = user32.CreateWindowExW(
-                    WS_EX_CLIENTEDGE,
+                    0,
                     "EDIT",
                     str(self._port),
                     WS_CHILD | WS_TABSTOP | ES_CENTER | ES_AUTOHSCROLL | ES_NUMBER,
-                    446,
-                    655,
-                    76,
-                    46,
+                    PORT_FRAME[0] + 5,
+                    PORT_FRAME[1] + 7,
+                    PORT_FRAME[2] - 10,
+                    PORT_FRAME[3] - 14,
                     wintypes.HWND(hwnd),
                     wintypes.HMENU(CTRL_PORT),
                     instance,
@@ -1149,10 +1179,7 @@ class WindowsTray:
                     "BUTTON",
                     "Aplicar y reiniciar",
                     control_style,
-                    536,
-                    655,
-                    276,
-                    46,
+                    *RESTART_BUTTON,
                     wintypes.HWND(hwnd),
                     wintypes.HMENU(CTRL_CHANGE_PORT),
                     instance,

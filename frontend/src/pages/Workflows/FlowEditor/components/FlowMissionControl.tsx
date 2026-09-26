@@ -72,9 +72,14 @@ export function FlowMissionControl({
   const presentation = statusPresentation(status, tr);
   const MissionIcon = presentation.Icon;
   const executionIsMoving = ["pending", "queued", "running"].includes(status);
+  const liveExecutions = executions.filter((execution) =>
+    ["pending", "queued", "running", "paused"].includes(execution.status),
+  );
   const availableExecutions = Array.from(
     new Map(
-      (executions.length > 0 ? executions : [{ id: executionId, status }])
+      ((["pending", "queued", "running", "paused"].includes(status) && liveExecutions.length > 0)
+        ? liveExecutions
+        : [{ id: executionId, status }])
         .filter((execution) => Number.isFinite(execution.id) && execution.id > 0)
         .map((execution) => [execution.id, execution]),
     ).values(),

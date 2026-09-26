@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PyQt6 interface for the Dagflow Windows packaging tool.
 
-This module is intentionally outside the Dagflow runtime entrypoint. It is a
-build-time assistant and PyQt6 must never become a dependency of Dagflow.exe.
+This module is intentionally outside the Dagflow runtime entrypoint. The
+Windows EXE also bundles PyQt6 for the Atlas Generator interface.
 """
 
 from __future__ import annotations
@@ -328,7 +328,7 @@ class PackagerWindow(QMainWindow):
 
         actions = QHBoxLayout()
         license_note = _label(
-            "PyQt6 se usa solo en esta herramienta de build y se excluye de Dagflow.exe.",
+            "PyQt6 se incluye en Dagflow.exe para abrir Atlas sin instalar otro entorno.",
             "muted",
         )
         actions.addWidget(license_note, 1)

@@ -1669,6 +1669,7 @@
     font-feature-settings: "tnum" 1;
     letter-spacing: 0.01em;
     text-align: center;
+    white-space: nowrap;
     text-shadow: none;
     pointer-events: none;
   }
@@ -2174,6 +2175,27 @@
     font-size: 10px;
     font-weight: 600;
     line-height: 1.1;
+  }
+
+  /* A 1080p Windows display at 125% scaling has much less CSS height than
+     Safari on a Mac. Keep every main destination visible at browser zoom 100%. */
+  @media (max-height: 820px) {
+    .dagflow-platform-windows .app-navigation-header {
+      height: 54px;
+    }
+
+    .dagflow-platform-windows .nav-item-collapsed {
+      min-height: 2.65rem;
+      padding-block: 0.25rem;
+    }
+
+    .dagflow-platform-windows .canvas-palette-expanded {
+      width: 244px;
+    }
+
+    .dagflow-platform-windows .canvas-palette-toggle.is-expanded {
+      left: 244px;
+    }
   }
 
   .canvas-palette-expanded {

@@ -206,6 +206,9 @@ export function mergeRenderableFlowExecutionDetails({
   const byId = new Map<number, ExecutionDetail>();
   const includeDetail = (detail?: ExecutionDetail | null) => {
     if (!detail?.id) return;
+    const previous = byId.get(detail.id);
+    // A delayed SSE or handoff snapshot must never reopen a persisted run.
+    if (previous && isTerminalExecutionStatus(previous.status) && !isTerminalExecutionStatus(detail.status)) return;
     byId.set(detail.id, detail);
   };
   (concurrentFlowExecutionDetails ?? []).forEach(includeDetail);
