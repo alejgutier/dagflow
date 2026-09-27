@@ -1678,6 +1678,11 @@
     font-weight: 850;
     letter-spacing: 0.015em;
   }
+  .dagflow-node-compact .node-progress-compact.has-quality-progress .node-progress-value {
+    font-size: 7.4px;
+    font-weight: 800;
+    letter-spacing: 0;
+  }
 .dagflow-node-compact .node-progress-compact.is-reused .node-progress-value {
   justify-content: space-between;
   gap: 2px;
@@ -2181,20 +2186,38 @@
      Safari on a Mac. Keep every main destination visible at browser zoom 100%. */
   @media (max-height: 820px) {
     .dagflow-platform-windows .app-navigation-header {
-      height: 54px;
+      height: 50px;
     }
 
     .dagflow-platform-windows .nav-item-collapsed {
-      min-height: 2.65rem;
-      padding-block: 0.25rem;
+      min-height: 2.35rem;
+      padding-block: 0.16rem;
     }
 
     .dagflow-platform-windows .canvas-palette-expanded {
-      width: 244px;
+      width: 206px;
     }
 
     .dagflow-platform-windows .canvas-palette-toggle.is-expanded {
-      left: 244px;
+      left: 206px;
+    }
+
+    .dagflow-platform-windows .app-sidebar-collapsed {
+      width: 84px;
+    }
+
+    .dagflow-platform-windows .workflow-shell-viewport {
+      height: max(390px, min(78vh, calc(100dvh - 14rem)));
+    }
+
+    .dagflow-platform-windows .node-library-card {
+      padding: 0.38rem 0.45rem !important;
+      gap: 0.35rem !important;
+      min-height: 30px;
+    }
+
+    .dagflow-platform-windows .node-library-name {
+      font-size: 11px;
     }
   }
 
@@ -2307,7 +2330,7 @@
   }
 
   .orchestration-topbar {
-    @apply flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b bg-bg-panel/95 px-3 py-1;
+    @apply flex min-h-11 shrink-0 flex-nowrap items-center gap-2 border-b bg-bg-panel/95 px-3 py-1;
     border-color: rgb(var(--line) / 0.58);
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
@@ -2323,10 +2346,43 @@
     box-shadow: 0 1px 0 rgb(255 255 255 / 0.055) inset;
   }
   .orchestration-topbar .canvas-editor-identity { flex: 0 0 auto; }
-  .orchestration-topbar .canvas-editor-actions { display: contents; }
-  .orchestration-topbar .flow-mission-control { margin-left: 6px; }
-  .orchestration-topbar .canvas-focus-button { margin-left: auto; }
-  .orchestration-topbar .canvas-responsive-commands { order: 3; flex: 0 0 100%; }
+  .editor-toolbar-divider {
+    width: 1px;
+    height: 28px;
+    flex: 0 0 1px;
+    background: rgb(var(--line-strong) / 0.72);
+  }
+  .orchestration-topbar .canvas-editor-actions {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+  }
+  .orchestration-topbar .flow-mission-control { margin-left: 0; flex: 0 0 auto; }
+  .orchestration-topbar .canvas-focus-button { margin-left: 0; }
+  .orchestration-topbar .canvas-responsive-commands {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+  }
+  .orchestration-topbar .canvas-all-actions.toolbar-surface,
+  html:not(.dark) .orchestration-topbar .canvas-all-actions.toolbar-surface,
+  .dark .orchestration-topbar .canvas-all-actions.toolbar-surface {
+    width: max-content;
+    min-width: 100%;
+    max-width: none;
+    min-height: 32px;
+    flex-wrap: nowrap;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 0;
+    backdrop-filter: none;
+  }
   .workflow-shell { container-type: inline-size; container-name: canvas-shell; }
   .canvas-actions-popover {
     position: fixed;
@@ -2361,11 +2417,8 @@
   }
   @container canvas-shell (max-width: 620px) {
     .orchestration-topbar .flow-mission-control {
-      order: 2;
-      flex-basis: 100%;
       min-width: 0;
-      max-width: none;
-      margin-left: 0;
+      max-width: 260px;
     }
   }
   @container canvas-shell (max-width: 470px) {
@@ -3566,6 +3619,9 @@ html[data-density="compact"] .dagflow-node .node-runtime {
 html[data-density="compact"] .dagflow-node .node-progress-value {
   font-size: 0.64rem !important;
 }
+html[data-density="compact"] .dagflow-node-compact .node-progress-compact.has-quality-progress .node-progress-value {
+  font-size: 7.4px !important;
+}
 html[data-density="compact"] .orchestration-topbar {
   height: auto;
   min-height: 2.75rem;
@@ -3585,6 +3641,15 @@ html.dagflow-platform-windows .node-library-name {
   font-size: 13px;
   font-weight: 650;
   line-height: 1.2;
+}
+@media (max-height: 820px) {
+  html.dagflow-platform-windows .node-library-name {
+    font-size: 11px;
+  }
+  html.dagflow-platform-windows[data-density="compact"] .node-library-card {
+    padding: 0.38rem 0.45rem !important;
+    gap: 0.35rem !important;
+  }
 }
 html[data-density="compact"] .canvas-minimap-overview { transform: scale(0.9); }
 html[data-density="compact"] .canvas-minimap-work { transform: scale(0.74); }
@@ -4211,4 +4276,81 @@ html:not(.dark) .border-yellow-500\/40 {
   80%, 100% {
     width: 100%;
   }
+}
+
+.atlas-launch-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(8 14 24 / 0.74);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.atlas-launch-panel {
+  width: min(483px, 100%);
+  padding: 35px 37px 32px;
+  border: 1px solid rgb(216 167 91 / 0.38);
+  border-radius: 23px;
+  background: linear-gradient(150deg, #202838, #101823 72%);
+  color: #f6f3ee;
+  text-align: center;
+  box-shadow: 0 24px 70px rgb(0 0 0 / 0.46), inset 0 1px rgb(255 255 255 / 0.08);
+}
+.atlas-launch-mark {
+  width: 147px;
+  height: 147px;
+  margin: 0 auto 20px;
+  overflow: hidden;
+  border-radius: 30px;
+  background: #090a0e;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.35), 0 0 0 1px rgb(216 167 91 / 0.2);
+}
+.atlas-launch-mark img { width: 100%; height: 100%; object-fit: contain; }
+.atlas-launch-kicker {
+  color: #d7ad6c;
+  font-size: 11.5px;
+  font-weight: 750;
+  letter-spacing: 0.22em;
+}
+.atlas-launch-panel h2 { margin-top: 14px; font-size: 26px; font-weight: 700; }
+.atlas-launch-panel p { margin-top: 8px; color: #aab5c5; font-size: 15px; }
+.atlas-launch-progress {
+  height: 3px;
+  overflow: hidden;
+  margin-top: 30px;
+  border-radius: 99px;
+  background: rgb(255 255 255 / 0.12);
+}
+.atlas-launch-progress span {
+  display: block;
+  width: 36%;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #ae7535, #f1cb82);
+  animation: atlas-launch-progress 1.5s ease-in-out infinite alternate;
+}
+.atlas-launch-slow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  color: #aab5c5;
+  font-size: 11px;
+}
+.atlas-launch-slow button {
+  color: #f1cb82;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@keyframes atlas-launch-progress {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(290%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-launch-progress span { animation: none; width: 100%; }
 }

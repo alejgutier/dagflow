@@ -317,6 +317,10 @@ export function CanvasFlowSurface({
         // canvases keep their persisted position only when every node remains
         // visible; otherwise Dagflow safely reframes the graph.
         const shouldSmartFrame = renderedNodes.length <= 4;
+        const compactWindowsViewport =
+          document.documentElement.classList.contains("dagflow-platform-windows") &&
+          window.matchMedia("(max-height: 820px)").matches;
+        const maxInitialZoom = compactWindowsViewport ? 1 : shouldSmartFrame ? 1.3 : 1.15;
         const canRestore = Boolean(
           !shouldSmartFrame &&
           storedViewport &&
@@ -328,12 +332,22 @@ export function CanvasFlowSurface({
           ),
         );
         if (canRestore && storedViewport) {
-          await instance.setViewport(storedViewport, { duration: 0 });
+          if (compactWindowsViewport && storedViewport.zoom > maxInitialZoom) {
+            const centerX = (surface.clientWidth / 2 - storedViewport.x) / storedViewport.zoom;
+            const centerY = (surface.clientHeight / 2 - storedViewport.y) / storedViewport.zoom;
+            await instance.setViewport({
+              x: surface.clientWidth / 2 - centerX * maxInitialZoom,
+              y: surface.clientHeight / 2 - centerY * maxInitialZoom,
+              zoom: maxInitialZoom,
+            }, { duration: 0 });
+          } else {
+            await instance.setViewport(storedViewport, { duration: 0 });
+          }
         } else {
           await instance.fitView({
             padding: shouldSmartFrame ? 0.32 : 0.16,
             minZoom: 0.08,
-            maxZoom: shouldSmartFrame ? 1.3 : 1.15,
+            maxZoom: maxInitialZoom,
             duration: 0,
           });
         }

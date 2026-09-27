@@ -1,5 +1,6 @@
 import { T, useTr } from "../../../lib/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   AlertTriangle,
@@ -453,6 +454,8 @@ export function AtlasYamlConfig({
   const [structureSearch, setStructureSearch] = useState("");
   const [overwriteConfirmOpen, setOverwriteConfirmOpen] = useState(false);
   const [launchingAtlas, setLaunchingAtlas] = useState(false);
+  const [atlasSplashOpen, setAtlasSplashOpen] = useState(false);
+  const [atlasSplashSlow, setAtlasSplashSlow] = useState(false);
   const [atlasSession, setAtlasSession] = useState<AtlasDesktopSession | null>(() => {
     try {
       const saved = JSON.parse(window.sessionStorage.getItem(`dagflow:atlas:${sessionKey}`) || "null");
@@ -605,11 +608,13 @@ export function AtlasYamlConfig({
         if (cancelled) return;
         setAtlasSession(next);
         setAtlasDesktopError(next.error || null);
+        if (next.window_ready || !next.running) setAtlasSplashOpen(false);
         if (next.running) timer = window.setTimeout(poll, 1_250);
       } catch (err: any) {
         if (cancelled) return;
         if (err?.response?.status === 404) {
           setAtlasSession(null);
+          setAtlasSplashOpen(false);
           setAtlasDesktopError(desktopTr("La sesión de Atlas terminó. Puedes volver a abrirla.", "The Atlas session ended. You can open it again."));
           return;
         }
@@ -627,6 +632,15 @@ export function AtlasYamlConfig({
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [atlasSession?.running, atlasSession?.session_id, desktopTr]);
+
+  useEffect(() => {
+    if (!atlasSplashOpen) {
+      setAtlasSplashSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setAtlasSplashSlow(true), 25_000);
+    return () => window.clearTimeout(timer);
+  }, [atlasSplashOpen]);
 
   const pickYaml = async () => {
     setAtlasDesktopError(null);
@@ -646,6 +660,7 @@ export function AtlasYamlConfig({
 
   const launchAtlas = async () => {
     setLaunchingAtlas(true);
+    setAtlasSplashOpen(true);
     setAtlasDesktopError(null);
     setDismissedCandidates(new Set());
     try {
@@ -656,7 +671,9 @@ export function AtlasYamlConfig({
       });
       setAtlasSession(session);
       setAtlasDesktopError(session.error || null);
+      if (session.window_ready || !session.running) setAtlasSplashOpen(false);
     } catch (err: any) {
+      setAtlasSplashOpen(false);
       setAtlasDesktopError(
         err?.response?.data?.detail ??
           err?.message ??
@@ -873,6 +890,28 @@ export function AtlasYamlConfig({
 
   return (
     <div className="space-y-4">
+      {atlasSplashOpen && createPortal(
+        <div className="atlas-launch-backdrop" role="status" aria-live="polite" aria-label={tr("Abriendo Atlas Generator", "Opening Atlas Generator")}>
+          <div className="atlas-launch-panel">
+            <div className="atlas-launch-mark">
+              <img src="/atlas-eagle.png" alt="" />
+            </div>
+            <div className="atlas-launch-kicker">DAGFLOW · ATLAS GENERATOR</div>
+            <h2>{tr("Preparando Atlas", "Preparing Atlas")}</h2>
+            <p>{tr("Estamos abriendo la interfaz en tu pantalla.", "We are opening the interface on your screen.")}</p>
+            <div className="atlas-launch-progress"><span /></div>
+            {atlasSplashSlow && (
+              <div className="atlas-launch-slow">
+                <span>{tr("Está tardando más de lo habitual.", "This is taking longer than usual.")}</span>
+                <button type="button" onClick={() => setAtlasSplashOpen(false)}>
+                  {tr("Seguir en Dagflow", "Continue in Dagflow")}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )}
       <div className="rounded-xl border border-orange-500/25 bg-orange-500/10 p-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex min-w-0 items-start gap-3">

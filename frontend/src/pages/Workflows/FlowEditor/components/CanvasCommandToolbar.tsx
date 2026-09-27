@@ -56,9 +56,6 @@ interface CanvasCommandToolbarProps {
   showEdgeLabels: boolean;
   canUndoCanvas: boolean;
   canRedoCanvas: boolean;
-  runWorkflowVisible: boolean;
-  runWorkflowPending: boolean;
-  canRunWorkflow: boolean;
   rootSensorSummary: SensorSummary;
   rootSensorStatus: WorkflowSensorSummary["status"];
   sensorMenuOpen: boolean;
@@ -70,7 +67,6 @@ interface CanvasCommandToolbarProps {
   onUndoCanvas: () => void;
   onRedoCanvas: () => void;
   onAutoLayout: () => void;
-  onRunWorkflow?: () => void;
   onSensorMenuOpenChange: Dispatch<SetStateAction<boolean>>;
   onToggleAllSensors: (enabled: boolean) => void;
   onRunActiveSuperNode: () => void;
@@ -117,9 +113,6 @@ export function CanvasCommandToolbar({
   showEdgeLabels,
   canUndoCanvas,
   canRedoCanvas,
-  runWorkflowVisible,
-  runWorkflowPending,
-  canRunWorkflow,
   rootSensorSummary,
   rootSensorStatus,
   sensorMenuOpen,
@@ -131,7 +124,6 @@ export function CanvasCommandToolbar({
   onUndoCanvas,
   onRedoCanvas,
   onAutoLayout,
-  onRunWorkflow,
   onSensorMenuOpenChange,
   onToggleAllSensors,
   onRunActiveSuperNode,
@@ -243,23 +235,6 @@ export function CanvasCommandToolbar({
           <T es={"Ordenar"} en={"Order"} />
         </button>
       </div>
-
-      {!isEditingSuperNode && (
-        <div className="command-group">
-          {runWorkflowVisible && (
-            <button
-              type="button"
-              className="command-btn command-btn-success"
-              onClick={onRunWorkflow}
-              disabled={runWorkflowPending || !canRunWorkflow}
-              title={runWorkflowPending ? tr("Ejecutando flujo completo", "Running full flow") : tr("Ejecutar flujo completo", "Run full flow")}
-            >
-              {runWorkflowPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
-              {runWorkflowPending ? tr("Ejecutando...", "Running...") : tr("Flujo completo", "Full flow")}
-            </button>
-          )}
-        </div>
-      )}
 
       {!isEditingSuperNode && (
         <CanvasSensorToolbar

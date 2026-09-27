@@ -50,6 +50,7 @@ def build_report(rows: list[dict[str, Any]], generated_at: str) -> dict[str, Any
     counts = {status: 0 for status in STATUS_LABELS}
     grouped: dict[str, dict[str, Any]] = {}
     controls: dict[str, dict[str, Any]] = {}
+    hotspots: dict[tuple[str, str, str], dict[str, Any]] = {}
     periods: dict[tuple[str, str], dict[str, Any]] = {}
     range_mode = any(row.get("analysis_mode") == "range" for row in rows)
     for row in rows:
@@ -68,6 +69,19 @@ def build_report(rows: list[dict[str, Any]], generated_at: str) -> dict[str, Any
         summary = controls.setdefault(control, {"control": control, "total": 0, "issues": 0})
         summary["total"] += 1
         summary["issues"] += status in ISSUE_STATES
+        if status in ISSUE_STATES:
+            hotspot = hotspots.setdefault((name, control, status), {
+                "table": name, "control": control, "status": status,
+                "count": 0, "columns": set(), "examples": [],
+            })
+            hotspot["count"] += 1
+            hotspot["columns"].add(str(row.get("column") or "—"))
+            if len(hotspot["examples"]) < 3:
+                hotspot["examples"].append({
+                    key: row.get(key) for key in (
+                        "column", "current_value", "reference_value", "current_period", "reference_period",
+                    )
+                } | {"explanation": evaluation(row)[:2000]})
         if range_mode and row.get("current_period"):
             key = (name, str(row["current_period"]))
             point = periods.setdefault(key, {"table": name, "period": key[1], "rows": row.get("current_rows"), "counts": {s: 0 for s in STATUS_LABELS}})
@@ -78,12 +92,18 @@ def build_report(rows: list[dict[str, Any]], generated_at: str) -> dict[str, Any
     # remain in the paginated parquet dataset and Spanish CSV, not in the DOM.
     findings = [{key: row.get(key) for key in ("table", "column", "control", "status", "current_value", "reference_value", "current_period", "reference_period")}
                 | {"explanation": evaluation(row)[:2000]} for row in issues[:100]]
+    priority_hotspots = sorted(hotspots.values(), key=lambda item: (
+        PRIORITY[item["status"]], -item["count"], item["table"], item["control"],
+    ))
     return {"kind": "data_quality_lz", "version": 2, "generated_at": generated_at, "range_mode": range_mode,
             "summary": {"total": len(rows), "counts": counts, "table_count": len(grouped),
                         "tables_with_issues": sum(any(t["counts"][s] for s in ISSUE_STATES) for t in grouped.values()),
                         "assessed": assessed, "pass_rate": round(100 * counts["ok"] / assessed, 1) if assessed else None,
                         "issue_count": len(issues)},
             "tables": list(grouped.values()), "controls": list(controls.values()), "findings": findings,
+            "hotspots": [{key: value for key, value in item.items() if key != "columns"} | {"column_count": len(item["columns"])}
+                         for item in priority_hotspots[:50]],
+            "hotspots_total": len(priority_hotspots), "hotspots_limit": 50,
             "periods": [periods[key] for key in sorted(periods)],
             "findings_total": len(issues), "findings_limit": 100}
 

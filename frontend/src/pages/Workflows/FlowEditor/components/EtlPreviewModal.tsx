@@ -10,6 +10,7 @@ import { PreviewDataTable } from "./PreviewDataTable";
 
 export interface EtlPreviewModalContext {
   reportNavigation?: { active: boolean; onReport: () => void; onTable: () => void };
+  onInspectQualityResults?: (filters: PreviewColumnFilters) => void;
   columnFilters: PreviewColumnFilters;
   columnOffset: number;
   errorMessage: string;
@@ -153,14 +154,15 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
 
             {preview.summary_columns && <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary"><span>{tr("Resultados en español", "Results in Spanish")} · {preview.total_rows ?? preview.rows.length} {tr("registros", "records")}{preview.execution_id ? tr(` · Ejecución #${preview.execution_id}`, ` · Execution #${preview.execution_id}`) : ""}</span><label className="flex items-center gap-2"><input type="checkbox" checked={detail} onChange={(event) => setDetail(event.target.checked)} />{tr("Mostrar detalle técnico", "Show technical details")}</label></div>}
 
-            <EtlReportPreview
+            {(!ctx.reportNavigation || ctx.reportNavigation.active) && <EtlReportPreview
               report={preview.report}
               sort={sort}
               onSort={onSort}
               reportName={nodeLabel}
-            />
+              onInspectQualityResults={ctx.onInspectQualityResults}
+            />}
 
-            {!(preview.format === "json" && hasSpecializedEtlReportPreview(preview.report)) && (
+            {(!ctx.reportNavigation || !ctx.reportNavigation.active) && !(preview.format === "json" && hasSpecializedEtlReportPreview(preview.report)) && (
               <PreviewDataTable
                 title={preview.format === "json" && preview.section ? tr(`Sección principal · ${preview.section}`, `Main section ${preview.section}`) : tr("Muestra de datos", "Data sample")}
                 subtitle={preview.summary_columns && !detail ? tr("Resumen esencial. Activa el detalle para ver períodos, umbrales y datos de diagnóstico.", "Essential summary. Show details to see periods, thresholds and diagnostic data.") : preview.path}
