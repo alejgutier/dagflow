@@ -5831,9 +5831,6 @@ function FlowEditorInner({
       showEdgeLabels={showEdgeLabels}
       canUndoCanvas={canUndoCanvas}
       canRedoCanvas={canRedoCanvas}
-      runWorkflowVisible={Boolean(onRunWorkflow)}
-      runWorkflowPending={runWorkflowPending}
-      canRunWorkflow={canRunWorkflow}
       rootSensorSummary={rootSensorSummary}
       rootSensorStatus={rootSensorStatus}
       sensorMenuOpen={sensorMenuOpen}
@@ -5845,7 +5842,6 @@ function FlowEditorInner({
       onUndoCanvas={undoCanvas}
       onRedoCanvas={redoCanvas}
       onAutoLayout={autoLayout}
-      onRunWorkflow={onRunWorkflow}
       onSensorMenuOpenChange={setSensorMenuOpen}
       onToggleAllSensors={(enabled) => toggleAllSensorStates.mutate({ enabled })}
       onRunActiveSuperNode={() => {
@@ -5985,6 +5981,7 @@ function FlowEditorInner({
             </div>
           </div>
         </div>
+        <span className="editor-toolbar-divider" aria-hidden="true" />
         <div className="canvas-editor-actions flex min-w-0 flex-1 items-center justify-end gap-2">
           {missionControlMetrics ? (
             <FlowMissionControl

@@ -1717,7 +1717,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const compactHasStandardPreview = compactPreviewKind === "table" || compactHasReport || d.type === "sensor" || d.type === "loop_end";
   const compactStandardPreviewAvailable = d.type === "sensor" || d.type === "loop_end" || canPreview;
   const compactProgressText =
-    (qualityProgressText ?? (loopIterationText
+    (qualityProgressText ? `${qualityProgressText}${qualityElapsed ? ` · ${qualityElapsed}` : ""}` : (loopIterationText
       ? `${Math.min(loopIteration, loopTotal)}/${loopTotal}${compactLoopValue ? ` · ${compactLoopValue}` : ""}`
       : flowDurationLabel)) ||
     (isNodeRunning
@@ -1904,6 +1904,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         />
         <div
           className={"node-progress-compact" + (flowDurationLabel ? " has-duration" : "") +
+            (qualityProgressText ? " has-quality-progress" : "") +
             (isReused ? " is-reused" : "") +
             (compactPresentation.state === "success" && !isNodePreparing ? " is-complete" : "")}
           title={isReused ? flowDurationTitle : qualityProgressTitle ?? `${tr("Estado del nodo", "Node status")}: ${nodeProgressValueLabel} · ${nodeProgressLabel}`}
@@ -1920,7 +1921,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
               }}
             />
             <span className="node-progress-value node-progress-value-empty">
-              {!isReused && <Zap aria-hidden="true" />}
+              {!isReused && !qualityProgressText && <Zap aria-hidden="true" />}
               {isReused ? <><span className="node-reuse-label">{tr("Reutilizado", "Reused")}</span><span className="node-reuse-duration">{originalDurationLabel || "—"}</span></> : compactProgressText}
             </span>
             <span
@@ -1928,7 +1929,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
               style={{ clipPath: `inset(0 ${100 - nodeProgressFillWidth}% 0 0)` }}
               aria-hidden="true"
             >
-              {!isReused && <Zap aria-hidden="true" />}
+              {!isReused && !qualityProgressText && <Zap aria-hidden="true" />}
               {isReused ? <><span className="node-reuse-label">{tr("Reutilizado", "Reused")}</span><span className="node-reuse-duration">{originalDurationLabel || "—"}</span></> : compactProgressText}
             </span>
           </div>}

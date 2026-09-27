@@ -6614,14 +6614,16 @@ export function EtlReportPreview({
   sort,
   onSort,
   reportName = "",
+  onInspectQualityResults,
 }: {
   report: unknown;
   sort: PreviewSort;
   onSort: (next: PreviewSort) => void;
   reportName?: string;
+  onInspectQualityResults?: (filters: PreviewColumnFilters) => void;
 }) {
   if (!isPlainRecord(report)) return null;
-  if (report.kind === "data_quality_lz") return <QualityLzReportPreview report={report as QualityLzReport} />;
+  if (report.kind === "data_quality_lz") return <QualityLzReportPreview report={report as QualityLzReport} onInspect={onInspectQualityResults} />;
   if (isBacktestingReport(report)) {
     return (
       <ModelBacktestingReportPreview

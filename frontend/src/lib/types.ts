@@ -620,6 +620,7 @@ export interface AtlasDesktopSession {
   session_id: string;
   pid: number;
   running: boolean;
+  window_ready?: boolean;
   return_code: number | null;
   error?: string | null;
   started_at: string;

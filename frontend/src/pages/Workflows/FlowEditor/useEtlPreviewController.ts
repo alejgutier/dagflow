@@ -191,10 +191,23 @@ export function useEtlPreviewController({
 
   const activeNode = useMemo(() => nodes.find((node) => node.id === nodeId) ?? null, [nodeId, nodes]);
 
+  const inspectQualityResults = useCallback((filters: PreviewColumnFilters) => {
+    if (!nodeId) return;
+    previewAbortRef.current?.abort();
+    setPreview(null);
+    setSort(null);
+    setOffset(0);
+    setColumnOffset(0);
+    setGlobalFilter("");
+    setColumnFilters(filters);
+    setPathKey("output_path");
+  }, [nodeId]);
+
   const modalContext = useMemo<EtlPreviewModalContext>(() => ({
     reportNavigation: (activeNode?.data as SfNodeData | undefined)?.type === "data_quality_lz" && nodeId ? {
       active: pathKey === "report_path", onReport: () => open(nodeId, "report_path"), onTable: () => open(nodeId, "output_path"),
     } : undefined,
+    onInspectQualityResults: inspectQualityResults,
     columnFilters,
     columnOffset,
     errorMessage: loadPreview.isError ? etlPreviewErrorMessage(loadPreview.error) : "",
@@ -237,6 +250,7 @@ export function useEtlPreviewController({
     columnFilters,
     columnOffset,
     globalFilter,
+    inspectQualityResults,
     loadPreview,
     nodeId,
     offset,

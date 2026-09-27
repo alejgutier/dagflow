@@ -11,7 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from ..config import settings
@@ -42,12 +42,56 @@ class AtlasDesktopSession:
     started_epoch: float
     initial_files: dict[str, tuple[int, int]] = field(default_factory=dict)
     bundled: bool = False
+    window_ready: bool = False
     log_path: Optional[Path] = None
     _log_handle: Any = None
 
 
 _sessions: dict[str, AtlasDesktopSession] = {}
 _sessions_lock = threading.RLock()
+# LoadImageW icons must remain alive while Atlas owns its native window.
+_window_icon_handles: list[int] = []
+
+
+def _atlas_icon_path() -> Path | None:
+    candidates: list[Path] = []
+    try:
+        from importlib import resources
+        candidates.append(Path(str(resources.files("dagflow").joinpath("static", "atlas-eagle.ico"))))
+    except (ImportError, ModuleNotFoundError, OSError, TypeError):
+        pass
+    root = Path(__file__).resolve().parents[3]
+    candidates.extend((
+        root / "src" / "dagflow" / "static" / "atlas-eagle.ico",
+        root / "frontend" / "public" / "atlas-eagle.ico",
+    ))
+    return next((path for path in candidates if path.is_file()), None)
+
+
+def _set_atlas_window_icon(hwnd: int) -> None:
+    if os.name != "nt":
+        return
+    icon_path = _atlas_icon_path()
+    if icon_path is None:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.LoadImageW.argtypes = (
+        wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+        ctypes.c_int, ctypes.c_int, wintypes.UINT,
+    )
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.SendMessageW.argtypes = (
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    )
+    user32.SendMessageW.restype = wintypes.LPARAM
+    for kind, size in ((0, 16), (1, 32)):
+        icon = user32.LoadImageW(None, str(icon_path), 1, size, size, 0x10)
+        if icon:
+            _window_icon_handles.append(int(icon))
+            user32.SendMessageW(wintypes.HWND(hwnd), 0x80, kind, int(icon))
 
 
 def _clean_gui_environment() -> dict[str, str]:
@@ -240,6 +284,10 @@ def _find_atlas_window(pid: int) -> int | None:
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.IsWindowVisible.argtypes = (wintypes.HWND,)
     user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    user32.GetWindowTextW.restype = ctypes.c_int
     found: list[int] = []
 
     @callback_type
@@ -247,6 +295,13 @@ def _find_atlas_window(pid: int) -> int | None:
         window_pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
         if window_pid.value == pid and user32.IsWindowVisible(hwnd):
+            title_length = user32.GetWindowTextLengthW(hwnd)
+            if title_length <= 0:
+                return True
+            title_buffer = ctypes.create_unicode_buffer(title_length + 1)
+            user32.GetWindowTextW(hwnd, title_buffer, len(title_buffer))
+            if "atlas" not in title_buffer.value.casefold():
+                return True
             found.append(int(hwnd))
             return False
         return True
@@ -267,7 +322,8 @@ def _restore_atlas_window(hwnd: int) -> None:
         ctypes.c_int, ctypes.c_int, wintypes.UINT,
     )
     user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
-    user32.ShowWindow(window, 9)  # SW_RESTORE
+    _set_atlas_window_icon(hwnd)
+    user32.ShowWindow(window, 3)  # SW_MAXIMIZE: use the available screen.
     flags = 0x0001 | 0x0002 | 0x0040  # NOMOVE | NOSIZE | SHOWWINDOW
     # A short topmost transition reliably lifts a newly started Qt window
     # above Edge without leaving it permanently over the user's other apps.
@@ -276,7 +332,10 @@ def _restore_atlas_window(hwnd: int) -> None:
     user32.SetForegroundWindow(window)
 
 
-def _present_atlas_window(process: subprocess.Popen[Any], *, timeout: float = 60) -> None:
+def _present_atlas_window(
+    process: subprocess.Popen[Any], *, timeout: float = 60,
+    on_ready: Callable[[], None] | None = None,
+) -> None:
     if os.name != "nt":
         return
     deadline = time.monotonic() + timeout
@@ -290,6 +349,8 @@ def _present_atlas_window(process: subprocess.Popen[Any], *, timeout: float = 60
                 _restore_atlas_window(hwnd)
             except OSError:
                 pass
+            if on_ready is not None:
+                on_ready()
             return
         time.sleep(0.15)
 
@@ -417,6 +478,7 @@ def launch_atlas_desktop(
         started_epoch=started_epoch,
         initial_files=initial_files,
         bundled=use_embedded,
+        window_ready=os.name != "nt",
         log_path=log_path,
         _log_handle=log_handle,
     )
@@ -424,7 +486,11 @@ def launch_atlas_desktop(
         _cleanup_sessions(started_epoch)
         _sessions[session_id] = session
     if os.name == "nt":
-        threading.Thread(target=_present_atlas_window, args=(process,), daemon=True).start()
+        threading.Thread(
+            target=_present_atlas_window, args=(process,),
+            kwargs={"on_ready": lambda: setattr(session, "window_ready", True)},
+            daemon=True,
+        ).start()
     return _serialize_session(session, runtime=runtime)
 
 
@@ -465,6 +531,7 @@ def _serialize_session(
         "session_id": session.session_id,
         "pid": int(session.process.pid),
         "running": return_code is None,
+        "window_ready": session.window_ready,
         "return_code": return_code,
         "error": (
             f"Atlas no pudo continuar (código {return_code}). "
