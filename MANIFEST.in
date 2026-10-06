@@ -40,6 +40,7 @@ recursive-include frontend/tests *.ts
 
 # Project scripts and docs. Kadabra exporters are intentionally excluded.
 include scripts/prepare_frontend_static.py
+include scripts/frontend_static_sync.py
 include scripts/setup_guided.py
 include scripts/smoke_local_api.py
 include scripts/polars_stress_20m_100.py

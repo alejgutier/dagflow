@@ -89,6 +89,60 @@ def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _scoped_xcom_key(key: str, invocation_scope: str) -> str:
+    """Keep one contract/catalog per invocation without changing legacy keys."""
+    return f"{key}:{_sha256(invocation_scope)}" if invocation_scope else key
+
+
+def _upsert_protocol_xcom(
+    db: Session,
+    *,
+    execution_id: int,
+    node_key: str,
+    key: str,
+    value: Mapping[str, Any],
+    invocation_scope: str,
+) -> None:
+    payload = {**value, "invocation_scope": invocation_scope} if invocation_scope else dict(value)
+    upsert_node_xcom(
+        db,
+        execution_id=execution_id,
+        node_key=node_key,
+        key=_scoped_xcom_key(key, invocation_scope),
+        value=payload,
+    )
+    if invocation_scope:
+        # The canonical key remains the latest snapshot used by existing UI.
+        upsert_node_xcom(
+            db,
+            execution_id=execution_id,
+            node_key=node_key,
+            key=key,
+            value=payload,
+        )
+
+
+def _stored_identity_hash(protocol_identity_hash: str, invocation_scope: str) -> str:
+    return _sha256(protocol_identity_hash + invocation_scope) if invocation_scope else protocol_identity_hash
+
+
+def _row_invocation_scope(row: PythonOperationExecution) -> str:
+    metadata = row.event_metadata if isinstance(row.event_metadata, Mapping) else {}
+    return str(metadata.get("invocation_scope") or "")
+
+
+def _row_protocol_identity_hash(row: PythonOperationExecution) -> str:
+    metadata = row.event_metadata if isinstance(row.event_metadata, Mapping) else {}
+    return str(metadata.get("protocol_identity_hash") or row.identity_hash)
+
+
+def _scope_metadata(invocation_scope: str, protocol_identity_hash: str) -> dict[str, str]:
+    return (
+        {"invocation_scope": invocation_scope, "protocol_identity_hash": protocol_identity_hash}
+        if invocation_scope else {}
+    )
+
+
 def parse_python_operation_line(line: str) -> dict[str, Any] | None:
     stripped = str(line or "").strip()
     if not stripped.startswith(PYTHON_OPERATION_MARKER):
@@ -172,7 +226,7 @@ def _catalog_digest(rows: list[PythonOperationExecution]) -> str:
         (
             _operation_catalog_entry(
                 operation_key=row.operation_key,
-                identity_hash=row.identity_hash,
+                identity_hash=_row_protocol_identity_hash(row),
                 idempotency_hash=row.idempotency_key_hash,
                 fingerprint=row.fingerprint,
                 effect=row.effect,
@@ -214,6 +268,7 @@ def record_python_operation_event(
     node_key: str,
     payload: Mapping[str, Any],
     attempt: int,
+    invocation_scope: str = "",
 ) -> str:
     """Persist one marker before acknowledging it to the subprocess log."""
     event = str(payload.get("event") or "")
@@ -226,7 +281,7 @@ def record_python_operation_event(
             raise PythonOperationProtocolError(
                 "El proyecto debe declarar que todas sus escrituras están protegidas."
             )
-        upsert_node_xcom(
+        _upsert_protocol_xcom(
             db,
             execution_id=execution.id,
             node_key=node_key,
@@ -236,6 +291,7 @@ def record_python_operation_event(
                 "strict": True,
                 "last_attempt": effective_attempt,
             },
+            invocation_scope=invocation_scope,
         )
         db.commit()
         return "[dagflow] Protección interna activada para este proyecto Python."
@@ -253,11 +309,12 @@ def record_python_operation_event(
             .where(PythonOperationExecution.execution_id == execution.id)
             .where(PythonOperationExecution.node_key == node_key)
         ).all())
+        rows = [row for row in rows if _row_invocation_scope(row) == invocation_scope]
         if len(rows) != count or _catalog_digest(rows) != digest:
             raise PythonOperationProtocolError(
                 "El catálogo interno no coincide con las minioperaciones declaradas."
             )
-        upsert_node_xcom(
+        _upsert_protocol_xcom(
             db,
             execution_id=execution.id,
             node_key=node_key,
@@ -269,11 +326,14 @@ def record_python_operation_event(
                 "catalog_digest": digest,
                 "last_attempt": effective_attempt,
             },
+            invocation_scope=invocation_scope,
         )
         db.commit()
         return f"[dagflow] Catálogo interno completo: {count} minioperación(es)."
 
-    operation_key, identity_hash, idempotency_hash, fingerprint, effect, resumable = _operation_payload(payload)
+    operation_key, protocol_identity_hash, idempotency_hash, fingerprint, effect, resumable = _operation_payload(payload)
+    identity_hash = _stored_identity_hash(protocol_identity_hash, invocation_scope)
+    scope_metadata = _scope_metadata(invocation_scope, protocol_identity_hash)
     row = db.scalar(
         select(PythonOperationExecution)
         .where(PythonOperationExecution.execution_id == execution.id)
@@ -296,6 +356,7 @@ def record_python_operation_event(
                 status="declared",
                 resumable=resumable,
                 attempt=effective_attempt,
+                event_metadata=scope_metadata,
             )
             db.add(row)
         elif not _row_matches_operation(
@@ -319,7 +380,7 @@ def record_python_operation_event(
             select(NodeXCom)
             .where(NodeXCom.execution_id == execution.id)
             .where(NodeXCom.node_key == node_key)
-            .where(NodeXCom.key == PYTHON_OPERATION_CATALOG_XCOM)
+            .where(NodeXCom.key == _scoped_xcom_key(PYTHON_OPERATION_CATALOG_XCOM, invocation_scope))
         )
         catalog = catalog_row.value if catalog_row and isinstance(catalog_row.value, Mapping) else {}
         if catalog.get("complete") is True and row is None:
@@ -356,6 +417,7 @@ def record_python_operation_event(
                 resumable=resumable,
                 attempt=effective_attempt,
                 started_at=now,
+                event_metadata=scope_metadata,
             )
             db.add(row)
         else:
@@ -389,7 +451,9 @@ def record_python_operation_event(
             source is None
             or source.root_execution_id != _execution_root_id(execution)
             or source.node_key != node_key
+            or _row_invocation_scope(source) != invocation_scope
             or source.identity_hash != identity_hash
+            or _row_protocol_identity_hash(source) != protocol_identity_hash
             or source.status not in {"committed", "skipped"}
             or source.fingerprint != fingerprint
         ):
@@ -417,11 +481,14 @@ def record_python_operation_event(
                 attempt=effective_attempt,
                 started_at=now,
                 finished_at=now,
+                event_metadata=scope_metadata,
             )
             db.add(row)
         else:
             row.status = "skipped"
             row.source_operation_id = source.id
+            row.attempt = effective_attempt
+            row.event_metadata = {**dict(row.event_metadata or {}), **scope_metadata}
             row.finished_at = now
         db.commit()
         return f"[dagflow] Minioperación ya confirmada; se conserva sin repetir: {operation_key}."
@@ -458,13 +525,21 @@ def finalize_python_operation_attempt(
     execution_id: int,
     node_key: str,
     attempt: int,
+    invocation_scope: str = "",
 ) -> dict[str, Any]:
-    rows = db.scalars(
+    scoped_rows = db.scalars(
         select(PythonOperationExecution)
         .where(PythonOperationExecution.execution_id == execution_id)
         .where(PythonOperationExecution.node_key == node_key)
-        .where(PythonOperationExecution.attempt == attempt)
     ).all()
+    scoped_rows = [row for row in scoped_rows if _row_invocation_scope(row) == invocation_scope]
+    rows = [row for row in scoped_rows if row.attempt == attempt]
+    same_row_skips = [
+        row for row in scoped_rows
+        if row.attempt != attempt
+        and row.status in {"committed", "skipped"}
+        and int((row.event_metadata or {}).get("last_skipped_attempt") or 0) == attempt
+    ]
     now = datetime.utcnow()
     for row in rows:
         if row.status != "started":
@@ -475,7 +550,7 @@ def finalize_python_operation_attempt(
     summary = {
         "contract": PYTHON_OPERATION_CONTRACT,
         "attempt": int(attempt),
-        "committed": sum(row.status in {"committed", "skipped"} for row in rows),
+        "committed": sum(row.status in {"committed", "skipped"} for row in rows) + len(same_row_skips),
         "failed": sum(row.status == "failed" for row in rows),
         "uncertain": sum(row.status == "uncertain" for row in rows),
         "not_started": sum(row.status == "declared" for row in rows),
@@ -497,8 +572,9 @@ def mark_python_operation_contract_missing(
     execution_id: int,
     node_key: str,
     attempt: int,
+    invocation_scope: str = "",
 ) -> None:
-    upsert_node_xcom(
+    _upsert_protocol_xcom(
         db,
         execution_id=execution_id,
         node_key=node_key,
@@ -509,6 +585,7 @@ def mark_python_operation_contract_missing(
             "last_attempt": int(attempt),
             "reason": "missing_declaration",
         },
+        invocation_scope=invocation_scope,
     )
     db.commit()
 
@@ -519,12 +596,13 @@ def current_attempt_declared(
     execution_id: int,
     node_key: str,
     attempt: int,
+    invocation_scope: str = "",
 ) -> bool:
     row = db.scalar(
         select(NodeXCom)
         .where(NodeXCom.execution_id == execution_id)
         .where(NodeXCom.node_key == node_key)
-        .where(NodeXCom.key == PYTHON_OPERATION_CONTRACT_XCOM)
+        .where(NodeXCom.key == _scoped_xcom_key(PYTHON_OPERATION_CONTRACT_XCOM, invocation_scope))
     )
     value = row.value if row and isinstance(row.value, Mapping) else {}
     return bool(value.get("strict") is True and int(value.get("last_attempt") or 0) == int(attempt))
@@ -542,38 +620,111 @@ def _lineage_execution_ids(db: Session, source: Execution) -> list[int]:
     return ids
 
 
+def _latest_protocol_value(
+    db: Session,
+    *,
+    lineage_ids: list[int],
+    node_key: str,
+    key: str,
+    invocation_scope: str,
+) -> Mapping[str, Any]:
+    lineage_position = {execution_id: index for index, execution_id in enumerate(lineage_ids)}
+    rows = db.scalars(
+        select(NodeXCom)
+        .where(NodeXCom.execution_id.in_(lineage_ids))
+        .where(NodeXCom.node_key == node_key)
+        .where(NodeXCom.key == _scoped_xcom_key(key, invocation_scope))
+    ).all()
+    latest = max(
+        rows,
+        key=lambda row: (lineage_position.get(int(row.execution_id), -1), int(row.id)),
+        default=None,
+    )
+    value = latest.value if latest and isinstance(latest.value, Mapping) else {}
+    # The canonical key is also a mirror of the latest scoped invocation.
+    # Never use that mirror as the unscoped contract.
+    return value if str(value.get("invocation_scope") or "") == invocation_scope else {}
+
+
+def _latest_canonical_invocation_scope(
+    db: Session,
+    *,
+    lineage_ids: list[int],
+    node_key: str,
+) -> str | None:
+    lineage_position = {execution_id: index for index, execution_id in enumerate(lineage_ids)}
+    rows = db.scalars(
+        select(NodeXCom)
+        .where(NodeXCom.execution_id.in_(lineage_ids))
+        .where(NodeXCom.node_key == node_key)
+        .where(NodeXCom.key == PYTHON_OPERATION_CONTRACT_XCOM)
+    ).all()
+    latest = max(
+        rows,
+        key=lambda row: (lineage_position.get(int(row.execution_id), -1), int(row.id)),
+        default=None,
+    )
+    if latest is None:
+        return None
+    value = latest.value if isinstance(latest.value, Mapping) else {}
+    return str(value.get("invocation_scope") or "")
+
+
+def _contract_strict_for_scope(
+    db: Session,
+    *,
+    lineage_ids: list[int],
+    node_key: str,
+    invocation_scope: str,
+) -> bool:
+    value = _latest_protocol_value(
+        db,
+        lineage_ids=lineage_ids,
+        node_key=node_key,
+        key=PYTHON_OPERATION_CONTRACT_XCOM,
+        invocation_scope=invocation_scope,
+    )
+    return value.get("strict") is True
+
+
 def _latest_python_operation_state(
     db: Session,
     *,
     source_execution: Execution,
     node_key: str,
+    invocation_scope: str | None = "",
 ) -> tuple[bool, list[int], list[PythonOperationExecution]]:
     """Return the contract and latest durable row for every operation identity."""
     lineage_ids = _lineage_execution_ids(db, source_execution)
     lineage_position = {execution_id: index for index, execution_id in enumerate(lineage_ids)}
-    contract_rows = db.scalars(
-        select(NodeXCom)
-        .where(NodeXCom.execution_id.in_(lineage_ids))
-        .where(NodeXCom.node_key == node_key)
-        .where(NodeXCom.key == PYTHON_OPERATION_CONTRACT_XCOM)
-        .order_by(NodeXCom.id.asc())
-    ).all()
-    latest_contract_row = max(
-        contract_rows,
-        key=lambda row: (lineage_position.get(int(row.execution_id), -1), int(row.id)),
-        default=None,
-    )
-    latest_contract = latest_contract_row.value if latest_contract_row else {}
-    strict_contract = bool(
-        isinstance(latest_contract, Mapping) and latest_contract.get("strict") is True
-    )
-
     rows = db.scalars(
         select(PythonOperationExecution)
         .where(PythonOperationExecution.execution_id.in_(lineage_ids))
         .where(PythonOperationExecution.node_key == node_key)
         .order_by(PythonOperationExecution.id.asc())
     ).all()
+    if invocation_scope is not None:
+        rows = [row for row in rows if _row_invocation_scope(row) == invocation_scope]
+    scopes = {invocation_scope} if invocation_scope is not None else {
+        _row_invocation_scope(row) for row in rows
+    }
+    if invocation_scope is None:
+        latest_scope = _latest_canonical_invocation_scope(
+            db, lineage_ids=lineage_ids, node_key=node_key
+        )
+        if latest_scope is not None:
+            scopes.add(latest_scope)
+    if not scopes:
+        scopes = {""}
+    strict_contract = all(
+        _contract_strict_for_scope(
+            db,
+            lineage_ids=lineage_ids,
+            node_key=node_key,
+            invocation_scope=scope,
+        )
+        for scope in scopes
+    )
     latest_by_identity: dict[str, PythonOperationExecution] = {}
     for row in rows:
         current = latest_by_identity.get(row.identity_hash)
@@ -595,36 +746,20 @@ def _latest_catalog_complete(
     *,
     lineage_ids: list[int],
     node_key: str,
+    invocation_scope: str | None = "",
+    scopes: set[str] | None = None,
 ) -> bool:
-    lineage_position = {execution_id: index for index, execution_id in enumerate(lineage_ids)}
-    contract_rows = db.scalars(
-        select(NodeXCom)
-        .where(NodeXCom.execution_id.in_(lineage_ids))
-        .where(NodeXCom.node_key == node_key)
-        .where(NodeXCom.key == PYTHON_OPERATION_CONTRACT_XCOM)
-        .order_by(NodeXCom.id.asc())
-    ).all()
-    latest_contract = max(
-        contract_rows,
-        key=lambda row: (lineage_position.get(int(row.execution_id), -1), int(row.id)),
-        default=None,
+    active_scopes = scopes if scopes is not None else {invocation_scope or ""}
+    return bool(active_scopes) and all(
+        _latest_protocol_value(
+            db,
+            lineage_ids=lineage_ids,
+            node_key=node_key,
+            key=PYTHON_OPERATION_CATALOG_XCOM,
+            invocation_scope=scope,
+        ).get("complete") is True
+        for scope in active_scopes
     )
-    if latest_contract is None:
-        return False
-    rows = db.scalars(
-        select(NodeXCom)
-        .where(NodeXCom.execution_id == latest_contract.execution_id)
-        .where(NodeXCom.node_key == node_key)
-        .where(NodeXCom.key == PYTHON_OPERATION_CATALOG_XCOM)
-        .order_by(NodeXCom.id.asc())
-    ).all()
-    latest = max(
-        rows,
-        key=lambda row: int(row.id),
-        default=None,
-    )
-    value = latest.value if latest and isinstance(latest.value, Mapping) else {}
-    return bool(value.get("complete") is True)
 
 
 def _operation_recovery_decision(
@@ -693,17 +828,39 @@ def build_python_operation_map(
     node_key: str,
     offset: int = 0,
     limit: int = 100,
+    invocation_scope: str | None = None,
 ) -> dict[str, Any]:
     """Build a safe, paginated read model without exposing hashes or raw SQL."""
     strict_contract, lineage_ids, rows = _latest_python_operation_state(
         db,
         source_execution=source_execution,
         node_key=node_key,
+        invocation_scope=invocation_scope,
     )
+    scopes = {_row_invocation_scope(row) for row in rows}
+    if invocation_scope is not None:
+        scopes.add(invocation_scope)
+    else:
+        latest_scope = _latest_canonical_invocation_scope(
+            db, lineage_ids=lineage_ids, node_key=node_key
+        )
+        if latest_scope is not None:
+            scopes.add(latest_scope)
+    scope_contracts = {
+        scope: _contract_strict_for_scope(
+            db,
+            lineage_ids=lineage_ids,
+            node_key=node_key,
+            invocation_scope=scope,
+        )
+        for scope in scopes
+    }
     catalog_complete = _latest_catalog_complete(
         db,
         lineage_ids=lineage_ids,
         node_key=node_key,
+        invocation_scope=invocation_scope,
+        scopes=scopes if scopes else None,
     )
     live_statuses = {"pending", "queued", "running", "paused"}
     execution_status = getattr(source_execution.status, "value", source_execution.status)
@@ -721,7 +878,7 @@ def build_python_operation_map(
     for row in rows:
         action, reason_code, reason = _operation_recovery_decision(
             row,
-            strict_contract=strict_contract,
+            strict_contract=scope_contracts.get(_row_invocation_scope(row), strict_contract),
             execution_live=execution_live and int(row.execution_id) == int(source_execution.id),
         )
         source_row = source_rows.get(int(row.source_operation_id)) if row.source_operation_id else None
@@ -731,6 +888,7 @@ def build_python_operation_map(
         decisions.append({
             "operation_id": int(row.id),
             "operation_key": row.operation_key,
+            "invocation_scope": _row_invocation_scope(row),
             "effect": row.effect,
             "status": row.status,
             "recovery_action": action,
@@ -788,6 +946,7 @@ def build_python_operation_map(
         "catalog_complete": catalog_complete,
         "lineage": lineage_ids,
         "node_key": node_key,
+        "invocation_scope": invocation_scope,
         "operations": digest_rows,
     }, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     bounded_offset = max(0, int(offset or 0))
@@ -797,6 +956,7 @@ def build_python_operation_map(
         "execution_id": int(source_execution.id),
         "root_execution_id": _execution_root_id(source_execution),
         "node_key": node_key,
+        "invocation_scope": invocation_scope,
         "strict_contract": strict_contract,
         "assessment_status": assessment_status,
         "assessment_message": assessment_message,
@@ -818,12 +978,14 @@ def assess_python_project_recovery(
     *,
     source_execution: Execution,
     node_key: str,
+    invocation_scope: str = "",
 ) -> PythonProjectRecoveryAssessment:
     operation_map = build_python_operation_map(
         db,
         source_execution=source_execution,
         node_key=node_key,
         limit=500,
+        invocation_scope=invocation_scope,
     )
     if not operation_map["strict_contract"]:
         return PythonProjectRecoveryAssessment(
@@ -857,6 +1019,7 @@ def assess_python_project_recovery(
         db,
         source_execution=source_execution,
         node_key=node_key,
+        invocation_scope=invocation_scope,
     )
     # The read model is paginated, while the execution manifest must always
     # include every protected operation.  Classify the complete ledger again
@@ -871,7 +1034,7 @@ def assess_python_project_recovery(
         )[0] == "preserve"
     ]
     manifest_operations = {
-        row.identity_hash: {
+        _row_protocol_identity_hash(row): {
             "operation": row.operation_key,
             "fingerprint": row.fingerprint,
             "effect": row.effect,
@@ -903,7 +1066,7 @@ def recovery_source_for_python_project(
     *,
     execution: Execution,
     node_key: str,
-    attempt: int,
+    retry_attempt: int,
 ) -> Execution | None:
     run_config = dict(execution.run_config or {})
     if str(run_config.get("dagflow_scope") or "").startswith("recovery_"):
@@ -912,4 +1075,4 @@ def recovery_source_for_python_project(
         except (TypeError, ValueError):
             return None
         return db.get(Execution, source_id)
-    return execution if int(attempt or 1) > 1 else None
+    return execution if int(retry_attempt or 1) > 1 else None

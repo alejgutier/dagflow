@@ -20,7 +20,7 @@ from typing import Callable
 from ._version import get_versions
 
 
-DAGFLOW_DESKTOP_RELEASE_DATE = "25 de septiembre de 2026"
+DAGFLOW_DESKTOP_RELEASE_DATE = "6 de octubre de 2026"
 
 
 def desktop_release_label() -> str:

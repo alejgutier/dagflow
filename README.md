@@ -1,6 +1,6 @@
 # Dagflow
 
-**Versión 1.0.2 · Fecha de producción: 18 de septiembre de 2026.**
+**Versión 1.0.2 · Fecha de producción: 6 de octubre de 2026.**
 
 Consulta las novedades, correcciones y limitaciones conocidas en
 **Ayuda → Novedades** o en el [changelog completo](CHANGELOG.md).
@@ -165,6 +165,11 @@ empaqueta dentro del wheel:
 ```bash
 python scripts/prepare_frontend_static.py
 ```
+
+El flujo sigue compilando todo el frontend. La sincronización compara el
+contenido: copia solo archivos nuevos o modificados, elimina assets
+obsoletos y deja intactos los archivos iguales. Esto también se aplica al
+empaquetado de Python y a la sincronización del clon GitHub.
 
 Luego reinstala o ejecuta en modo editable desde la raiz:
 

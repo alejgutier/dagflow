@@ -175,6 +175,10 @@ class ExecutionContext:
     cancel_event: object          # threading.Event
     override_args: Optional[str] = None
     email_outcome: str | None = None
+    # A lifecycle revision may advance for a fresh loop pass. Recovery uses
+    # only retries of the same invocation, never that durable UI counter.
+    node_retry_attempt: int = 1
+    node_invocation_scope: str = ""
 
 
 def _workflow_runtime_context(ctx: ExecutionContext) -> SimpleNamespace | None:
@@ -2040,6 +2044,8 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 cancel_event=ctx.cancel_event,
                 override_args=ctx.override_args,
                 email_outcome=email_outcome,
+                node_retry_attempt=getattr(ctx, "node_retry_attempt", 1),
+                node_invocation_scope=getattr(ctx, "node_invocation_scope", ""),
             )
             # Avoid recursively re-entering the child DB logger if that
             # session fails while persisting a log line.
@@ -2075,6 +2081,8 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                         forced_node_keys=set(region.managed_keys),
                         log=loop_log,
                         disable_etl_cache_reuse=True,
+                        parent_invocation_scope=getattr(ctx, "node_invocation_scope", ""),
+                        inherited_retry_attempt=getattr(ctx, "node_retry_attempt", 1),
                     )
                 except Exception as exc:
                     message = f"{type(exc).__name__}: {exc}"
@@ -5637,6 +5645,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
     execution_id = getattr(ctx, "execution_id", None)
     execution = ctx.db.get(Execution, execution_id) if execution_id is not None else None
     node_key = str(getattr(node, "node_key", "") or "")
+    invocation_scope = str(getattr(ctx, "node_invocation_scope", "") or "")
     operation_attempt = 1
     if execution is not None and node_key:
         node_execution = ctx.db.scalar(
@@ -5650,7 +5659,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             ctx.db,
             execution=execution,
             node_key=node_key,
-            attempt=operation_attempt,
+            retry_attempt=getattr(ctx, "node_retry_attempt", 1),
         )
         if execution is not None and node_key
         else None
@@ -5661,6 +5670,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             ctx.db,
             source_execution=operation_source,
             node_key=node_key,
+            invocation_scope=invocation_scope,
         )
         if not assessment.protected:
             raise PythonProjectRecoveryBlocked(assessment.message)
@@ -5945,6 +5955,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                     node_key=node_key,
                     payload=marker,
                     attempt=operation_attempt,
+                    invocation_scope=invocation_scope,
                 )
             except PythonOperationProtocolError as exc:
                 protocol_errors.append(str(exc))
@@ -5952,6 +5963,16 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 return
             ctx.log("system", message)
 
+        # A declaration from a previous loop pass must never authorize a retry
+        # of this subprocess. The process must opt in again before doing work.
+        if execution is not None and node_key:
+            mark_python_operation_contract_missing(
+                ctx.db,
+                execution_id=execution.id,
+                node_key=node_key,
+                attempt=operation_attempt,
+                invocation_scope=invocation_scope,
+            )
         process_rc = run_subprocess(
             cmd,
             cwd=runtime_workdir,
@@ -5969,6 +5990,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             execution_id=execution.id,
             node_key=node_key,
             attempt=operation_attempt,
+            invocation_scope=invocation_scope,
         )
         _emit_xcom(ctx, "python_operation_summary", summary)
         if operation_source is not None and not current_attempt_declared(
@@ -5976,12 +5998,14 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             execution_id=execution.id,
             node_key=node_key,
             attempt=operation_attempt,
+            invocation_scope=invocation_scope,
         ):
             mark_python_operation_contract_missing(
                 ctx.db,
                 execution_id=execution.id,
                 node_key=node_key,
                 attempt=operation_attempt,
+                invocation_scope=invocation_scope,
             )
             protocol_errors.append(
                 "El proyecto no volvió a declarar sus checkpoints internos en este intento."
@@ -5996,6 +6020,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 execution_id=execution.id,
                 node_key=node_key,
                 attempt=operation_attempt,
+                invocation_scope=invocation_scope,
             )
             ctx.log(
                 "stderr",

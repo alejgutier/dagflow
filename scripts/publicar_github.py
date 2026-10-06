@@ -244,10 +244,20 @@ def synchronize(clone: Path, files: dict[str, Path]) -> tuple[int, int, list[str
         if target.is_file() or target.is_symlink():
             target.unlink()
             removed += 1
+    copied = 0
+    changed: list[str] = []
     for relative, source_file in files.items():
         target = clone / relative
+        if (
+            target.is_file()
+            and target.stat().st_size == source_file.stat().st_size
+            and file_digest(target) == file_digest(source_file)
+        ):
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source_file, target)
+        copied += 1
+        changed.append(relative)
     actual = clone_files(clone)
     if actual != files.keys():
         raise PublishError("El contenido del clon no coincide con la copia filtrada después de sincronizar.")
@@ -255,11 +265,15 @@ def synchronize(clone: Path, files: dict[str, Path]) -> tuple[int, int, list[str
         target = clone / relative
         if target.stat().st_size != source_file.stat().st_size or file_digest(target) != file_digest(source_file):
             raise PublishError(f"La copia del archivo {relative} no se pudo verificar.")
-    return len(files), removed, sorted(set(files) | set(obsolete))
+    return copied, removed, sorted(set(changed) | set(obsolete))
 
 
 def stage_prepared_paths(clone: Path, paths: list[str]) -> None:
     """Stage this delivery only, never unrelated local or ignored files."""
+    if not paths:
+        # An interrupted publication may already have the entire prepared
+        # copy staged. Keep that index intact for the pending commit.
+        return
     with tempfile.TemporaryDirectory(prefix="dagflow-stage-") as temporary:
         pathspec = Path(temporary) / "paths.bin"
         pathspec.write_bytes(b"\0".join(

@@ -1,5 +1,5 @@
 {
-  "bundle_hash": "e696fc19bd997deced803aec38a5ecb0afa9d73eab1d9b3e37efba52b1582f09",
+  "bundle_hash": "86182a0d7bd39368085690daa8feaa5e8720474e153b1255be24b49a0b6d18cd",
   "files": [
     {
       "path": "assets/AtlasConfig-BoLAatir.js",
@@ -368,8 +368,8 @@
     },
     {
       "path": "manual-usuario.html",
-      "bytes": 181843,
-      "sha256": "8b255214d7022cb4ac4b2ead12814fafee8f622a98ebb38ee32c09ad24a06c03"
+      "bytes": 181839,
+      "sha256": "8393ec66be32aef8662a7204fb267c472e4594ed284f2bd0cc7454d7ddd33836"
     }
   ]
 }
