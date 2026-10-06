@@ -2475,6 +2475,8 @@ def _run_loop_region(
     forced_node_keys: Set[str],
     log,
     disable_etl_cache_reuse: bool = False,
+    parent_invocation_scope: str = "",
+    inherited_retry_attempt: int = 1,
 ) -> ExecutionStatus:
     start_node = nodes_by_key[region.start_key]
     end_node = nodes_by_key[region.end_key]
@@ -2613,6 +2615,12 @@ def _run_loop_region(
             iteration_started_monotonic = time.monotonic()
             last_iteration_index = iteration_index
             last_iteration_value = value
+            # Encode the components rather than concatenating node keys: an
+            # imported key may itself contain the scope delimiters.
+            invocation_scope = json.dumps(
+                [parent_invocation_scope, region.start_key, iteration_index],
+                separators=(",", ":"),
+            )
             parameters = _loop_iteration_parameters(
                 start_config,
                 index=iteration_index,
@@ -2849,6 +2857,8 @@ def _run_loop_region(
                                     body_payload,
                                     override_args,
                                     cancel_event,
+                                    node_invocation_scope=invocation_scope,
+                                    inherited_retry_attempt=inherited_retry_attempt,
                                     **email_kwargs,
                                 )
                             ] = body_node
@@ -4012,6 +4022,8 @@ def _execute_node_in_worker(
     override_args: Optional[str],
     cancel_event,
     email_outcome: str | None = None,
+    node_invocation_scope: str = "",
+    inherited_retry_attempt: int = 1,
 ) -> Tuple[str, ExecutionStatus, Optional[str]]:
     """Run a single node from a worker thread.
 
@@ -4222,6 +4234,7 @@ def _execute_node_in_worker(
             cancel_event=cancel_event,
             override_args=override_args,
             email_outcome=email_outcome,
+            node_invocation_scope=node_invocation_scope,
         )
 
         # ``NodeExecution.attempt`` is a durable, monotonic revision across
@@ -4242,6 +4255,9 @@ def _execute_node_in_worker(
             while True:
                 local_attempt += 1
                 ne.attempt = durable_attempt_base + local_attempt
+                # A Super Node retry can revisit this body invocation even
+                # when it is the worker's first local subprocess attempt.
+                ctx.node_retry_attempt = max(local_attempt, inherited_retry_attempt)
                 db.commit()
                 if max_retries > 0:
                     log(

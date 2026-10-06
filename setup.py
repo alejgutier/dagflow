@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
+import importlib.util
 from pathlib import Path
 
 from setuptools import find_packages, setup
@@ -56,9 +56,21 @@ def sync_frontend_into_package() -> None:
             "`python scripts/prepare_frontend_static.py` before packaging refreshed UI assets."
         )
         return
-    if DAGFLOW_STATIC.exists():
-        shutil.rmtree(DAGFLOW_STATIC, ignore_errors=True)
-    shutil.copytree(FRONTEND_DIST, DAGFLOW_STATIC)
+    helper_path = ROOT / "scripts" / "frontend_static_sync.py"
+    spec = importlib.util.spec_from_file_location("dagflow_frontend_static_sync", helper_path)
+    if spec is None or spec.loader is None:
+        raise SystemExit("[dagflow setup] No se encontró scripts/frontend_static_sync.py.")
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    try:
+        report = helper.sync_static_tree(FRONTEND_DIST, DAGFLOW_STATIC)
+    except helper.StaticSyncError as exc:
+        raise SystemExit(f"[dagflow setup] {exc}") from exc
+    print(
+        f"[dagflow setup] static: {len(report['added'])} nuevos, "
+        f"{len(report['updated'])} modificados, {len(report['removed'])} eliminados, "
+        f"{len(report['unchanged'])} sin tocar."
+    )
 
 
 def dagflow_static_package_data() -> list[str]:

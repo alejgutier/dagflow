@@ -12,6 +12,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.frontend_static_sync import (
+    StaticSyncError,
+    sync_static_tree,
+    validate_static_bundle,
+)
+
 FRONTEND_DIR = ROOT / "frontend"
 FRONTEND_DIST = FRONTEND_DIR / "dist"
 DAGFLOW_STATIC = ROOT / "src" / "dagflow" / "static"
@@ -119,20 +127,22 @@ def write_static_manifest() -> None:
     print(f"[dagflow static] manifest {STATIC_MANIFEST} bundle={bundle_hash[:12]}")
 
 
-def copy_dist_to(destination: Path, label: str) -> None:
+def copy_dist_to(destination: Path, label: str) -> dict:
     if not (FRONTEND_DIST / "index.html").is_file():
         raise SystemExit(
             "[dagflow static] frontend/dist/index.html was not found. "
             "Run this script without --skip-build or build the frontend first."
         )
-    if destination.exists():
-        shutil.rmtree(destination)
-    shutil.copytree(
-        FRONTEND_DIST,
-        destination,
-        ignore=shutil.ignore_patterns(".DS_Store", "Thumbs.db", "desktop.ini"),
+    try:
+        report = sync_static_tree(FRONTEND_DIST, destination)
+    except StaticSyncError as exc:
+        raise SystemExit(f"[dagflow static] {exc}") from exc
+    print(
+        f"[dagflow static] {label}: {len(report['added'])} nuevos, "
+        f"{len(report['updated'])} modificados, {len(report['removed'])} eliminados, "
+        f"{len(report['unchanged'])} sin tocar."
     )
-    print(f"[dagflow static] copied {FRONTEND_DIST} -> {destination} ({label})")
+    return report
 
 
 def read_static_manifest(directory: Path) -> dict:
@@ -146,6 +156,11 @@ def read_static_manifest(directory: Path) -> dict:
 
 
 def verify_static_copy(destination: Path, label: str) -> None:
+    try:
+        validate_static_bundle(FRONTEND_DIST)
+        validate_static_bundle(destination)
+    except StaticSyncError as exc:
+        raise SystemExit(f"[dagflow static] {exc}") from exc
     source_manifest = read_static_manifest(FRONTEND_DIST)
     copied_manifest = read_static_manifest(destination)
     if copied_manifest.get("bundle_hash") != source_manifest.get("bundle_hash"):

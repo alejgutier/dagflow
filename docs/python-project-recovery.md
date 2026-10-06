@@ -83,6 +83,25 @@ La `idempotency_key` debe identificar el efecto lógico real, por ejemplo
 `fecha de negocio + tabla destino + partición`. No use un UUID aleatorio: eso
 convertiría cada intento en una operación distinta y eliminaría la protección.
 
+## Python Project dentro de un loop
+
+Cada vuelta del loop es una ejecución nueva del proyecto, aunque el canvas
+reutilice la misma fila del nodo y aumente su contador `attempt`. Ese contador
+describe el ciclo de vida visible, no indica por sí solo un reintento tras un
+fallo. Un proyecto sin checkpoints puede ejecutar todas las vueltas normales.
+
+Dagflow separa los checkpoints y el catálogo por nodo, loop e índice de vuelta.
+Los mismos nombres de operación pueden aparecer en varias vueltas sin mezclar
+sus resultados. Un reintento dentro de una vuelta conserva únicamente los
+efectos confirmados de esa vuelta y exige que el proceso vuelva a declarar su
+contrato. No reutiliza los checkpoints de una vuelta anterior para autorizar
+otro proceso.
+
+La recuperación parcial de un loop completo tras terminar la ejecución con
+fallo sigue bloqueada. Este aislamiento protege los reintentos internos de
+Python Project y no implementa la reanudación de todos los nodos del loop desde
+una vuelta interrumpida.
+
 ## Mapa de recuperación
 
 El detalle de una ejecución muestra el **Mapa de recuperación interna** para
