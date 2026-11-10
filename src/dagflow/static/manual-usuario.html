@@ -965,13 +965,13 @@ C,250,Medellin</code></pre></div>
 <details><summary>Windows — instalación en un entorno nuevo</summary><div class="code-wrap"><button class="copy" type="button">Copiar</button><pre><code>py -3.9 -m venv .venv
 .venv\Scripts\python --version
 .venv\Scripts\python -m pip install --upgrade pip
-.venv\Scripts\python -m pip install -e .
-.venv\Scripts\dagflow --port 8000</code></pre></div><p>La segunda línea debe mostrar Python 3.9.12; si muestra otra versión, corrige el intérprete antes de continuar. En PowerShell puedes anteponer <code>.\</code> a las rutas locales. No necesitas activar el entorno si usas estas rutas explícitas.</p></details>
+.venv\Scripts\python -m pip install -r backend\requirements.txt
+.venv\Scripts\python ejecutar_dagflow.py --port 8000</code></pre></div><p>La segunda línea debe mostrar Python 3.9.12; si muestra otra versión, corrige el intérprete antes de continuar. En PowerShell puedes anteponer <code>.\</code> a las rutas locales. No necesitas activar el entorno si usas estas rutas explícitas.</p></details>
 <details><summary>macOS / Linux — instalación en un entorno nuevo</summary><div class="code-wrap"><button class="copy" type="button">Copiar</button><pre><code>python3.9 -m venv .venv
 .venv/bin/python --version
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -e .
-.venv/bin/dagflow --port 8000</code></pre></div><p>Verifica Python 3.9.12 antes de instalar. Si tu entorno del proyecto ya está en <code>backend/.venv</code>, usa <code>backend/.venv/bin/dagflow</code>; no crees otro entorno solo por seguir este ejemplo.</p></details>
+.venv/bin/python -m pip install -r backend/requirements.txt
+.venv/bin/python ejecutar_dagflow.py --port 8000</code></pre></div><p>Verifica Python 3.9.12 antes de instalar. Si tu entorno del proyecto ya está en <code>backend/.venv</code>, usa <code>backend/.venv/bin/python ejecutar_dagflow.py</code>.</p></details>
 <p>En empresa, utiliza el índice de paquetes y los certificados aprobados por TI. Si la distribución está publicada en el índice corporativo, la instalación puede hacerse con <code>python -m pip install dagflow</code> desde el entorno correcto. Un fallo de proxy o certificado no se soluciona desactivando la verificación TLS.</p>
 <h3>Ubicación de datos y puerto</h3>
 <p>La ubicación predeterminada de datos es <code>~/.dagflow</code> dentro del perfil del usuario. El iniciador admite <code>dagflow --home RUTA</code> y <code>dagflow --port 8010</code>. Si usas otro puerto, abre esa misma dirección en el navegador. Cambiar de usuario o de carpeta de datos puede mostrar una instalación vacía; no significa que se borraran tus flujos.</p>
@@ -1071,7 +1071,7 @@ C,250,Medellin</code></pre></div>
 <ol class="steps"><li>Abre <strong>Bóveda</strong>, crea el secreto con un nombre reconocible y su valor.</li><li>Abre el nodo que lo necesita y selecciónalo en <em>Password desde Bóveda</em> o <em>API Key desde Bóveda</em>.</li><li>Tras rotarlo o importar un flujo, vuelve a comprobar la asociación y ejecuta una prueba autorizada.</li></ol>
 <div class="table-wrap"><table><thead><tr><th>Integración</th><th>Necesita antes de ejecutar</th></tr></thead><tbody>
 <tr><td>Query LZ / Sensor de ingestas / Ingestion Status</td><td>DSN Impala, red y permiso para consultar las tablas.</td></tr>
-<tr><td>Harbor</td><td>Conexiones de origen/destino según la operación, <code>harbor-transporter==1.0.4</code> y permisos de lectura/escritura; contraseña OnPrem de Bóveda también para descargar desde CDP.</td></tr>
+<tr><td>Harbor</td><td>Conexiones de origen/destino según la operación y permisos de lectura/escritura. Dagflow prepara <code>harbor-transporter==1.0.4</code> en su propio entorno Python al ejecutar. La contraseña OnPrem de Bóveda también se usa al descargar desde CDP.</td></tr>
 <tr><td>Sparky</td><td>Conexión, ambiente de carga, autenticación y runtime compatible. La primera preparación puede tardar más.</td></tr>
 <tr><td>Run CDP Job</td><td>Dominio Cloudera, API key vigente, acceso al proyecto/job y, si editarás archivos, permiso de escritura remoto.</td></tr>
 <tr><td>Atlas Generator</td><td><code>atlas-generator==1.2.0</code>, YAML válido y dependencias de sus fuentes. En Dagflow.exe para Windows, Abrir Atlas usa la interfaz incluida; desde Python, necesita un entorno con PyQt6 y el comando atlas.</td></tr>

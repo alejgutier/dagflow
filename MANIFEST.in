@@ -3,6 +3,7 @@ include README.md
 include CHANGELOG.md
 include MANIFEST.in
 include setup.py
+include ejecutar_dagflow.py
 include setup.cfg
 include .python-version
 include .gitignore

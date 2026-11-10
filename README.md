@@ -27,7 +27,7 @@ cd /Users/alejandro/dagflow
 python3.9 -m venv .venv
 .venv/bin/python --version
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -e .
+.venv/bin/python -m pip install -r backend/requirements.txt
 ```
 
 Windows:
@@ -37,23 +37,23 @@ cd C:\Dagflow\dagflow
 py -3.9 -m venv .venv
 .venv\Scripts\python --version
 .venv\Scripts\python -m pip install --upgrade pip
-.venv\Scripts\python -m pip install -e .
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
 
 El comando de version debe mostrar `Python 3.9.12`.
 
 ## Ejecutar
 
-Despues de instalar, inicia Dagflow con:
+Desde la carpeta restaurada en Windows:
 
-```bash
-dagflow
+```powershell
+.\.venv\Scripts\python.exe ejecutar_dagflow.py --port 8010
 ```
 
-O indicando puerto:
+En macOS o Linux:
 
 ```bash
-dagflow --port 8010
+.venv/bin/python ejecutar_dagflow.py --port 8010
 ```
 
 El lanzador espera a que FastAPI este listo y luego abre el navegador en
@@ -84,8 +84,8 @@ py -3.9 -m pip install dagflow
 dagflow
 ```
 
-Harbor Transporter y Atlas Generator se instalan automaticamente como
-dependencias de Dagflow en el mismo ambiente. Sparky sigue siendo opcional:
+Atlas Generator se instala con las dependencias base. Harbor y Sparky usan
+entornos propios al ejecutarse:
 
 ```bash
 python -m pip install sparky-bc==2.11.7
@@ -93,8 +93,9 @@ python -m pip install sparky-bc==2.11.7
 
 - `sparky-bc` solo se requiere para ejecutar nodos Sparky o proyectos exportados
   que contengan Sparky.
-- `harbor-transporter==1.0.4` y `atlas-generator==1.2.0` quedan disponibles desde la
-  instalacion inicial de Dagflow, incluido un proyecto restaurado con Kadabra.
+- Harbor prepara y reutiliza un entorno aislado con `harbor-transporter==1.0.4`.
+  Si ya tienes un entorno compatible, indica su Python en el nodo y desactiva la instalación automática.
+- `atlas-generator==1.2.0` queda disponible desde la instalación inicial de dependencias.
 - El nodo Atlas Generator puede abrir la interfaz PyQt6 de `atlas` en un
   proceso separado y proponer automaticamente el YAML nuevo o modificado.
   El entry point `atlas` debe estar instalado en el Python externo usado por
@@ -171,12 +172,11 @@ contenido: copia solo archivos nuevos o modificados, elimina assets
 obsoletos y deja intactos los archivos iguales. Esto también se aplica al
 empaquetado de Python y a la sincronización del clon GitHub.
 
-Luego reinstala o ejecuta en modo editable desde la raiz:
+Luego vuelve a iniciar Dagflow desde la raíz:
 
 ```bash
 cd /Users/alejandro/dagflow
-.venv/bin/python -m pip install -e .
-.venv/bin/dagflow
+.venv/bin/python ejecutar_dagflow.py
 ```
 
 ## Empaquetado de escritorio para Windows

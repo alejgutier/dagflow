@@ -91,7 +91,6 @@ REQUIRED_IMPORTS = {
     # package being present as data, not only importable at build time.
     "tzdata": "tzdata",
     "email_validator": "email-validator",
-    "harbor_transporter": "harbor-transporter",
     "atlas_generator": "atlas-generator",
 }
 
@@ -104,8 +103,6 @@ BUILD_IMPORTS = {
 }
 
 REQUIRED_DISTRIBUTIONS = (
-    "dagflow",
-    "harbor-transporter",
     "atlas-generator",
     "psycopg",
     "psycopg-binary",
@@ -207,7 +204,7 @@ def distribution_available(distribution: str) -> tuple[bool, str]:
     try:
         version = metadata.version(distribution)
     except metadata.PackageNotFoundError:
-        return False, "metadatos no instalados; ejecuta pip install -e ."
+        return False, "metadatos no instalados; ejecuta pip install -r backend/requirements.txt"
     except Exception as exc:
         return False, f"metadatos ilegibles: {exc}"
     return True, f"version={version}"
@@ -286,7 +283,7 @@ def pinned_runtime_versions_detail(requirements_path: Path = RUNTIME_REQUIREMENT
             False,
             "; ".join(mismatches[:6])
             + (f"; y {len(mismatches) - 6} diferencia(s) más" if len(mismatches) > 6 else "")
-            + ". Ejecuta pip install -e . para reconciliar los pins antes de compilar.",
+            + ". Ejecuta pip install -r backend/requirements.txt para reconciliar los pins antes de compilar.",
         )
     return True, f"{checked} pin(es) exactos verificados"
 
@@ -1006,7 +1003,7 @@ def print_checks(checks: list[Check]) -> bool:
 
 def install_requested_dependencies(args: argparse.Namespace) -> None:
     if args.install_runtime_dependencies:
-        run([sys.executable, "-m", "pip", "install", "-e", str(ROOT)])
+        run([sys.executable, "-m", "pip", "install", "-r", str(RUNTIME_REQUIREMENTS)])
     if args.install_build_tools:
         if not BUILD_REQUIREMENTS.is_file():
             raise PackagingError(f"No existe {BUILD_REQUIREMENTS}")
@@ -1259,10 +1256,8 @@ def nuitka_command(
         "--include-package-data=tzdata",
         "--include-package=xlrd",
         "--include-package=psutil",
-        # Include only the operational entry modules. Forcing both complete
-        # package trees pulled optional Streamlit dashboards into the EXE and
-        # exposed the build to unrelated anti-bloat transforms.
-        "--include-module=harbor_transporter",
+        # Harbor uses an external environment with its own pandas version.
+        # Include only the Atlas entry modules to avoid optional UI trees.
         "--include-module=atlas_generator.atlas",
         *atlas_ui_options,
         # Use the exact tree verified above. ``--include-package-data`` may
@@ -1277,8 +1272,6 @@ def nuitka_command(
             "--include-data-files=" + str(source) + "=app/engine/" + data_name
             for source, data_name in embedded_data
         ),
-        "--include-distribution-metadata=dagflow",
-        "--include-distribution-metadata=harbor-transporter",
         "--include-distribution-metadata=atlas-generator",
         "--include-distribution-metadata=psycopg",
         "--include-distribution-metadata=psycopg-binary",
@@ -1799,7 +1792,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--install-runtime-dependencies",
         action="store_true",
-        help="Instala Dagflow y sus dependencias en el Python actual antes de validar.",
+        help="Instala las dependencias de Dagflow en el Python actual antes de validar.",
     )
     parser.add_argument(
         "--install-build-tools",
@@ -1892,7 +1885,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if not print_checks(checks):
             emit("\nSugerencias:")
-            emit(f"  {sys.executable} -m pip install -e {ROOT}")
+            emit(f"  {sys.executable} -m pip install -r {RUNTIME_REQUIREMENTS}")
             emit(f"  {sys.executable} -m pip install -r {BUILD_REQUIREMENTS}")
             return 2
         if args.action == "doctor":

@@ -516,9 +516,9 @@ Cada ejecucion local escribe trazabilidad en `runs/<run-id>/`:
 
 ## Dependencias corporativas
 
-Al instalar este proyecto, la dependencia `dagflow` instala tambien
-`harbor-transporter==1.0.4` y `atlas-generator==1.2.0`. Sparky permanece opcional y se
-instala solo si el flujo lo necesita:
+Al instalar este proyecto, la dependencia `dagflow` instala `atlas-generator==1.2.0`.
+El runner de Harbor prepara `harbor-transporter==1.0.4` en un entorno separado
+cuando se necesita. Sparky permanece opcional:
 
 ```bash
 python -m pip install dagflow

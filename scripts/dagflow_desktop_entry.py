@@ -266,10 +266,9 @@ def _packaged_self_test() -> int:
                 )
 
             if "__compiled__" in globals():
-                import harbor_transporter
                 from atlas_generator.atlas import Atlas
-                if not harbor_transporter or Atlas is None:
-                    raise RuntimeError("los runtimes corporativos Harbor/Atlas no están disponibles")
+                if Atlas is None:
+                    raise RuntimeError("el runtime corporativo de Atlas no está disponible")
                 if sys.platform.startswith("win"):
                     from PyQt6 import QtCore, QtWidgets
                     from app.services.atlas_desktop import ATLAS_DISTRIBUTION, ATLAS_ENTRY_POINT

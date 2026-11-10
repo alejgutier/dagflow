@@ -39,6 +39,7 @@ import yaml
 
 from .external_python import is_packaged as is_packaged_runtime
 from .external_python import resolve as resolve_external_python
+from .harbor_runtime import ensure_harbor_python
 
 
 PROJECT_KIND = "dagflow_project"
@@ -1937,9 +1938,10 @@ def _run_external_cli(
     label: str,
     xcom_key: str,
     extra: Mapping[str, Any] | None = None,
+    default_command: list[str] | None = None,
 ) -> int:
     config = _step_config(step)
-    cmd = _external_adapter_command(config, adapter)
+    cmd = _bridge_command(config, env_name) or default_command or _external_adapter_command(config, adapter)
     spec_path = _write_external_spec(ctx, step, adapter=adapter, env_name=env_name, extra=extra)
     ctx.write_xcom(step.node_key, xcom_key, {"spec": str(spec_path), "adapter": adapter, "command_env": env_name})
     if not cmd:
@@ -1991,6 +1993,23 @@ def _adapter_sparky(ctx: RunContext, step: ProjectStep) -> int:
 def _adapter_harbor(ctx: RunContext, step: ProjectStep) -> int:
     config = _step_config(step)
     meta = EXTERNAL_CLI_ADAPTERS["harbor"]
+    default_command = None
+    if not _bridge_command(config, str(meta["env"])) and not is_packaged_runtime():
+        python = resolve_external_python(config.get("python_executable"))
+        if config.get("install_harbor", True) is not False:
+            python = ensure_harbor_python(
+                python,
+                run=lambda command, cwd: _run_subprocess(ctx, command, cwd=cwd, step=step),
+                log=lambda line: ctx.log("system", line, step=step),
+            )
+        # Load Dagflow's runner as source in the external Python. Installing
+        # Dagflow into that environment would reintroduce its pandas pin.
+        default_command = [
+            python, "-I", "-X", "utf8", "-c",
+            "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
+            "runpy.run_module('dagflow.runners.harbor', run_name='__main__', alter_sys=True)",
+            str(Path(__file__).resolve().parents[1]),
+        ]
     return _run_external_cli(
         ctx,
         step,
@@ -1998,6 +2017,7 @@ def _adapter_harbor(ctx: RunContext, step: ProjectStep) -> int:
         env_name=str(meta["env"]),
         label=str(meta["label"]),
         xcom_key=str(meta["xcom"]),
+        default_command=default_command,
         extra={
             "operation": config.get("operation") or "migrate_to_cdp",
             "source": {

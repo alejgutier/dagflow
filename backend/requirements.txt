@@ -11,10 +11,8 @@ apscheduler==3.10.4
 python-multipart==0.0.19
 PyYAML==6.0.2
 tomli==2.4.1; python_version < "3.11"
-# Harbor and Atlas are part of the initial Dagflow runtime. Keeping them here
-# makes `pip install dagflow` and a restored Kadabra installation provision both
-# node types before the first execution.
-harbor-transporter==1.0.4
+# Harbor is installed on demand in an isolated environment: ImpalaHelper's
+# pandas pin is incompatible with Dagflow's data stack.
 atlas-generator==1.2.0
 # Atlas desktop UI runs in an external Python process. Provision its toolkit
 # explicitly for source/pip installs, regardless of Atlas' optional extras.

@@ -380,8 +380,8 @@ export function HarborConfig({
               onChange={(event) => setCfg("install_harbor", event.target.checked)}
             />
             {tr(
-              "Instalar harbor-transporter 1.0.4 antes de ejecutar",
-              "Install harbor-transporter 1.0.4 before running",
+              "Preparar Harbor 1.0.4 en un entorno aislado",
+              "Set up Harbor 1.0.4 in an isolated environment",
             )}
           </label>
           <label className="flex items-center gap-2 text-sm text-ink-primary">
