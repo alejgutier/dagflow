@@ -1,6 +1,6 @@
 # Dagflow
 
-**Versión 1.0.2 · Fecha de producción: 6 de octubre de 2026.**
+**Versión 1.0.3 · Fecha de producción: 10 de noviembre de 2026.**
 
 Consulta las novedades, correcciones y limitaciones conocidas en
 **Ayuda → Novedades** o en el [changelog completo](CHANGELOG.md).

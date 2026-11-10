@@ -1,5 +1,49 @@
 # Novedades de Dagflow
 
+## Versión 1.0.3
+
+**Fecha de producción:** 10 de noviembre de 2026.
+
+Esta versión simplifica el arranque desde Kadabra, separa las dependencias de
+Harbor y ofrece una ruta de envío compatible con el nuevo Outlook.
+
+### Instalación y empaquetado de Windows
+
+1. **Arranque desde los archivos restaurados.** Instala las dependencias con
+   `python -m pip install -r backend/requirements.txt` y abre Dagflow con
+   `python ejecutar_dagflow.py`. La instalación editable es opcional.
+2. El repositorio incluye el paquete **Kadabra** y su decodificador `.py`.
+   El decodificador reconstruye las carpetas y verifica la integridad de cada archivo.
+3. El empaquetador admite `empaquetar_dagflow.py --doctor` y `doctor`. Verifica el
+   entorno de compilación sin exigir una instalación editable de Dagflow ni Harbor.
+
+### Harbor y Atlas Generator
+
+4. **Harbor 1.0.4** se instala al ejecutar un nodo con la preparación automática
+   activada. Dagflow reutiliza el entorno separado y mantiene su propia versión de pandas.
+5. Las migraciones de Harbor permiten configurar la zona de proceso de origen
+   (`process_zone`) y la de destino (`target_process_zone`). Los flujos anteriores
+   sin zona de destino reutilizan la de origen. Las descargas solo usan la de origen.
+6. **Atlas Generator 1.2.0** se instala con las dependencias principales de Dagflow.
+
+### Send Email
+
+7. **Outlook clásico** conserva el envío desde el equipo local. Para el **nuevo Outlook**,
+   puedes seleccionar una conexión Microsoft Graph y guardar su secreto en Bóveda.
+8. El modo **Automático** prioriza Outlook clásico y usa Graph cuando detecta que el
+   clásico no está disponible antes del envío y hay una conexión elegible. Si un intento
+   deja el resultado sin confirmar, Dagflow no lo repite por otro canal.
+
+**Para usar Graph:** necesitas un buzón autorizado por tu organización. La prueba de
+conexión verifica la autenticación sin enviar correo. El envío directo admite adjuntos
+menores de 3 MB por archivo y hasta 4 MB en la solicitud codificada.
+
+### Python Project en loops
+
+9. Las vueltas normales de un ciclo se distinguen de los reintentos. El nodo puede
+   continuar en la siguiente vuelta después de un éxito, mientras se conservan los
+   bloqueos cuando un reintento real no tiene un punto seguro para continuar.
+
 ## Versión 1.0.2
 
 **Primera publicación:** 18 de septiembre de 2026.
