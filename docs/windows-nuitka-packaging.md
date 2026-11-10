@@ -32,7 +32,7 @@ Desde PowerShell, en la raiz restaurada de Dagflow:
 ```powershell
 py -3.9 -m venv .venv
 .venv\Scripts\python -m pip install --upgrade pip
-.venv\Scripts\python -m pip install -e .
+.venv\Scripts\python -m pip install -r backend\requirements.txt
 .venv\Scripts\python -m pip install -r requirements-build.txt
 .venv\Scripts\python empaquetar_dagflow.py
 ```
@@ -343,6 +343,10 @@ permanece desmarcada para la entrega a usuarios finales.
 ejecutable para mostrar la ventana. No crea un virtualenv ni descarga paquetes
 en la primera apertura. El autodiagnóstico del ejecutable valida el import de
 Qt y del punto de entrada de Atlas antes de publicar el build.
+
+Harbor usa un Python externo y prepara `harbor-transporter==1.0.4` en un
+entorno separado al ejecutar el primer nodo que lo necesite. Así mantiene las
+dependencias de ImpalaHelper separadas del pandas incluido en el EXE.
 
 En una instalación desde Python, Dagflow prueba primero su Python activo y
 luego el entorno del comando `atlas`, el virtualenv activo y los Python

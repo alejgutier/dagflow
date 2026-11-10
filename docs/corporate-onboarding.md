@@ -51,9 +51,11 @@ dagflow --home /ruta/dagflow-data
 
 ## 2. Dependencias corporativas
 
-La instalacion inicial de Dagflow incluye `harbor-transporter==1.0.4`,
-`atlas-generator==1.2.0` y `PyQt6>=6.10,<6.11` para la interfaz externa de Atlas. Esto tambien aplica al restaurar Kadabra y ejecutar
-`pip install -e .` sobre el proyecto restaurado.
+Desde la carpeta restaurada con Kadabra, instala `backend/requirements.txt` e
+inicia `ejecutar_dagflow.py` con el Python del entorno. Las dependencias base
+incluyen `atlas-generator==1.2.0` y `PyQt6>=6.10,<6.11` para su interfaz.
+Harbor instala `harbor-transporter==1.0.4` en su propio entorno al ejecutar el
+primer nodo; el entorno se reutiliza en ejecuciones posteriores.
 
 El EXE contiene el motor y la interfaz de Atlas/PyQt6. «Abrir Atlas» la inicia
 desde el mismo ejecutable en otro proceso y la muestra al frente, sin crear

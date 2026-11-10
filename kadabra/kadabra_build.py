@@ -129,7 +129,7 @@ def restore(bundle: Path, target: Path, force: bool) -> None:
         print("Windows packager quick start:")
         print("1. Open PowerShell or CMD in the Dagflow project folder.")
         print("2. Create the venv if needed: py -3.9 -m venv .venv")
-        print("3. Install Dagflow: .venv\\Scripts\\python -m pip install -e .")
+        print("3. Install runtime dependencies: .venv\\Scripts\\python -m pip install -r backend\\requirements.txt")
         print("4. Install build tools: .venv\\Scripts\\python -m pip install -r requirements-build.txt")
         print("5. Open the GUI: .venv\\Scripts\\python empaquetar_dagflow.py")
         print("6. Verify the PC and generate Dagflow.exe; the full Kadabra already includes runtime images.")
@@ -138,11 +138,10 @@ def restore(bundle: Path, target: Path, force: bool) -> None:
     print("1. Open PowerShell or CMD in the restored folder.")
     print("2. Create the venv with Python 3.9.12: py -3.9 -m venv .venv")
     print("3. Verify: .venv\\Scripts\\python --version")
-    print("4. Install: .venv\\Scripts\\python -m pip install -e .")
-    print("5. Run: .venv\\Scripts\\dagflow --host 0.0.0.0 --port 8010")
+    print("4. Install runtime dependencies: .venv\\Scripts\\python -m pip install -r backend\\requirements.txt")
+    print("5. Run: .venv\\Scripts\\python ejecutar_dagflow.py --port 8010")
     print("6. Open: http://localhost:8010")
-    print("7. Coworkers should use: http://<HOST_PC_IP>:8010")
-    print("8. Runtime icons and splash are already included; external branding images are optional.")
+    print("7. Runtime icons and splash are already included; external branding images are optional.")
 
 
 def main() -> None:

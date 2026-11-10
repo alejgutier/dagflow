@@ -4365,7 +4365,6 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
     if cwd and not cwd.is_dir():
         raise RuntimeError(f"Harbor cwd is not a directory: {cwd}")
 
-    env = _python_project_env(cwd or Path.cwd(), python)
     ctx.log(
         "system",
         f"[dagflow] Harbor plan: {HARBOR_OPERATION_LABELS.get(operation, operation)}; "
@@ -4389,30 +4388,6 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("system", f"[dagflow] Harbor preflight DSN target OK via {target_test.driver}: {target_dsn}")
         for table_name in _split_harbor_values(config.get("target_table")):
             _harbor_table_parts(table_name)
-
-    if operation in HARBOR_PASSWORD_OPERATIONS:
-        secret_id = config.get("onprem_password_secret_id")
-        if not secret_id:
-            raise RuntimeError("Harbor requires onprem_password_secret_id from Secrets Vault")
-        password = _resolve_node_secret(ctx, secret_id, "harbor onprem password")
-        env["DAGFLOW_HARBOR_ONPREM_PASSWORD"] = password
-
-    if config.get("install_harbor", True) is not False:
-        package_spec = "harbor-transporter==1.0.4"
-        ctx.log("system", f"[dagflow] Ensuring {package_spec} is installed ...")
-        install_rc = run_subprocess(
-            [python, "-m", "pip", "install", "--disable-pip-version-check", "-q", package_spec],
-            cwd=cwd,
-            env=env,
-            on_line=ctx.log,
-            cancel_event=ctx.cancel_event,
-            timeout=node.timeout_seconds or 0,
-        )
-        if install_rc != 0:
-            raise RuntimeError(
-                f"Harbor could not install {package_spec} (pip exit code {install_rc}); "
-                "migration was not started. Disable install_harbor only when the selected runtime already has a compatible Harbor version."
-            )
 
     harbor_kwargs: dict[str, Any] = {
         "source_table": source_table,
@@ -4471,6 +4446,30 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             raise RuntimeError(f"Harbor output_dir parent does not exist: {parent}")
         if parent.exists() and not os.access(parent, os.W_OK):
             raise RuntimeError(f"Harbor output_dir parent is not writable: {parent}")
+
+    password = ""
+    if operation in HARBOR_PASSWORD_OPERATIONS:
+        secret_id = config.get("onprem_password_secret_id")
+        if not secret_id:
+            raise RuntimeError("Harbor requires onprem_password_secret_id from Secrets Vault")
+        password = _resolve_node_secret(ctx, secret_id, "harbor onprem password")
+
+    managed_runtime = config.get("install_harbor", True) is not False
+    if managed_runtime:
+        from dagflow.harbor_runtime import ensure_harbor_python
+
+        python = ensure_harbor_python(
+            python,
+            run=lambda command, directory: run_subprocess(
+                command, cwd=directory, on_line=ctx.log, cancel_event=ctx.cancel_event,
+                timeout=node.timeout_seconds or 0,
+            ),
+            log=lambda line: ctx.log("system", line),
+            cancelled=ctx.cancel_event.is_set,
+        )
+    env = _python_project_env(cwd or Path.cwd(), python)
+    if operation in HARBOR_PASSWORD_OPERATIONS:
+        env["DAGFLOW_HARBOR_ONPREM_PASSWORD"] = password
 
     payload = {
         "operation": operation,
@@ -4597,7 +4596,7 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             + (f" and target DSN '{target_dsn}'" if target_dsn else ""),
         )
         return run_subprocess(
-            [python, str(script_path)],
+            [python, *(["-I", "-X", "utf8"] if managed_runtime else []), str(script_path)],
             cwd=cwd,
             env=env,
             on_line=ctx.log,
