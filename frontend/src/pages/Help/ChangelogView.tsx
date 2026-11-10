@@ -62,7 +62,7 @@ export function ChangelogView() {
     <section className="rounded-lg border border-line bg-bg-panel px-5 py-6 shadow-card sm:px-8">
       <div className="mx-auto max-w-4xl">
         <h2 className="text-2xl font-bold text-ink-primary"><T es="Novedades de Dagflow" en="What's new in Dagflow" /></h2>
-        <p className="mt-1 text-sm text-ink-secondary"><T es="Cambios y límites conocidos de la versión 1.0.2." en="Changes and known limitations in version 1.0.2." /></p>
+        <p className="mt-1 text-sm text-ink-secondary"><T es="Cambios y límites conocidos de cada versión." en="Changes and known limitations for each release." /></p>
         <article className="mt-6 space-y-3">
           {blocks.map((block, index) => {
             if (block.kind === "heading") {
