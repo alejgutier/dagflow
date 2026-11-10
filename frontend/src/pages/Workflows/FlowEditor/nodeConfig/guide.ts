@@ -150,14 +150,26 @@ export function guideRequiredItems(
         item("API key", "API key", Boolean(config.api_key_secret_id)),
         item("Proyecto y job", "Project and job", guideHasText(config.project_id) && guideHasText(config.job_id)),
       ];
-    case "harbor":
+    case "harbor": {
+      const needsTarget = config.operation === "migrate_to_cdp"
+        || config.operation === "migrate_to_onprem"
+        || !config.operation;
       return [
         item("Conexión origen", "Source connection", Boolean(config.source_connection_id)),
         item("Tabla origen", "Source table", guideHasText(config.source_table)),
         ...(config.operation === "list_partitions" ? [] : [
+          item("Zona de proceso origen", "Source process zone", guideHasText(config.process_zone)),
+        ]),
+        ...(needsTarget ? [
+          item("Conexión destino", "Target connection", Boolean(config.target_connection_id)),
+          item("Tabla destino", "Target table", guideHasText(config.target_table)),
+          item("Zona de proceso destino", "Target process zone", guideHasText(config.target_process_zone ?? config.process_zone)),
+        ] : []),
+        ...(config.operation === "list_partitions" ? [] : [
           item("Contraseña OnPrem de Bóveda", "OnPrem password from Vault", Boolean(config.onprem_password_secret_id)),
         ]),
       ];
+    }
     case "sparky":
       return [
         item("Conexión Impala", "Impala connection", Boolean(config.connection_id)),

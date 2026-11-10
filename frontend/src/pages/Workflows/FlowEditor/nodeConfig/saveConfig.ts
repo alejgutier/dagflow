@@ -137,6 +137,7 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
         ...cleaned.config,
         operation: cleaned.config.operation ?? "migrate_to_cdp",
         process_zone: cleaned.config.process_zone ?? "proceso",
+        target_process_zone: cleaned.config.target_process_zone ?? cleaned.config.process_zone ?? "proceso",
         partition_mode: cleaned.config.partition_mode ?? "none",
         fmt: cleaned.config.fmt ?? "parquet",
         strategy: cleaned.config.strategy ?? "multiple",
@@ -279,10 +280,15 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
   const attachments = Array.isArray(rawAttachments)
     ? rawAttachments.map(String).map((item) => item.trim()).filter(Boolean)
     : String(rawAttachments ?? "").split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean);
+  const rawEngine = String(cleaned.config.mail_engine ?? "").trim().toLowerCase();
+  const mailEngine = ["graph", "microsoft_graph"].includes(rawEngine) ? "graph"
+    : rawEngine === "classic" ? "classic" : "auto";
   return {
     ...cleaned,
     config: {
-      mail_engine: "tulki",
+      mail_engine: mailEngine,
+      ...(mailEngine !== "classic" && cleaned.config.connection_id ? { connection_id: cleaned.config.connection_id } : {}),
+      ...Object.fromEntries(["sender", "from", "mailbox"].filter((key) => cleaned.config[key]).map((key) => [key, cleaned.config[key]])),
       to: cleaned.config.to ?? "",
       cc: cleaned.config.cc ?? "",
       hidden_recipients: cleaned.config.hidden_recipients ?? cleaned.config.bcc ?? "",

@@ -20,6 +20,7 @@ export const CONFIGURATION_ISSUE_CODES = new Set([
   "human_approval_missing_approved_path",
   "human_approval_missing_rejected_path",
   "sparky_incomplete",
+  "harbor_incomplete",
   "run_cdp_job_incomplete",
   "atlas_generator_yaml_incomplete",
   "branch_missing_expression",

@@ -32,6 +32,7 @@ export function HarborConfig({
     harborOperation === "migrate_to_cdp" || harborOperation === "download_onprem" ? "OnPremise" : "CDP";
   const harborTargetEnv = harborOperation === "migrate_to_cdp" ? "CDP" : "OnPremise";
   const harborPartitionMode = String(state.config.partition_mode ?? "none");
+  const targetProcessZone = String(state.config.target_process_zone ?? state.config.process_zone ?? "proceso");
 
   return (
     <div className="space-y-4">
@@ -173,14 +174,32 @@ export function HarborConfig({
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {harborNeedsProcessZone && (
             <div>
-              <label className="label">{tr("Zona de proceso", "Process zone")}</label>
+              <label className="label">{tr("Zona de proceso origen", "Source process zone")}</label>
               <input
                 className="input mt-1"
-                aria-label={tr("Zona de proceso", "Process zone")}
+                aria-label={tr("Zona de proceso origen", "Source process zone")}
                 value={(state.config.process_zone as string) ?? "proceso"}
                 onChange={(event) => setCfg("process_zone", event.target.value)}
                 placeholder="proceso"
               />
+            </div>
+          )}
+          {harborNeedsTarget && (
+            <div>
+              <label className="label">{tr("Zona de proceso destino", "Target process zone")}</label>
+              <input
+                className="input mt-1"
+                aria-label={tr("Zona de proceso destino", "Target process zone")}
+                value={targetProcessZone}
+                onChange={(event) => setCfg("target_process_zone", event.target.value)}
+                placeholder="proceso"
+              />
+              <div className="helper">
+                {tr(
+                  "Si el destino usa otra zona, indícala aquí.",
+                  "Enter the destination zone when it differs from the source.",
+                )}
+              </div>
             </div>
           )}
           {harborNeedsPassword && (
@@ -361,8 +380,8 @@ export function HarborConfig({
               onChange={(event) => setCfg("install_harbor", event.target.checked)}
             />
             {tr(
-              "Instalar/actualizar harbor-transporter antes de ejecutar",
-              "Install/update harbor-transporter before running",
+              "Instalar harbor-transporter 1.0.4 antes de ejecutar",
+              "Install harbor-transporter 1.0.4 before running",
             )}
           </label>
           <label className="flex items-center gap-2 text-sm text-ink-primary">

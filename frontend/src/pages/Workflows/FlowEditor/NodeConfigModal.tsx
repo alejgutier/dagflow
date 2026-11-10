@@ -2012,6 +2012,7 @@ export function NodeConfigModal({
           <SendEmailConfig
             config={sendEmail.config}
             messageConfig={state.config}
+            outlookConnections={(connections.data ?? []).filter((connection) => connection.provider === "microsoft_outlook" && connection.is_active)}
             activeOutcome={sendEmail.activeOutcome}
             onSelectOutcome={sendEmail.setActiveOutcome}
             onMessageModeChange={sendEmail.setMessageMode}

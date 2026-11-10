@@ -271,8 +271,6 @@ def _connection_ids_for_node(node) -> list[object]:
         return ids
     if node.type == NodeType.SPARKY:
         return [config.get("connection_id")] if config.get("connection_id") else []
-    if node.type == NodeType.SEND_EMAIL and config.get("connection_id"):
-        return [config.get("connection_id")]
     if node.type == NodeType.SENSOR:
         sensor_type = str(config.get("sensor_type") or "query_lz_ingestion")
         if sensor_type == "query_lz_ingestion" and config.get("connection_id"):
@@ -494,45 +492,30 @@ def _check_send_email_engine(
     owner_id: int | None,
 ) -> None:
     config = node.config or {}
-    engine = str(config.get("mail_engine") or "tulki").strip().lower()
-    if engine in {"", "tulki"}:
+    engine = str(config.get("mail_engine") or "auto").strip().lower()
+    if engine not in {"graph", "microsoft_graph"}:
         return
-    if engine not in {"graph", "microsoft_graph", "auto"} and not config.get("connection_id"):
-        return
-    conn = _active_outlook_connection(db, owner_id)
-    if config.get("connection_id"):
+    connection_id = config.get("connection_id")
+    if connection_id in (None, ""):
+        conn = _active_outlook_connection(db, owner_id)
+    else:
         try:
-            connection_id = int(config.get("connection_id"))
+            conn = db.get(IntegrationConnection, int(connection_id))
         except (TypeError, ValueError):
-            connection_id = None
-        if connection_id is not None:
-            selected = db.get(IntegrationConnection, connection_id)
-            if selected:
-                conn = selected
-    if not conn:
-        return
-    if conn.last_health_status == "failed":
+            conn = None
+    if not conn or conn.provider != IntegrationProvider.MICROSOFT_OUTLOOK or conn.owner_id not in {None, owner_id}:
         _add(
             items,
-            key=f"send_email_graph_failed:{node.node_key}:{conn.id}",
+            key=f"send_email_graph_missing:{node.node_key}",
             category="connections",
             status="error",
-            label="Graph fallando",
-            message=f"Send Email usará '{conn.name}', pero su último health check falló: {conn.last_health_message or 'sin detalle'}.",
+            label="Conexión Microsoft Graph no disponible",
+            message=f"'{node.name}' necesita una conexión Microsoft Graph del dueño del flujo para enviar.",
             node_key=node.node_key,
-            action="Valida la conexión en Conexiones.",
+            action="Crea o prueba la conexión en Conexiones y selecciónala en Send Email.",
         )
-    elif not conn.last_health_status:
-        _add(
-            items,
-            key=f"send_email_graph_unchecked:{node.node_key}:{conn.id}",
-            category="connections",
-            status="warning",
-            label="Graph sin validar",
-            message=f"Send Email usará '{conn.name}'. Ejecuta el health check en Conexiones antes de pasar a producción.",
-            node_key=node.node_key,
-            action="Valida la conexión en Conexiones.",
-        )
+        return
+    _check_connection(db, items, node=node, connection_id=conn.id, owner_id=owner_id, server_local_resources_allowed=True)
 
 
 def _check_secret(

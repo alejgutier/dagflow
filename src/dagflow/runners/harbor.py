@@ -1,6 +1,7 @@
 """Real Harbor runner for exported Dagflow projects."""
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 from importlib import metadata
@@ -128,6 +129,28 @@ def _has_skipped(value: Any) -> bool:
     ).strip().lower() == "skipped"
 
 
+def _migration_kwargs_for_sdk(function: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Keep same-zone legacy migrations compatible with older Harbor releases."""
+    try:
+        parameters = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        # Keep the requested zone when the SDK exposes no inspectable signature.
+        # Never retry a migration after a keyword error from an opaque callable.
+        return kwargs
+    accepts_target_zone = (
+        "target_process_zone" in parameters
+        and parameters["target_process_zone"].kind is not inspect.Parameter.POSITIONAL_ONLY
+    ) or any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())
+    if accepts_target_zone:
+        return kwargs
+    if kwargs["target_process_zone"] != kwargs["process_zone"]:
+        raise RuntimeError(
+            "La version instalada de harbor-transporter no admite target_process_zone; "
+            "actualizala antes de migrar entre zonas de proceso distintas."
+        )
+    return {key: value for key, value in kwargs.items() if key != "target_process_zone"}
+
+
 def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
     config = as_mapping(spec.get("config"))
     source = as_mapping(spec.get("source"))
@@ -144,9 +167,18 @@ def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
     if not source_dsn:
         raise RuntimeError("Harbor requiere source_dsn resuelto.")
 
-    process_zone = str(first_value(config.get("process_zone"), os.environ.get("DAGFLOW_HARBOR_PROCESS_ZONE"), default="")).strip()
+    process_zone = str(first_value(source.get("process_zone"), config.get("process_zone"), os.environ.get("DAGFLOW_HARBOR_PROCESS_ZONE"), default="")).strip()
     if operation != "list_partitions" and not process_zone:
         raise RuntimeError("Harbor requiere process_zone.")
+
+    target_process_zone = process_zone
+    if operation in MIGRATION_OPERATIONS:
+        if "process_zone" in target:
+            target_process_zone = str(target["process_zone"] or "").strip()
+        elif "target_process_zone" in config:
+            target_process_zone = str(config["target_process_zone"] or "").strip()
+        if not target_process_zone:
+            raise RuntimeError("Harbor migration requiere target_process_zone.")
 
     partitions, partition_kind = _partitions(spec, config)
     kwargs: dict[str, Any] = {"source_table": source_table, "source_dsn": source_dsn}
@@ -170,6 +202,7 @@ def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
                 "target_table": single_or_list(target_tables),
                 "target_dsn": target_dsn,
                 "process_zone": process_zone,
+                "target_process_zone": target_process_zone,
                 "onprem_password": password or "env:DAGFLOW_HARBOR_ONPREM_PASSWORD",
                 "return_details": True,
             }
@@ -213,7 +246,10 @@ def run(spec: Mapping[str, Any]) -> Mapping[str, Any]:
         version = "no disponible"
     print(f"[dagflow] harbor-transporter version: {version}", flush=True)
     print(f"[dagflow] Harbor runner: {operation} usando {function_name}", flush=True)
-    result = funcs[function_name](**kwargs)
+    function = funcs[function_name]
+    if operation in MIGRATION_OPERATIONS:
+        kwargs = _migration_kwargs_for_sdk(function, kwargs)
+    result = function(**kwargs)
     if _has_skipped(result):
         print("[dagflow] Harbor devolvió skipped. Revise el motivo del reporte y el estado del destino "
               "antes de reintentar sobre la misma tabla. Dagflow no renombró ni eliminó el destino "

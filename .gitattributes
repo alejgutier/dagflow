@@ -11,3 +11,4 @@
 src/dagflow/static/** -text
 backend/app/static/** -text
 frontend/dist/** -text
+kadabra/dagflow_FULL_KADABRA.txt binary

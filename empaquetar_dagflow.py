@@ -5,7 +5,7 @@ El script es deliberadamente conservador: no instala ni actualiza paquetes a
 menos que se solicite de forma explicita. Sin argumentos abre la interfaz
 PyQt6. El flujo automatizado recomendado en Windows es:
 
-    .venv\Scripts\python empaquetar_dagflow.py doctor
+    .venv\Scripts\python empaquetar_dagflow.py --doctor
     .venv\Scripts\python empaquetar_dagflow.py onefile
     .venv\Scripts\python empaquetar_dagflow.py standalone
 
@@ -1771,11 +1771,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "action",
         nargs="?",
         choices=("gui", "doctor", "onefile", "standalone", "exe", "recover"),
-        default="gui",
+        default=None,
         help=(
-            "Accion. onefile/exe generan un único Dagflow.exe; standalone genera la edición rápida; recover publica un EXE "
+            "Accion. doctor/--doctor diagnostican el entorno; onefile/exe generan un único Dagflow.exe; standalone genera la edición rápida; recover publica un EXE "
             "ya compilado sin ejecutar Nuitka. Default: gui."
         ),
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Diagnostica el entorno de empaquetado sin abrir la interfaz ni compilar (equivale a doctor).",
     )
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument(
@@ -1843,7 +1848,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Omite el autodiagnostico del EXE. Solo para diagnostico; no recomendado.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.doctor and args.action not in {None, "doctor"}:
+        parser.error("--doctor no se puede combinar con otra acción; úsalo solo o con doctor.")
+    args.action = "doctor" if args.doctor else (args.action or "gui")
+    del args.doctor
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

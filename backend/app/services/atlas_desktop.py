@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -21,6 +22,8 @@ from .workflow_parameters import app_timezone
 
 ATLAS_DISTRIBUTION = "atlas-generator"
 ATLAS_ENTRY_POINT = "atlas"
+ATLAS_MIN_VERSION = "1.2.0"
+ATLAS_PACKAGE_SPEC = f"{ATLAS_DISTRIBUTION}=={ATLAS_MIN_VERSION}"
 _MAX_WATCHED_YAML_FILES = 2_000
 _MAX_SCANNED_FILES = 20_000
 _MAX_WATCH_DEPTH = 6
@@ -211,7 +214,7 @@ def _probe_atlas_python(python: str, *, timeout: float = 10) -> dict[str, str]:
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise AtlasDesktopError(
-            f"Atlas UI no está disponible en {python}. Instala atlas-generator y PyQt6 en ese mismo Python."
+            f"Atlas UI no está disponible en {python}. Instala {ATLAS_PACKAGE_SPEC} y PyQt6 en ese mismo Python."
             + (f" Detalle: {detail[-1200:]}" if detail else "")
         )
     try:
@@ -220,10 +223,22 @@ def _probe_atlas_python(python: str, *, timeout: float = 10) -> dict[str, str]:
         raise AtlasDesktopError("Atlas respondió, pero no fue posible validar su runtime PyQt6.") from exc
     if not isinstance(payload, dict) or not payload.get("entry_point"):
         raise AtlasDesktopError("La respuesta de Atlas no contiene un punto de entrada válido.")
+    version = str(payload.get("version") or "").strip()
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)(.*)$", version)
+    minimum_parts = tuple(int(part) for part in ATLAS_MIN_VERSION.split("."))
+    current_parts = tuple(int(match.group(index)) for index in (1, 2, 3)) if match else ()
+    if not match or current_parts < minimum_parts or (
+        current_parts == minimum_parts
+        and re.search(r"(?:a|b|rc|dev)\d*$", version.lower())
+    ):
+        raise AtlasDesktopError(
+            f"Atlas {version or 'sin versión'} en {python} no cumple el mínimo {ATLAS_MIN_VERSION}. "
+            f"Instala {ATLAS_PACKAGE_SPEC} en ese Python."
+        )
     return {
         "python_executable": python,
         "entry_point": str(payload.get("entry_point") or ""),
-        "version": str(payload.get("version") or ""),
+        "version": version,
         "qt_version": str(payload.get("qt_version") or ""),
         "pyqt_version": str(payload.get("pyqt_version") or ""),
     }
@@ -245,7 +260,7 @@ def probe_atlas_desktop(python_executable: object = None) -> dict[str, str]:
         raise AtlasDesktopError("No se encontró un Python externo para Atlas. Selecciona su ejecutable en «Entorno de Atlas».")
     # CMD treats unquoted > and < in version constraints as redirections.
     # list2cmdline only quotes whitespace, so quote these arguments explicitly.
-    command = f'"{candidates[0]}" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"'
+    command = f'"{candidates[0]}" -m pip install "{ATLAS_PACKAGE_SPEC}" "PyQt6>=6.10,<6.11"'
     raise AtlasDesktopError(
         "No se encontró un entorno con Atlas y su interfaz PyQt6. "
         "La ventana se abre en un proceso externo: las librerías incluidas en Dagflow.exe no se instalan en ese Python. "

@@ -1,5 +1,6 @@
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -7,6 +8,7 @@ import {
   CheckCircle2,
   Clock3,
   Database,
+  Mail,
   Pencil,
   Plus,
   ShieldCheck,
@@ -15,7 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 
-import { IntegrationConnectionsApi } from "../../lib/api";
+import { IntegrationConnectionsApi, SecretsApi } from "../../lib/api";
 import { EmptyState } from "../../components/EmptyState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
@@ -31,6 +33,10 @@ interface FormState {
   name: string;
   provider: IntegrationProvider;
   dsn: string;
+  tenant_id: string;
+  client_id: string;
+  default_mailbox: string;
+  client_secret_secret_id: string;
   is_active: boolean;
 }
 
@@ -38,22 +44,26 @@ function formFromConnection(conn: IntegrationConnection | null): FormState {
   const config = conn?.config ?? {};
   const dsn = String((config.dsn as string | null) ?? "");
   return {
-    name: dsn || conn?.name || "",
-    provider: "impala_odbc",
+    name: conn?.provider === "impala_odbc" ? dsn || conn?.name || "" : conn?.name || "",
+    provider: conn?.provider ?? "impala_odbc",
     dsn,
+    tenant_id: conn?.tenant_id ?? "",
+    client_id: conn?.client_id ?? "",
+    default_mailbox: conn?.default_mailbox ?? "",
+    client_secret_secret_id: String(conn?.config?.client_secret_secret_id ?? ""),
     is_active: conn?.is_active ?? true,
   };
 }
 
 function providerLabel(provider: IntegrationProvider) {
-  return provider === "impala_odbc" ? "Impala ODBC" : "Conexión legada retirada";
+  return provider === "impala_odbc" ? "Impala ODBC" : "Microsoft Outlook · Graph";
 }
 
 function connectionSubtitle(conn: IntegrationConnection) {
   if (conn.provider === "impala_odbc") {
     return (conn.config?.dsn as string) || conn.tenant_id;
   }
-  return "Conexión legada retirada de la experiencia principal.";
+  return conn.default_mailbox || "Buzón pendiente";
 }
 
 function healthDetail(error: any) {
@@ -128,7 +138,10 @@ function ConnectionPreview({ conn }: { conn: IntegrationConnection }) {
       : conn.last_health_status === "failed"
         ? "#f43f5e"
         : "#6366f1";
-  const detail = (conn.config?.dsn as string) || "DSN pendiente";
+  const isOutlook = conn.provider === "microsoft_outlook";
+  const detail = isOutlook
+    ? conn.default_mailbox || "Buzón pendiente"
+    : (conn.config?.dsn as string) || "DSN pendiente";
 
   return (
     <div className="relative h-32 overflow-hidden rounded-xl border border-line bg-bg-base">
@@ -141,7 +154,7 @@ function ConnectionPreview({ conn }: { conn: IntegrationConnection }) {
       />
 
       <div className="absolute left-4 top-4 flex h-11 w-11 items-center justify-center rounded-xl border border-line bg-bg-panel/90">
-        <Database className="h-5 w-5 text-teal-700 dark:text-teal-300" />
+        {isOutlook ? <Mail className="h-5 w-5 text-sky-700 dark:text-sky-300" /> : <Database className="h-5 w-5 text-teal-700 dark:text-teal-300" />}
       </div>
 
       <svg className="absolute inset-0 h-full w-full" viewBox="0 0 360 128" aria-hidden="true">
@@ -162,7 +175,7 @@ function ConnectionPreview({ conn }: { conn: IntegrationConnection }) {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-semibold uppercase tracking-wide text-ink-muted">
-              Impala ODBC
+              {providerLabel(conn.provider)}
             </div>
             <div className="mt-1 truncate font-mono text-sm font-semibold text-ink-primary">
               {detail}
@@ -200,6 +213,15 @@ function ConnectionForm({
     enabled: form.provider === "impala_odbc",
     staleTime: tunneledAccess ? 10 * 60_000 : 60_000,
   });
+  const secrets = useQuery({
+    queryKey: ["secrets"],
+    queryFn: SecretsApi.list,
+    enabled: form.provider === "microsoft_outlook",
+    staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
+  });
+  const selectableSecrets = (secrets.data ?? []).filter(
+    (secret) => secret.is_active || String(secret.id) === form.client_secret_secret_id,
+  );
   const discoveredImpalaDsns = odbcDsns.data?.dsns ?? [];
   const odbcDsnError = odbcDsns.isError ? healthDetail(odbcDsns.error) : null;
   const currentDsnIsMissing =
@@ -215,6 +237,21 @@ function ConnectionForm({
 
   const save = useMutation({
     mutationFn: () => {
+      if (form.provider === "microsoft_outlook") {
+        const body = {
+          name: form.name.trim(),
+          provider: form.provider,
+          tenant_id: form.tenant_id.trim(),
+          client_id: form.client_id.trim(),
+          default_mailbox: form.default_mailbox.trim(),
+          is_active: form.is_active,
+          config: form.client_secret_secret_id
+            ? { client_secret_secret_id: Number(form.client_secret_secret_id) }
+            : {},
+        };
+        if (initial) return IntegrationConnectionsApi.update(initial.id, body);
+        return IntegrationConnectionsApi.create(body);
+      }
       const dsn = form.dsn.trim();
       const body = {
         name: dsn,
@@ -232,7 +269,8 @@ function ConnectionForm({
       onClose();
     },
     onError: (err: any) => {
-      setError(err?.response?.data?.detail ?? err.message ?? "No se pudo guardar");
+      const detail = err?.response?.data?.detail;
+      setError(typeof detail === "string" ? detail : err.message ?? "No se pudo guardar");
     },
   });
 
@@ -250,12 +288,23 @@ function ConnectionForm({
     >
       <div>
         <label className="label"><T es="Tipo" en="Type" /></label>
-        <div className="mt-1 rounded-xl border border-line bg-bg-base/70 px-3 py-2 text-sm font-semibold text-ink-primary">
-          Impala ODBC
-        </div>
+        {initial ? (
+          <div className="mt-1 rounded-xl border border-line bg-bg-base/70 px-3 py-2 text-sm font-semibold text-ink-primary">
+            {providerLabel(form.provider)}
+          </div>
+        ) : (
+          <select
+            className="input mt-1"
+            value={form.provider}
+            onChange={(event) => set("provider", event.target.value as IntegrationProvider)}
+          >
+            <option value="impala_odbc">Impala ODBC</option>
+            <option value="microsoft_outlook">Microsoft Outlook · Graph</option>
+          </select>
+        )}
       </div>
 
-      <div className="rounded-xl border border-teal-500/25 bg-teal-500/10 p-3">
+      {form.provider === "impala_odbc" ? <><div className="rounded-xl border border-teal-500/25 bg-teal-500/10 p-3">
         <div className="flex items-start gap-3">
           <div className="rounded-lg bg-teal-500/15 p-2 text-teal-600 dark:text-teal-300">
             <Database className="h-4 w-4" />
@@ -325,7 +374,40 @@ function ConnectionForm({
             {odbcDsns.data.driver ? ` Fuente: ${odbcDsns.data.driver}.` : ""}
           </div>
         )}
-      </div>
+      </div></> : <>
+        <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 p-3 text-sm text-ink-secondary">
+          <div className="flex items-center gap-2 font-semibold text-ink-primary"><Mail className="h-4 w-4 text-sky-600 dark:text-sky-300" /> Microsoft Outlook · Graph</div>
+          <p className="mt-1 text-xs leading-5"><T es="La aplicación de Microsoft Entra debe tener el permiso Mail.Send de aplicación autorizado por TI para el buzón indicado. Probar conexión comprueba la autenticación; no envía correos ni confirma Mail.Send." en="The Microsoft Entra app needs the Mail.Send application permission approved by IT for the selected mailbox. Test connection checks authentication; it does not send mail or confirm Mail.Send." /></p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="outlook-name"><T es="Nombre de conexión" en="Connection name" /></label>
+            <input id="outlook-name" className="input mt-1" value={form.name} onChange={(event) => set("name", event.target.value)} placeholder="Correo corporativo" maxLength={255} required />
+          </div>
+          <div>
+            <label className="label" htmlFor="outlook-tenant">Tenant ID</label>
+            <input id="outlook-tenant" className="input-mono mt-1" value={form.tenant_id} onChange={(event) => set("tenant_id", event.target.value)} placeholder="Tenant de Microsoft Entra" maxLength={255} required />
+          </div>
+          <div>
+            <label className="label" htmlFor="outlook-client">Client ID</label>
+            <input id="outlook-client" className="input-mono mt-1" value={form.client_id} onChange={(event) => set("client_id", event.target.value)} placeholder="ID de aplicación" maxLength={255} required />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="outlook-mailbox"><T es="Buzón predeterminado" en="Default mailbox" /></label>
+            <input id="outlook-mailbox" className="input-mono mt-1" type="email" value={form.default_mailbox} onChange={(event) => set("default_mailbox", event.target.value)} placeholder="buzon@empresa.com" maxLength={255} required />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label" htmlFor="outlook-secret"><T es="Client secret en Bóveda" en="Client secret in Vault" /></label>
+            <select id="outlook-secret" className="input mt-1" value={form.client_secret_secret_id} onChange={(event) => set("client_secret_secret_id", event.target.value)} required={!initial || Boolean(initial.config?.client_secret_secret_id)}>
+              <option value=""><T es={initial && !initial.config?.client_secret_secret_id ? "Conservar credencial heredada" : "Selecciona un secreto activo"} en={initial && !initial.config?.client_secret_secret_id ? "Keep legacy credential" : "Select an active secret"} /></option>
+              {selectableSecrets.map((secret) => <option key={secret.id} value={secret.id}>{secret.name}{secret.is_active ? "" : " · inactivo"}</option>)}
+            </select>
+            {secrets.isError && <div className="mt-1 text-xs text-rose-600">{healthDetail(secrets.error)}</div>}
+            <div className="helper"><T es="Selecciona un secreto ya creado; su valor nunca se muestra aquí." en="Select an existing secret; its value is never shown here." />{" "}<Link to="/secrets" className="font-semibold text-brand-600 underline dark:text-brand-300"><T es="Abrir Bóveda" en="Open Vault" /></Link></div>
+            {initial && !initial.config?.client_secret_secret_id && <div className="helper"><T es="Esta conexión conserva una credencial heredada. Puedes migrarla seleccionando un secreto de Bóveda." en="This connection retains a legacy credential. Select a Vault secret to migrate it." /></div>}
+          </div>
+        </div>
+      </>}
 
       <label className="flex items-center gap-2 text-sm text-ink-primary">
         <input
@@ -370,7 +452,7 @@ export function ConnectionsList() {
   const [viewMode, setViewMode] = useState<ViewMode>("cards");
   const [testingConnectionIds, setTestingConnectionIds] = useState<Set<number>>(new Set());
   const connectionList = useMemo(
-    () => (connections.data ?? []).filter((connection) => connection.provider === "impala_odbc"),
+    () => (connections.data ?? []).filter((connection) => connection.provider === "impala_odbc" || connection.provider === "microsoft_outlook"),
     [connections.data],
   );
   const initialLoading = connections.isLoading && !connections.data;
@@ -539,7 +621,7 @@ export function ConnectionsList() {
       ) : connectionList.length === 0 ? (
         <EmptyState
           title={tr("Sin conexiones todavía", "No connections yet")}
-          description={tr("Crea conexiones Impala ODBC para simplificar tus nodos Query LZ y Harbor.", "Create Impala ODBC connections to simplify your Query LZ and Harbor nodes.")}
+          description={tr("Crea conexiones Impala ODBC o Microsoft Outlook para reutilizarlas en tus flujos.", "Create Impala ODBC or Microsoft Outlook connections to reuse in your workflows.")}
           action={
             <button className="new-entity-btn" onClick={() => setCreating(true)}>
               <Plus aria-hidden="true" /> <T es={"Crear conexión"} en={"Create connection"} />
@@ -653,13 +735,13 @@ export function ConnectionsList() {
             style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 390px))" }}
           >
             {connectionList.map((conn) => {
-              const Icon = Database;
+              const Icon = conn.provider === "microsoft_outlook" ? Mail : Database;
               const isTesting = testingConnectionIds.has(conn.id);
               const provider = providerLabel(conn.provider);
               const defaultUse =
                 conn.provider === "impala_odbc"
                   ? ((conn.config?.dsn as string) || conn.tenant_id || "DSN no definido")
-                  : "Conexión legada";
+                  : (conn.default_mailbox || "Buzón no definido");
               const healthTone =
                 conn.last_health_status === "ok"
                   ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
@@ -675,7 +757,7 @@ export function ConnectionsList() {
                     connectionSelected ? "border-rose-300 ring-2 ring-rose-200/60" : "border-line"
                   }`}
                 >
-                  <div className="h-0.5 bg-teal-400/80" />
+                  <div className={`h-0.5 ${conn.provider === "microsoft_outlook" ? "bg-sky-400/80" : "bg-teal-400/80"}`} />
                   <div className="p-4">
                     <div className="mb-3 flex items-center gap-3">
                       <label
@@ -787,13 +869,13 @@ export function ConnectionsList() {
             </div>
             <div className="divide-y divide-line">
               {connectionList.map((conn) => {
-                const Icon = Database;
+                const Icon = conn.provider === "microsoft_outlook" ? Mail : Database;
                 const isTesting = testingConnectionIds.has(conn.id);
                 const provider = providerLabel(conn.provider);
                 const defaultUse =
                   conn.provider === "impala_odbc"
                     ? ((conn.config?.dsn as string) || conn.tenant_id || "DSN no definido")
-                    : "Conexión legada";
+                    : (conn.default_mailbox || "Buzón no definido");
                 const healthTone =
                   conn.last_health_status === "ok"
                     ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
@@ -887,6 +969,7 @@ export function ConnectionsList() {
         widthClassName="max-w-3xl"
       >
         <ConnectionForm
+          key={editing?.id ?? "new"}
           initial={editing}
           onClose={() => {
             setCreating(false);
