@@ -24,11 +24,11 @@ class IntegrationConnectionCreate(IntegrationConnectionBase):
 
 
 class IntegrationConnectionUpdate(BaseModel):
-    name: Optional[str] = None
-    tenant_id: Optional[str] = None
-    client_id: Optional[str] = None
+    name: Optional[str] = Field(default=None, max_length=255)
+    tenant_id: Optional[str] = Field(default=None, max_length=255)
+    client_id: Optional[str] = Field(default=None, max_length=255)
     client_secret: Optional[str] = None
-    default_mailbox: Optional[str] = None
+    default_mailbox: Optional[str] = Field(default=None, max_length=255)
     config: Optional[dict] = None
     is_active: Optional[bool] = None
 

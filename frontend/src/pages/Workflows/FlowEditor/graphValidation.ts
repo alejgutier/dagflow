@@ -634,6 +634,18 @@ export function validateFlowGraph({
         });
       }
     }
+    if (data.type === "harbor") {
+      const operation = String(config.operation || "migrate_to_cdp").trim();
+      if (["migrate_to_cdp", "migrate_to_onprem"].includes(operation) &&
+          "target_process_zone" in config && isBlank(config.target_process_zone)) {
+        issues.push({
+          severity: "error",
+          code: "harbor_incomplete",
+          node_key: node.id,
+          message: `El nodo '${name}' necesita una zona de proceso destino.`,
+        });
+      }
+    }
     if (data.type === "query_lz") {
       const missing = [];
       if (isBlank(config.connection_id)) missing.push("conexión Impala ODBC");

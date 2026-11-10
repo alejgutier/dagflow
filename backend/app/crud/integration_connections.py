@@ -89,9 +89,9 @@ def update_connection(
         setattr(conn, key, value)
     if (
         conn.provider == IntegrationProvider.MICROSOFT_OUTLOOK
-        and not conn.client_secret
         and (conn.config or {}).get("client_secret_secret_id")
     ):
+        # A Vault-backed connection must not retain a legacy plaintext secret.
         conn.client_secret = "-vault-"
     if conn.provider == IntegrationProvider.IMPALA_ODBC:
         config = conn.config or {}

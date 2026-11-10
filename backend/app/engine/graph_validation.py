@@ -56,6 +56,7 @@ CONFIGURATION_ISSUE_CODES = {
     "send_email_unsafe_attachment",
     "sub_workflow_missing_target",
     "query_lz_incomplete",
+    "harbor_incomplete",
     "run_cdp_job_incomplete",
     "atlas_generator_yaml_incomplete",
     "branch_missing_expression",
@@ -705,7 +706,18 @@ def validate_graph_payload(
                         )
                     )
         elif node.type == NodeType.HARBOR:
-            pass
+            operation = str(config.get("operation") or "migrate_to_cdp").strip()
+            if operation in {"migrate_to_cdp", "migrate_to_onprem"} and (
+                "target_process_zone" in config and _is_blank(config.get("target_process_zone"))
+            ):
+                issues.append(
+                    GraphIssue(
+                        severity="error",
+                        code="harbor_incomplete",
+                        node_key=node.node_key,
+                        message=f"El nodo '{node.name}' necesita una zona de proceso destino.",
+                    )
+                )
         elif node.type == NodeType.RUN_CDP_JOB:
             missing = []
             if not config.get("cml_host"):

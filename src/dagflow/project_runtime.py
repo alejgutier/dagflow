@@ -2055,7 +2055,7 @@ def _adapter_atlas_generator_yaml(ctx: RunContext, step: ProjectStep) -> int:
         raise RuntimeError("atlas_generator_yaml requiere yaml_path o yaml_text_override")
     python = resolve_external_python(config.get("python_executable"))
     if config.get("install_atlas_generator", True) is not False:
-        rc = _run_subprocess(ctx, [python, "-m", "pip", "install", "-q", "atlas-generator>=1.1.6"], cwd=ctx.root, step=step)
+        rc = _run_subprocess(ctx, [python, "-m", "pip", "install", "-q", "atlas-generator==1.2.0"], cwd=ctx.root, step=step)
         if rc:
             return rc
     payload = {
@@ -2073,6 +2073,12 @@ def _adapter_atlas_generator_yaml(ctx: RunContext, step: ProjectStep) -> int:
     ctx.write_xcom(step.node_key, "atlas_generator", {"spec": str(spec_path), **payload})
     script = (
         "import json\n"
+        "import re\n"
+        "from importlib import metadata\n"
+        "version = metadata.version('atlas-generator')\n"
+        "parts = tuple(int(part) for part in re.findall(r'\\d+', version)[:3])\n"
+        "if parts < (1, 2, 0) or (parts == (1, 2, 0) and re.search(r'(?:a|b|rc|dev)\\d*$', version)):\n"
+        "    raise RuntimeError(f'atlas-generator {version} is lower than required 1.2.0')\n"
         "from atlas_generator.atlas import Atlas\n"
         f"payload = json.loads({json.dumps(json.dumps(payload, ensure_ascii=False))})\n"
         "kwargs = {'frequency': payload['frequency']}\n"

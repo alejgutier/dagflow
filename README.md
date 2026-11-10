@@ -93,7 +93,7 @@ python -m pip install sparky-bc==2.11.7
 
 - `sparky-bc` solo se requiere para ejecutar nodos Sparky o proyectos exportados
   que contengan Sparky.
-- `harbor-transporter` y `atlas-generator>=1.1.6` quedan disponibles desde la
+- `harbor-transporter==1.0.4` y `atlas-generator==1.2.0` quedan disponibles desde la
   instalacion inicial de Dagflow, incluido un proyecto restaurado con Kadabra.
 - El nodo Atlas Generator puede abrir la interfaz PyQt6 de `atlas` en un
   proceso separado y proponer automaticamente el YAML nuevo o modificado.
@@ -194,7 +194,7 @@ separado, validar Python, arquitectura, dependencias, frontend e icono, e
 iniciar el build. Nuitka administra MinGW64 dentro del perfil del usuario: no
 requiere MSVC, Inno Setup ni privilegios elevados. El empaquetador excluye
 PyQt6 del proceso principal y conserva únicamente los runtimes aislados
-utilizados por los nodos. Los comandos `doctor`, `onefile` y `standalone`
+utilizados por los nodos. El diagnóstico acepta `--doctor` o `doctor`; los comandos `onefile` y `standalone`
 permanecen disponibles para automatizacion. La interfaz ofrece dos entregas:
 el EXE portable en `exports\desktop\release\Dagflow.exe` y la edición rápida
 en `exports\desktop\standalone\Dagflow-fast`, cuya carpeta completa debe
@@ -248,7 +248,9 @@ request hacia `main`. Si `gh` no tiene una sesión iniciada, deja la rama
 publicada y abre en el navegador el enlace para terminar el PR. Los comandos
 de red no piden credenciales en la consola y tienen un tiempo límite.
 
-Este flujo publica el código y el frontend compilado. El ejecutable de Windows
+Este flujo publica el código, el frontend compilado y la carpeta `kadabra/`
+con `dagflow_FULL_KADABRA.txt` y `kadabra_build.py`. El TXT se genera a partir de
+la misma copia filtrada y se actualiza cuando cambia su contenido. El ejecutable de Windows
 se genera por separado con `empaquetar_dagflow.py` en un equipo Windows.
 
 ## QA regresivo
@@ -379,6 +381,20 @@ logs, ejecuciones y caches. Guia completa:
 [docs/instance-backup-restore.md](docs/instance-backup-restore.md).
 
 ## Kadabra
+
+### Restaurar desde el repositorio
+
+Descarga `kadabra/dagflow_FULL_KADABRA.txt` y `kadabra/kadabra_build.py`.
+Desde la raíz del repositorio en PowerShell, ejecuta:
+
+```powershell
+py -3.9 .\kadabra\kadabra_build.py .\kadabra\dagflow_FULL_KADABRA.txt C:\Dagflow\dagflow
+```
+
+El decodificador solo necesita Python. Crea las carpetas, verifica el SHA-256
+de cada archivo y pide un destino vacío para evitar sobreescrituras.
+
+### Generar el paquete de transporte local
 
 Para generar un paquete Kadabra limpio:
 

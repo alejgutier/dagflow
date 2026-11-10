@@ -81,6 +81,7 @@ const CONFIGURATION_ISSUE_CODES = new Set([
   "sub_workflow_missing_target",
   "query_lz_incomplete",
   "sparky_incomplete",
+  "harbor_incomplete",
   "run_cdp_job_incomplete",
   "atlas_generator_yaml_incomplete",
   "branch_missing_expression",

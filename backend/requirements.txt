@@ -14,8 +14,8 @@ tomli==2.4.1; python_version < "3.11"
 # Harbor and Atlas are part of the initial Dagflow runtime. Keeping them here
 # makes `pip install dagflow` and a restored Kadabra installation provision both
 # node types before the first execution.
-harbor-transporter
-atlas-generator>=1.1.6
+harbor-transporter==1.0.4
+atlas-generator==1.2.0
 # Atlas desktop UI runs in an external Python process. Provision its toolkit
 # explicitly for source/pip installs, regardless of Atlas' optional extras.
 # Nuitka still excludes Qt from Dagflow.exe; external environments need this too.

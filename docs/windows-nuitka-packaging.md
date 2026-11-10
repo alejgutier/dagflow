@@ -44,10 +44,14 @@ rápida**.
 Por consola:
 
 ```powershell
-.venv\Scripts\python empaquetar_dagflow.py doctor
+.venv\Scripts\python empaquetar_dagflow.py --doctor
 .venv\Scripts\python empaquetar_dagflow.py onefile
 .venv\Scripts\python empaquetar_dagflow.py standalone
 ```
+
+`--doctor` ejecuta las comprobaciones sin abrir la interfaz ni compilar. La
+forma `doctor` también sigue disponible. El diagnóstico devuelve código 0 si
+el entorno está listo y 2 si falta algún requisito; el empaquetado requiere Windows.
 
 Las rutas de salida son:
 
@@ -349,7 +353,7 @@ silenciosamente por otra instalación. Si Atlas no está instalado en ese Python
 instálalo en el entorno elegido:
 
 ```bat
-"C:\ruta\entorno\Scripts\python.exe" -m pip install "atlas-generator>=1.1.6" "PyQt6>=6.10,<6.11"
+"C:\ruta\entorno\Scripts\python.exe" -m pip install "atlas-generator==1.2.0" "PyQt6>=6.10,<6.11"
 "C:\ruta\entorno\Scripts\atlas.exe"
 ```
 

@@ -517,7 +517,7 @@ Cada ejecucion local escribe trazabilidad en `runs/<run-id>/`:
 ## Dependencias corporativas
 
 Al instalar este proyecto, la dependencia `dagflow` instala tambien
-`harbor-transporter` y `atlas-generator>=1.1.6`. Sparky permanece opcional y se
+`harbor-transporter==1.0.4` y `atlas-generator==1.2.0`. Sparky permanece opcional y se
 instala solo si el flujo lo necesita:
 
 ```bash
@@ -605,7 +605,7 @@ incluidos consumen un contrato JSON estable. Cada spec queda en
 Dependencias esperadas por runner:
 
 - Sparky: `sparky-bc==2.11.7`, `polars`, `pandas`, `pyarrow` y `openpyxl` si lees Excel.
-- Harbor: `harbor-transporter`.
+- Harbor: `harbor-transporter==1.0.4`.
 - CDP Job: acceso HTTP al API `/api/v2` de CML y API key resuelta por `DAGFLOW_CDP_API_KEY`, `DAGFLOW_CML_API_KEY` o `CML_API_KEY`.
 
 Send Email puede funcionar en `dry_run` creando un `.eml`. Para envio real usa:

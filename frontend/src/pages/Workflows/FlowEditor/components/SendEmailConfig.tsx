@@ -6,6 +6,7 @@ import {
   CORPORATE_EMAIL_SUFFIX,
   parseEmailRecipients,
 } from "../../../../lib/corporateEmail";
+import type { IntegrationConnection } from "../../../../lib/types";
 import type { EtlAttachmentOption } from "../NodeConfigModal";
 import { emailResultMessage, type EmailOutcome } from "../nodeConfig/emailMessages";
 
@@ -14,6 +15,7 @@ type Translate = (es: string, en: string) => string;
 interface SendEmailConfigProps {
   config: Record<string, unknown>;
   messageConfig: Record<string, unknown>;
+  outlookConnections: IntegrationConnection[];
   activeOutcome: EmailOutcome;
   onSelectOutcome: (outcome: EmailOutcome) => void;
   onMessageModeChange: (enabled: boolean) => void;
@@ -97,6 +99,7 @@ function CorporateRecipientsPreview({ label, value }: { label: string; value: un
 export function SendEmailConfig({
   config,
   messageConfig,
+  outlookConnections,
   activeOutcome,
   onSelectOutcome,
   onMessageModeChange,
@@ -125,6 +128,9 @@ export function SendEmailConfig({
   previewAttachmentHtml,
   tr,
 }: SendEmailConfigProps) {
+  const savedEngine = String(messageConfig.mail_engine ?? "").trim().toLowerCase();
+  const mailEngine = ["graph", "microsoft_graph"].includes(savedEngine) ? "graph" : savedEngine === "classic" ? "classic" : "auto";
+  const selectedConnectionId = String(messageConfig.connection_id ?? "");
   const editingFailure = messageConfig.message_mode === "by_result" && activeOutcome === "failure";
   const independentRecipients = messageConfig.message_mode === "by_result" && messageConfig.share_recipients === false;
   const setAttachmentNode = (nodeId: string, checked: boolean) => {
@@ -156,10 +162,37 @@ export function SendEmailConfig({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-xs text-ink-secondary">
-        <Mail className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-300" />
-        <span><strong className="text-ink-primary">{tr("Outlook corporativo", "Corporate Outlook")}</strong> · {tr("Envío desde el equipo donde corre Dagflow, vía Tulki.", "Sent via Tulki from the machine running Dagflow.")}</span>
-      </div>
+      <section className="space-y-2 rounded-lg border border-sky-500/25 bg-sky-500/10 px-3 py-2.5" aria-label={tr("Método de envío", "Delivery method")}>
+        <label className="block text-xs font-semibold text-ink-primary">
+          <span className="flex items-center gap-2"><Mail className="h-4 w-4 text-sky-600 dark:text-sky-300" />{tr("Método de envío", "Delivery method")}</span>
+          <select className="input mt-1" value={mailEngine} onChange={(event) => setCfg("mail_engine", event.target.value)}>
+            <option value="auto">{tr("Automático (prioriza Outlook clásico)", "Automatic (prefer classic Outlook)")}</option>
+            <option value="classic">{tr("Outlook clásico (local)", "Classic Outlook (local)")}</option>
+            <option value="graph">{tr("Microsoft Graph (nuevo Outlook)", "Microsoft Graph (new Outlook)")}</option>
+          </select>
+        </label>
+        {mailEngine !== "classic" && (
+          <label className="block text-xs font-semibold text-ink-primary">
+            {tr("Conexión Microsoft Graph", "Microsoft Graph connection")}
+            <select className="input mt-1" value={selectedConnectionId} onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}>
+              <option value="">{tr("Conexión predeterminada", "Default connection")}</option>
+              {selectedConnectionId && !outlookConnections.some((connection) => String(connection.id) === selectedConnectionId) && (
+                <option value={selectedConnectionId}>{tr("Conexión no disponible", "Connection unavailable")} (#{selectedConnectionId})</option>
+              )}
+              {outlookConnections.map((connection) => (
+                <option key={connection.id} value={connection.id}>{connection.name} · {connection.default_mailbox}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <p className="text-xs text-ink-secondary">
+          {mailEngine === "graph"
+            ? tr("Envía desde el buzón autorizado, sin abrir Outlook. Crea y prueba la conexión en Conexiones. Graph admite adjuntos pequeños; el mensaje completo debe caber en 4 MB codificados.", "Sends from the authorized mailbox without opening Outlook. Create and test the connection in Connections. Graph supports small attachments; the encoded message must fit within 4 MB.")
+            : mailEngine === "auto"
+              ? tr("Usa Graph si Outlook clásico no está disponible antes de enviar. Selecciona la conexión si tienes más de un buzón configurado.", "Uses Graph if classic Outlook is unavailable before sending. Select the connection if you have multiple mailboxes configured.")
+              : tr("Usa el perfil de Outlook clásico en el equipo Windows que ejecuta Dagflow.", "Uses the classic Outlook profile on the Windows machine running Dagflow.")}
+        </p>
+      </section>
 
       <section className="space-y-2" aria-label={tr("Cuándo enviar", "When to send")}>
         <h3 className="text-xs font-bold uppercase tracking-wide text-ink-muted">{tr("1. ¿Cuándo enviar?", "1. When to send?")}</h3>

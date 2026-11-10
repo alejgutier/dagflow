@@ -138,7 +138,7 @@ from .execution_policy import (
 )
 from .graph import email_result_for_node, should_node_run, topological_order
 from .email_messages import email_dependency_config, message_enabled, select_email_message, uses_result_messages
-from .microsoft_graph import MicrosoftGraphClient, MicrosoftGraphError
+from .microsoft_graph import MicrosoftGraphClient, MicrosoftGraphSubmissionUncertain
 from .process_runner import run_subprocess
 from .sensor_contract import (
     SENSOR_BOTH_RETURN_CODE,
@@ -161,8 +161,8 @@ from .etl import (
 
 LogFn = Callable[[str, str], None]
 CANCELLED_RETURN_CODE = 130
-ATLAS_GENERATOR_MIN_VERSION = "1.1.6"
-ATLAS_GENERATOR_PACKAGE_SPEC = f"atlas-generator>={ATLAS_GENERATOR_MIN_VERSION}"
+ATLAS_GENERATOR_MIN_VERSION = "1.2.0"
+ATLAS_GENERATOR_PACKAGE_SPEC = f"atlas-generator=={ATLAS_GENERATOR_MIN_VERSION}"
 
 
 @dataclass
@@ -2727,7 +2727,7 @@ def _execute_atlas_generator_yaml(ctx: ExecutionContext, node: Node) -> int:
                     "        if item:\n"
                     "            parts.append(int(item))\n"
                     "    return tuple((parts + [0, 0, 0])[:3])\n"
-                    "if _parts(current) < _parts(minimum):\n"
+                    "if _parts(current) < _parts(minimum) or (_parts(current) == _parts(minimum) and re.search(r'(?:a|b|rc|dev)\\d*$', current)):\n"
                     "    raise SystemExit(f'atlas-generator {current} is lower than required {minimum}')\n"
                     "print(f'atlas-generator {current} import OK')\n"
                 ),
@@ -4346,6 +4346,12 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
     process_zone = str(config.get("process_zone") or "").strip()
     if operation != "list_partitions" and not process_zone:
         raise RuntimeError("Harbor requires process_zone")
+    target_process_zone = process_zone
+    if operation in HARBOR_MIGRATION_OPERATIONS:
+        if "target_process_zone" in config:
+            target_process_zone = str(config.get("target_process_zone") or "").strip()
+        if not target_process_zone:
+            raise RuntimeError("Harbor migration requires target_process_zone")
 
     partitions, partition_kind = _parse_harbor_partitions(config)
     python = _validate_executable_available(
@@ -4392,9 +4398,10 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
         env["DAGFLOW_HARBOR_ONPREM_PASSWORD"] = password
 
     if config.get("install_harbor", True) is not False:
-        ctx.log("system", "[dagflow] Ensuring harbor-transporter is installed ...")
+        package_spec = "harbor-transporter==1.0.4"
+        ctx.log("system", f"[dagflow] Ensuring {package_spec} is installed ...")
         install_rc = run_subprocess(
-            [python, "-m", "pip", "install", "--disable-pip-version-check", "-q", "harbor-transporter"],
+            [python, "-m", "pip", "install", "--disable-pip-version-check", "-q", package_spec],
             cwd=cwd,
             env=env,
             on_line=ctx.log,
@@ -4402,7 +4409,10 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             timeout=node.timeout_seconds or 0,
         )
         if install_rc != 0:
-            ctx.log("system", f"[dagflow] harbor-transporter install exited with code {install_rc} (continuing)")
+            raise RuntimeError(
+                f"Harbor could not install {package_spec} (pip exit code {install_rc}); "
+                "migration was not started. Disable install_harbor only when the selected runtime already has a compatible Harbor version."
+            )
 
     harbor_kwargs: dict[str, Any] = {
         "source_table": source_table,
@@ -4414,6 +4424,7 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
                 "target_table": target_table,
                 "target_dsn": target_dsn,
                 "process_zone": process_zone,
+                "target_process_zone": target_process_zone,
                 "onprem_password": "env:DAGFLOW_HARBOR_ONPREM_PASSWORD",
                 "return_details": True,
             }
@@ -4483,6 +4494,7 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "import os\n"
             "import sys\n\n"
             "from importlib import metadata\n"
+            "import inspect\n"
             "from harbor_transporter import (\n"
             "    download_table,\n"
             "    download_table_from_cdp,\n"
@@ -4532,11 +4544,27 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             "    if isinstance(value, list):\n"
             "        return any(_has_skipped(item) for item in value)\n"
             "    return isinstance(value, dict) and str(value.get('status') or value.get('state') or value.get('result') or '').strip().lower() == 'skipped'\n\n"
+            "def _migration_kwargs_for_sdk(func, kwargs):\n"
+            "    if 'target_process_zone' not in kwargs:\n"
+            "        return kwargs\n"
+            "    try:\n"
+            "        parameters = inspect.signature(func).parameters\n"
+            "    except (TypeError, ValueError):\n"
+            "        return kwargs\n"
+            "    accepts_target_zone = (\n"
+            "        'target_process_zone' in parameters and parameters['target_process_zone'].kind is not inspect.Parameter.POSITIONAL_ONLY\n"
+            "    ) or any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values())\n"
+            "    if accepts_target_zone:\n"
+            "        return kwargs\n"
+            "    if kwargs['target_process_zone'] != kwargs['process_zone']:\n"
+            "        raise RuntimeError('La version instalada de harbor-transporter no admite target_process_zone; actualizala antes de migrar entre zonas de proceso distintas.')\n"
+            "    return {key: value for key, value in kwargs.items() if key != 'target_process_zone'}\n\n"
             "payload = json.loads(os.environ['DAGFLOW_HARBOR_PAYLOAD'])\n"
             "kwargs = payload['kwargs']\n"
             "if payload.get('partition_kind') == 'range' and isinstance(kwargs.get('partitions'), list) and len(kwargs['partitions']) == 2:\n"
             "    kwargs['partitions'] = tuple(kwargs['partitions'])\n"
             "func = FUNCTIONS[payload['function_name']]\n"
+            "kwargs = _migration_kwargs_for_sdk(func, kwargs)\n"
             "try:\n"
             "    version = metadata.version('harbor-transporter')\n"
             "except metadata.PackageNotFoundError:\n"
@@ -6466,8 +6494,26 @@ def _execute_http(ctx: ExecutionContext, node: Node) -> int:
 
 
 # --------------------------------------------------------------------------- #
-# SEND_EMAIL  (Microsoft Graph first, Tulki local fallback)
+# SEND_EMAIL  (Outlook clásico local o Microsoft Graph)
 # --------------------------------------------------------------------------- #
+class OutlookClassicUnavailable(RuntimeError):
+    """Classic Outlook could not be opened, before any submission attempt."""
+
+
+class EmailSubmissionUncertain(RuntimeError):
+    """A send was attempted; automatic retries can deliver a duplicate."""
+
+
+def _outlook_class_is_unavailable(exc: Exception) -> bool:
+    hresult = getattr(exc, "hresult", None)
+    return isinstance(hresult, int) and (hresult & 0xFFFFFFFF) in {
+        0x80040111,  # CLASS_E_CLASSNOTAVAILABLE
+        0x80040154,  # REGDB_E_CLASSNOTREG
+        0x800401F3,  # CO_E_CLASSSTRING
+        0x800401F5,  # CO_E_APPNOTFOUND
+    }
+
+
 def _email_recipients(value: Any) -> list[str]:
     return parse_email_recipients(value)
 
@@ -6849,27 +6895,25 @@ def _execute_send_email_outlook_com(
     body: str,
 ) -> int:
     if not sys.platform.startswith("win"):
-        ctx.log(
-            "stderr",
-            "[dagflow] Outlook COM solo está disponible cuando el backend corre en Windows. "
-            "Si Dagflow corre en Linux/WSL, configura Microsoft Graph en Conexiones.",
-        )
-        return 1
+        raise OutlookClassicUnavailable("Outlook clásico local solo está disponible en Windows.")
 
     try:
         import win32com.client  # type: ignore[import-not-found]
     except Exception as exc:
-        ctx.log(
-            "stderr",
-            "[dagflow] No se pudo usar Outlook COM porque pywin32 no está instalado en este Python. "
-            "Instálalo en el entorno del backend con: python -m pip install pywin32. "
-            f"Detalle: {exc}",
-        )
-        return 1
+        raise OutlookClassicUnavailable(
+            "No se pudo cargar pywin32 para usar Outlook clásico."
+        ) from exc
 
     pythoncom_module = _co_initialize_for_windows(ctx, "Outlook COM")
     try:
-        outlook = win32com.client.Dispatch("Outlook.Application")
+        try:
+            outlook = win32com.client.Dispatch("Outlook.Application")
+        except Exception as exc:
+            if _outlook_class_is_unavailable(exc):
+                raise OutlookClassicUnavailable(
+                    "Outlook clásico no está disponible. El nuevo Outlook no ofrece Outlook.Application."
+                ) from exc
+            raise
         mail = outlook.CreateItem(0)
         mail.To = "; ".join(recipients)
         copy_recipients = _email_recipients(config.get("cc") or config.get("copy_recipients"))
@@ -6888,7 +6932,14 @@ def _execute_send_email_outlook_com(
             mail.Body = body
         for attachment in _email_attachments(config.get("attachments")):
             mail.Attachments.Add(str(attachment))
-        mail.Send()
+        try:
+            mail.Send()
+        except Exception as exc:
+            raise EmailSubmissionUncertain(
+                f"Outlook clásico no confirmó el envío: {exc}. Revisa Elementos enviados antes de reintentar."
+            ) from exc
+    except (OutlookClassicUnavailable, EmailSubmissionUncertain):
+        raise
     except Exception as exc:
         ctx.log("stderr", f"[dagflow] Outlook COM no pudo enviar el correo: {exc}")
         return 1
@@ -6934,13 +6985,20 @@ def _execute_send_email_tulki(ctx: ExecutionContext, config: dict[str, Any], rec
     )
     pythoncom_module = _co_initialize_for_windows(ctx, "Tulki Outlook")
     try:
-        OutlookManager().send_mail(**kwargs)
-    except Exception as exc:
-        ctx.log("stderr", f"[dagflow] Tulki OutlookManager.send_mail falló: {exc}")
-        if sys.platform.startswith("win"):
-            ctx.log("system", "[dagflow] Probando fallback con Outlook COM de Windows ...")
+        try:
+            manager = OutlookManager()
+        except Exception as exc:
+            ctx.log("system", f"[dagflow] Tulki no pudo abrir Outlook: {exc}")
             return _execute_send_email_outlook_com(ctx, config, recipients, subject, body)
-        return 1
+        try:
+            manager.send_mail(**kwargs)
+        except Exception as exc:
+            # Tulki can raise after submission. Resending by COM or Graph could
+            # deliver the same message twice.
+            raise EmailSubmissionUncertain(
+                f"Tulki no confirmó el envío: {exc}. Revisa Elementos enviados antes de reintentar. "
+                "Para el nuevo Outlook usa Microsoft Graph."
+            ) from exc
     finally:
         _co_uninitialize(pythoncom_module)
 
@@ -6986,29 +7044,55 @@ def _execute_send_email(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("stderr", "[dagflow] Send Email requiere cuerpo del mensaje")
         return 1
 
-    configured_engine = str(config.get("mail_engine") or "tulki").strip().lower()
-    if configured_engine == "tulki":
-        return _execute_send_email_tulki(ctx, normalized_config, recipients, subject, body)
+    engine = str(config.get("mail_engine") or "auto").strip().lower()
+    graph_only = engine in {"graph", "microsoft_graph"}
+    classic_only = engine == "classic"
+    # Old nodes were saved as 'tulki'. Keep their local path first. Only a
+    # definitive failure opening Classic Outlook can switch the transport.
+    if not graph_only:
+        try:
+            return _execute_send_email_tulki(ctx, normalized_config, recipients, subject, body)
+        except OutlookClassicUnavailable as exc:
+            ctx.log("system", f"[dagflow] {exc}")
+            if classic_only:
+                ctx.log("stderr", "[dagflow] Selecciona Microsoft Graph en Send Email para usar el nuevo Outlook.")
+                return 1
 
     connection_id = config.get("connection_id")
-    if configured_engine in {"graph", "microsoft_graph"} and connection_id:
-        node.config = normalized_config
-        return _execute_send_email_graph(ctx, node, int(connection_id))
-
-    if configured_engine in {"graph", "microsoft_graph", "auto"}:
-        conn = _default_outlook_connection(ctx)
-        if conn:
-            node.config = normalized_config
-            return _execute_send_email_graph(ctx, node, conn.id)
-
-    return _execute_send_email_tulki(ctx, normalized_config, recipients, subject, body)
+    if connection_id in (None, ""):
+        if graph_only:
+            conn = _default_outlook_connection(ctx)
+        else:
+            # An automatic migration must not pick an arbitrary sender. Only
+            # use a single connection that the workflow owner configured.
+            owner_id = _workflow_owner_id(ctx)
+            choices = ctx.db.scalars(
+                select(IntegrationConnection)
+                .where(IntegrationConnection.provider == IntegrationProvider.MICROSOFT_OUTLOOK)
+                .where(IntegrationConnection.is_active.is_(True))
+                .where(IntegrationConnection.owner_id == owner_id)
+                .limit(2)
+            ).all() if owner_id is not None else []
+            conn = choices[0] if len(choices) == 1 else None
+        if conn is None:
+            ctx.log("stderr", "[dagflow] Send Email necesita una conexión Microsoft Graph para el nuevo Outlook. "
+                    "Crea y prueba la conexión en Conexiones y selecciónala en el nodo.")
+            return 1
+        connection_id = conn.id
+    try:
+        connection_id = int(connection_id)
+    except (TypeError, ValueError):
+        ctx.log("stderr", "[dagflow] Selecciona una conexión Microsoft Graph válida en Send Email.")
+        return 1
+    node.config = normalized_config
+    return _execute_send_email_graph(ctx, node, connection_id)
 
 
 def _execute_send_email_graph(ctx: ExecutionContext, node: Node, connection_id: int) -> int:
     config = node.config or {}
     conn = ctx.db.get(IntegrationConnection, connection_id)
-    if not conn or not conn.is_active:
-        ctx.log("stderr", f"[dagflow] Outlook connection id={connection_id} not found or inactive")
+    if not conn or not conn.is_active or conn.owner_id not in {None, _workflow_owner_id(ctx)}:
+        ctx.log("stderr", f"[dagflow] La conexión Outlook {connection_id} está inactiva o no está disponible para este flujo.")
         return 1
     if conn.provider != IntegrationProvider.MICROSOFT_OUTLOOK:
         ctx.log("stderr", "[dagflow] send_email connection must be microsoft_outlook")
@@ -7025,10 +7109,14 @@ def _execute_send_email_graph(ctx: ExecutionContext, node: Node, connection_id: 
         ctx.log("stderr", "[dagflow] send_email requires recipients")
         return 1
 
-    mailbox = config.get("mailbox") or config.get("from") or conn.default_mailbox
+    mailbox = str(conn.default_mailbox or "").strip()
+    sender = str(config.get("sender") or config.get("from") or config.get("mailbox") or "").strip()
+    if not mailbox or (sender and sender.casefold() != mailbox.casefold()):
+        ctx.log("stderr", "[dagflow] El remitente debe coincidir con el buzón autorizado en la conexión Microsoft Graph.")
+        return 1
     subject = config.get("subject") or "(sin asunto)"
     body = config.get("body") or ""
-    html = bool(config.get("html"))
+    html = bool(config.get("html", True))
     attachments = _email_attachment_paths(ctx, config, email_node_key=node.node_key)
     all_recipients = recipients + copy_recipients + hidden_recipients
     if not _email_attachments_allowed_for_recipients(ctx, all_recipients, attachments):
@@ -7054,9 +7142,11 @@ def _execute_send_email_graph(ctx: ExecutionContext, node: Node, connection_id: 
             html=html,
             attachments=attachments,
         )
-    except MicrosoftGraphError as exc:
-        ctx.log("stderr", f"[dagflow] Microsoft Graph send failed: {exc}")
+    except MicrosoftGraphSubmissionUncertain as exc:
+        raise EmailSubmissionUncertain(str(exc)) from exc
+    except (RuntimeError, OSError) as exc:
+        ctx.log("stderr", f"[dagflow] Microsoft Graph no pudo confirmar el envío: {exc}")
         return 1
 
-    ctx.log("stdout", f"[dagflow] Correo enviado via Outlook Graph -> {', '.join(recipients)}")
+    ctx.log("stdout", f"[dagflow] Microsoft Graph aceptó el correo -> {', '.join(recipients)}")
     return 0

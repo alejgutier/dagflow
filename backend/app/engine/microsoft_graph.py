@@ -18,6 +18,16 @@ class MicrosoftGraphError(RuntimeError):
     pass
 
 
+class MicrosoftGraphSubmissionUncertain(MicrosoftGraphError):
+    """Graph may have accepted sendMail; automatically submitting again is unsafe."""
+
+
+# Graph write requests are limited to 4 MB. Direct Outlook attachments must be
+# smaller than 3 MB; larger files need a draft and an upload session.
+_GRAPH_JSON_REQUEST_LIMIT_BYTES = 4_000_000
+_GRAPH_DIRECT_ATTACHMENT_LIMIT_BYTES = 3_000_000
+
+
 @dataclass
 class OutlookMessage:
     id: str
@@ -63,13 +73,32 @@ class MicrosoftGraphClient:
     def _file_attachment_payload(self, path_value: str) -> dict[str, Any]:
         path = Path(path_value).expanduser()
         if not path.is_file():
-            raise MicrosoftGraphError(f"Attachment file not found: {path}")
+            raise MicrosoftGraphError(f"No se encontró el archivo adjunto: {path}")
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise MicrosoftGraphError(f"No se pudo consultar el archivo adjunto {path}: {exc}") from exc
+        if size >= _GRAPH_DIRECT_ATTACHMENT_LIMIT_BYTES:
+            raise MicrosoftGraphError(
+                f"El adjunto {path.name} ocupa {size} bytes. Microsoft Graph requiere "
+                "archivos menores de 3 MB para este envío directo; reduce el archivo "
+                "o compártelo mediante un enlace."
+            )
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise MicrosoftGraphError(f"No se pudo leer el archivo adjunto {path}: {exc}") from exc
+        if len(content) >= _GRAPH_DIRECT_ATTACHMENT_LIMIT_BYTES:
+            raise MicrosoftGraphError(
+                f"El adjunto {path.name} cambió mientras se preparaba el correo y "
+                "ahora supera el límite de 3 MB para el envío directo."
+            )
         content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         return {
             "@odata.type": "#microsoft.graph.fileAttachment",
             "name": path.name,
             "contentType": content_type,
-            "contentBytes": base64.b64encode(path.read_bytes()).decode("ascii"),
+            "contentBytes": base64.b64encode(content).decode("ascii"),
         }
 
     def _graph_request(
@@ -92,6 +121,7 @@ class MicrosoftGraphClient:
         token: Optional[str] = None,
         form: bool = False,
     ) -> Any:
+        sending_mail = method == "POST" and url.startswith("https://graph.microsoft.com/") and url.endswith("/sendMail")
         headers = {"Accept": "application/json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -102,15 +132,42 @@ class MicrosoftGraphClient:
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
+                if sending_mail:
+                    if resp.status == 202:
+                        return {}
+                    raise MicrosoftGraphSubmissionUncertain(
+                        f"Microsoft Graph no confirmó la aceptación del correo (HTTP {resp.status}). "
+                        "Revisa Elementos enviados antes de intentar enviarlo de nuevo."
+                    )
                 raw = resp.read()
                 if not raw:
                     return {}
                 return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise MicrosoftGraphError(f"Microsoft Graph HTTP {exc.code}: {detail}") from exc
-        except urllib.error.URLError as exc:
-            raise MicrosoftGraphError(f"Microsoft Graph connection failed: {exc}") from exc
+            if sending_mail and 500 <= exc.code < 600:
+                raise MicrosoftGraphSubmissionUncertain(
+                    f"Microsoft Graph respondió HTTP {exc.code} durante el envío. "
+                    "El correo podría haberse aceptado: revisa Elementos enviados "
+                    "antes de intentar enviarlo de nuevo."
+                ) from exc
+            hints = {
+                400: "Revisa el buzón emisor, los destinatarios y el contenido del mensaje.",
+                401: "Verifica las credenciales de la conexión Microsoft Graph.",
+                403: "Verifica el consentimiento Mail.Send y el acceso al buzón emisor.",
+                404: "Verifica que el buzón emisor exista y sea accesible.",
+                413: "Reduce el texto o los adjuntos del correo; la solicitud excede el límite de Graph.",
+                429: "Graph limitó las solicitudes; espera antes de un nuevo intento.",
+            }
+            hint = hints.get(exc.code, "Revisa la configuración de Microsoft Graph.")
+            raise MicrosoftGraphError(f"Microsoft Graph HTTP {exc.code}. {hint}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if sending_mail:
+                raise MicrosoftGraphSubmissionUncertain(
+                    "Se perdió la confirmación de Microsoft Graph durante el envío. "
+                    "El correo podría haberse aceptado: revisa Elementos enviados "
+                    "antes de intentar enviarlo de nuevo."
+                ) from exc
+            raise MicrosoftGraphError(f"No se pudo conectar a Microsoft Graph: {exc}") from exc
 
     def send_mail(
         self,
@@ -124,7 +181,10 @@ class MicrosoftGraphClient:
         html: bool = False,
         attachments: Optional[list[str]] = None,
     ) -> None:
-        mailbox_id = urllib.parse.quote(mailbox or self.connection.default_mailbox, safe="")
+        sender_mailbox = str(mailbox or self.connection.default_mailbox or "").strip()
+        if not sender_mailbox:
+            raise MicrosoftGraphError("Selecciona un buzón emisor para Microsoft Graph antes de enviar.")
+        mailbox_id = urllib.parse.quote(sender_mailbox, safe="")
         message = {
             "subject": subject,
             "body": {
@@ -152,6 +212,12 @@ class MicrosoftGraphClient:
         if attachment_payloads:
             message["attachments"] = attachment_payloads
         payload = {"message": message, "saveToSentItems": True}
+        request_size = len(json.dumps(payload).encode("utf-8"))
+        if request_size > _GRAPH_JSON_REQUEST_LIMIT_BYTES:
+            raise MicrosoftGraphError(
+                f"El correo genera una solicitud JSON de {request_size} bytes y supera "
+                "el límite de 4 MB de Microsoft Graph. Reduce el texto o los adjuntos."
+            )
         self._graph_request(
             f"/users/{mailbox_id}/sendMail",
             method="POST",

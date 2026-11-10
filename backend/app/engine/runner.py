@@ -93,6 +93,7 @@ from ..services.xcom import (
 )
 from .executors import (
     CANCELLED_RETURN_CODE,
+    EmailSubmissionUncertain,
     ExecutionContext,
     SENSOR_BOTH_RETURN_CODE,
     SENSOR_DISABLED_RETURN_CODE,
@@ -4269,7 +4270,7 @@ def _execute_node_in_worker(
                     last_error = None
                 except Exception as exc:
                     return_code = -1
-                    non_retryable_failure = isinstance(exc, PythonProjectRecoveryBlocked)
+                    non_retryable_failure = isinstance(exc, (PythonProjectRecoveryBlocked, EmailSubmissionUncertain))
                     last_error = f"{type(exc).__name__}: {exc}"
                     log("stderr", f"[dagflow] {last_error}")
 
@@ -4293,7 +4294,9 @@ def _execute_node_in_worker(
                 if non_retryable_failure:
                     log(
                         "system",
-                        "[dagflow] El reintento se detuvo porque no existe un checkpoint interno seguro.",
+                        "[dagflow] Reintento bloqueado: verifica Elementos enviados para evitar duplicados."
+                        if node.type == NodeType.SEND_EMAIL
+                        else "[dagflow] El reintento se detuvo porque no existe un checkpoint interno seguro.",
                     )
                     break
                 if local_attempt > max_retries or cancel_event.is_set():

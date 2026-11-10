@@ -20,6 +20,8 @@ from ..engine.execution_policy import (
     summarize_impala_explain,
 )
 from ..engine.microsoft_graph import MicrosoftGraphClient, MicrosoftGraphError
+from ..models.integration_connection import IntegrationProvider
+from ..models.secret import Secret
 from ..models.user import User
 from ..services import odbc_runner
 from ..services.local_resource_policy import (
@@ -292,6 +294,62 @@ def _connection_client_secret(db: Session, conn, owner_id: int) -> str:
     return conn.client_secret
 
 
+_MAILBOX_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+_ENTRA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*$")
+
+
+def _validated_outlook_fields(
+    db: Session,
+    *,
+    owner_id: int,
+    name: str | None,
+    tenant_id: str | None,
+    client_id: str | None,
+    default_mailbox: str | None,
+    config: dict,
+    existing_secret: str | None = None,
+) -> dict[str, str | int | None]:
+    """Validate Graph metadata and a user-owned Vault reference without decrypting it."""
+    fields = {
+        "name": str(name or "").strip(),
+        "tenant_id": str(tenant_id or "").strip(),
+        "client_id": str(client_id or "").strip(),
+        "default_mailbox": str(default_mailbox or "").strip(),
+    }
+    for field, label in (
+        ("name", "nombre"),
+        ("tenant_id", "tenant ID"),
+        ("client_id", "client ID"),
+        ("default_mailbox", "buzón predeterminado"),
+    ):
+        if not fields[field]:
+            raise HTTPException(status_code=400, detail=f"Indica el {label} de Microsoft Outlook.")
+    for field, label in (("tenant_id", "tenant ID"), ("client_id", "client ID")):
+        if len(fields[field]) > 255 or not _ENTRA_ID_RE.fullmatch(fields[field]):
+            raise HTTPException(status_code=400, detail=f"El {label} de Microsoft Outlook no tiene un formato válido.")
+    if not _MAILBOX_RE.fullmatch(fields["default_mailbox"]):
+        raise HTTPException(status_code=400, detail="El buzón predeterminado debe ser una dirección de correo válida.")
+    raw_secret_id = config.get("client_secret_secret_id")
+    if raw_secret_id in (None, ""):
+        if not existing_secret or existing_secret == "-vault-":
+            raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda para Microsoft Graph.")
+        return {**fields, "client_secret_secret_id": None}
+    if isinstance(raw_secret_id, bool):
+        raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda válido.")
+    try:
+        secret_id = int(raw_secret_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda válido.")
+    if secret_id <= 0 or str(raw_secret_id).strip() != str(secret_id):
+        raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda válido.")
+    secret = db.get(Secret, secret_id)
+    if not secret or secret.owner_id != owner_id:
+        raise HTTPException(status_code=404, detail="El secreto de Bóveda no pertenece a tu cuenta.")
+    if not secret.is_active:
+        raise HTTPException(status_code=400, detail="El secreto de Bóveda seleccionado está inactivo.")
+    return {**fields, "client_secret_secret_id": secret_id}
+
+
 def _run_health_check(
     conn,
     *,
@@ -363,12 +421,23 @@ def create_connection(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    if payload.provider.value != "impala_odbc":
-        raise HTTPException(
-            status_code=400,
-            detail="Este tipo de conexión fue retirado. Crea conexiones Impala ODBC para nodos corporativos actuales.",
+    if payload.provider == IntegrationProvider.MICROSOFT_OUTLOOK:
+        if payload.client_secret:
+            raise HTTPException(status_code=400, detail="Guarda el client secret en Bóveda y selecciona ese secreto.")
+        validated = _validated_outlook_fields(
+            db,
+            owner_id=user.id,
+            name=payload.name,
+            tenant_id=payload.tenant_id,
+            client_id=payload.client_id,
+            default_mailbox=payload.default_mailbox,
+            config=payload.config or {},
         )
-    if payload.provider.value == "impala_odbc":
+        payload = payload.model_copy(update={
+            **{key: validated[key] for key in ("name", "tenant_id", "client_id", "default_mailbox")},
+            "config": {"client_secret_secret_id": validated["client_secret_secret_id"]},
+        })
+    else:
         dsn = str((payload.config or {}).get("dsn") or payload.tenant_id or payload.name or "").strip()
         if not dsn:
             raise HTTPException(
@@ -400,6 +469,28 @@ def update_connection(
     conn = crud_connections.get_connection(db, connection_id, owner_id=user.id)
     if not conn:
         raise HTTPException(status_code=404, detail="Connection not found")
+    if conn.provider == IntegrationProvider.MICROSOFT_OUTLOOK:
+        if payload.client_secret:
+            raise HTTPException(status_code=400, detail="Guarda el client secret en Bóveda y selecciona ese secreto.")
+        config = {**(conn.config or {}), **(payload.config or {})}
+        validated = _validated_outlook_fields(
+            db,
+            owner_id=user.id,
+            name=payload.name if payload.name is not None else conn.name,
+            tenant_id=payload.tenant_id if payload.tenant_id is not None else conn.tenant_id,
+            client_id=payload.client_id if payload.client_id is not None else conn.client_id,
+            default_mailbox=payload.default_mailbox if payload.default_mailbox is not None else conn.default_mailbox,
+            config=config,
+            existing_secret=conn.client_secret,
+        )
+        update_data = payload.model_dump(exclude_unset=True)
+        for key in ("name", "tenant_id", "client_id", "default_mailbox"):
+            if key in update_data:
+                update_data[key] = validated[key]
+        if payload.config is not None:
+            update_data["config"] = {"client_secret_secret_id": validated["client_secret_secret_id"]}
+        update_data.pop("client_secret", None)
+        payload = IntegrationConnectionUpdate.model_validate(update_data)
     return crud_connections.update_connection(db, conn, payload)
 
 
@@ -422,11 +513,7 @@ def health_check_all(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    connections = [
-        conn
-        for conn in crud_connections.list_connections(db, owner_id=user.id)
-        if conn.provider.value == "impala_odbc"
-    ]
+    connections = crud_connections.list_connections(db, owner_id=user.id)
     server_local_allowed = can_use_server_local_resources(user, request)
     results = [
         _run_health_check(
