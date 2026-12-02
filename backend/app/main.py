@@ -95,7 +95,7 @@ app.add_middleware(
     allow_origin_regex=settings.cors_origin_regex,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Origin", "X-Requested-With", "X-Dagflow-Import-Azure-Pat"],
     expose_headers=["Content-Disposition", "Server-Timing", "X-Dagflow-Duration-Ms"],
     max_age=600,
 )
@@ -108,6 +108,10 @@ async def api_timing(request: Request, call_next):
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - started) * 1000
     if request.url.path.startswith("/api/"):
+        # Application queries manage their own versioned caches. HTTP proxies
+        # and browser caches must not silently replay mutable execution state.
+        response.headers["Cache-Control"] = "no-store, private, max-age=0"
+        response.headers["Pragma"] = "no-cache"
         api_performance_collector.record(request.method, request.url.path, elapsed_ms)
         duration = f"{elapsed_ms:.1f}"
         response.headers["X-Dagflow-Duration-Ms"] = duration

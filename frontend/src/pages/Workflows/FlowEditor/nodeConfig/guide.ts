@@ -59,6 +59,7 @@ export function guideRequiredItems(
   sensorType: string,
   sensorIngestionMode: string,
   tr: (es: string, en: string) => string,
+  projectEntryPoint?: string | null,
 ) {
   const item = (labelEs: string, labelEn: string, complete: boolean) => ({
     label: tr(labelEs, labelEn),
@@ -70,7 +71,7 @@ export function guideRequiredItems(
         item("Proyecto", "Project", Boolean(config.project_id)),
         ...(config.execution_mode === "file"
           ? [item("Archivo principal .py", "Main .py file", guideHasText(config.main_file))]
-          : []),
+          : [item("Punto de entrada del proyecto", "Project entry point", guideHasText(projectEntryPoint))]),
       ];
     case "python_script":
       return [item("Script .py activo", "Active .py script", guideHasScriptPath(config))];

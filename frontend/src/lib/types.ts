@@ -94,6 +94,25 @@ export interface ProjectPrepareResult {
 
 export type DagflowProjectResourceKind = "project" | "connection" | "secret";
 
+export type WorkflowExportExclusions = Record<string, string[]>;
+
+export interface WorkflowExportFileEntry {
+  path: string;
+  name: string;
+  kind: "directory" | "file";
+  bytes: number | null;
+  automatic: boolean;
+}
+
+export interface WorkflowExportFiles {
+  projects: {
+    id: number;
+    name: string;
+    source: ProjectSource;
+    entries: WorkflowExportFileEntry[];
+  }[];
+}
+
 export interface DagflowProjectResourceOption {
   id: number;
   name: string;
@@ -109,7 +128,8 @@ export interface DagflowProjectResourceRequirement {
   provider: string | null;
   required_by: string[];
   resolved_id: number | null;
-  status: "resolved" | "pending";
+  status: "resolved" | "pending" | "included";
+  can_restore?: boolean;
   options: DagflowProjectResourceOption[];
 }
 
@@ -737,6 +757,7 @@ export interface CanvasNoteIn {
 
 export interface Workflow {
   id: number;
+  graph_revision?: number;
   owner_id: number | null;
   name: string;
   description: string | null;
@@ -790,12 +811,14 @@ export interface WorkflowDetail extends Workflow {
   nodes: NodeRead[];
   edges: EdgeRead[];
   canvas_notes: CanvasNoteIn[];
+  azure_source_warnings?: string[];
 }
 
 export type WorkflowSensorStatus = "active" | "waiting" | "checking" | "paused" | "error";
 
 export interface WorkflowSensor {
   workflow_id: number;
+  graph_revision?: number;
   node_key: string;
   name: string;
   status: WorkflowSensorStatus;
@@ -809,6 +832,7 @@ export interface WorkflowSensor {
 
 export interface WorkflowSensorSummary {
   workflow_id: number;
+  graph_revision?: number;
   total: number;
   active: number;
   paused: number;
@@ -1329,6 +1353,25 @@ export interface NodeExecution {
 export interface ExecutionDetail extends Execution {
   node_executions: NodeExecution[];
   approval_requests?: ApprovalRequest[];
+}
+
+export interface ExecutionCanvasNode {
+  node_key: string;
+  name: string;
+  type: NodeType | null;
+  position_x: number;
+  position_y: number;
+  run: NodeExecution | null;
+  decision: "true" | "false" | "approved" | "rejected" | null;
+  failure: { category: string; action: string } | null;
+}
+
+export interface ExecutionCanvas extends Pick<Execution,
+  "id" | "workflow_id" | "status" | "created_at" | "started_at" | "finished_at" | "error_message"
+> {
+  graph_source: "execution" | "version" | "unavailable";
+  nodes: ExecutionCanvasNode[];
+  edges: (Omit<EdgeIn, "label"> & { route: "used" | "unused" | "unknown" })[];
 }
 
 export interface ApprovalRequest {

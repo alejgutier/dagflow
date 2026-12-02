@@ -211,7 +211,7 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
       ...cleaned,
       config: {
         mode,
-        branch_count: Math.max(2, Math.min(3, Math.trunc(Number(cleaned.config.branch_count ?? 2) || 2))),
+        branch_count: Math.max(2, Math.min(5, Math.trunc(Number(cleaned.config.branch_count ?? 2) || 2))),
         completion_policy:
           mode === "join" && String(cleaned.config.completion_policy ?? "all_success") === "all_done"
             ? "all_done"

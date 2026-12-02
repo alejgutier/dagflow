@@ -24,6 +24,7 @@ class Workflow(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     parameters: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     canvas_notes: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    graph_revision: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     # Workflow-level exact recovery is opt-in.  The JSON value is validated at
     # the API/service boundary and copied into every recovery chain so later
     # edits cannot change a recovery that is already in flight.

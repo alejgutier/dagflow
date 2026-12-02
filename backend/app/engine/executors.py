@@ -38,6 +38,7 @@ from ..models.execution import Execution, ExecutionLog, ExecutionStatus, NodeExe
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..models.node import Node, NodeType, coerce_node_type, node_type_value
 from ..models.project import Project
+from .project_environment import is_other_venv_path, is_python_launcher, read_requirements, resolve_venv, venv_python
 from ..models.workflow import Workflow
 from ..services.cml import (
     extract_response_id,
@@ -52,6 +53,7 @@ from ..services import atlas_yaml as atlas_yaml_service
 from ..services import odbc_runner
 from ..services import project_orchestrator as project_orchestrator_service
 from ..services.secret_resolver import resolve_secret_for_owner
+from ..services.python_project_diagnostics import assert_prepared_environment
 from ..services.runtime_security import (
     RuntimeSecurityError,
     ensure_email_attachment_allowed,
@@ -615,7 +617,7 @@ def _execute_sensor_control(ctx: ExecutionContext, node: Node) -> int:
 def _execute_flow_control(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     mode = "split" if str(config.get("mode") or "join").strip().lower() == "split" else "join"
-    branch_count = max(2, min(3, _positive_int(config.get("branch_count"), 2)))
+    branch_count = max(2, min(5, _positive_int(config.get("branch_count"), 2)))
     _emit_xcom(ctx, "flow_control_mode", mode)
     _emit_xcom(ctx, "flow_control_branch_count", branch_count)
     ctx.log(
@@ -1192,11 +1194,20 @@ def _run_impala_result_query(
     return result.first_column, "ok"
 
 
+def _current_node_connection(ctx: ExecutionContext, connection_id: int) -> IntegrationConnection | None:
+    connection = ctx.db.get(IntegrationConnection, connection_id, populate_existing=True)
+    if connection is not None:
+        owner_id = getattr(connection, "owner_id", None)
+        if owner_id is not None and owner_id != _workflow_owner_id(ctx):
+            return None
+    return connection
+
+
 def _query_lz_sensor_dsn(ctx: ExecutionContext, config: dict) -> str:
     connection_id = config.get("connection_id")
     if not connection_id:
         raise RuntimeError("sensor query_lz_ingestion requires config.connection_id")
-    conn = ctx.db.get(IntegrationConnection, int(connection_id))
+    conn = _current_node_connection(ctx, int(connection_id))
     if not conn or not conn.is_active:
         raise RuntimeError(f"Impala ODBC connection id={connection_id} not found or inactive")
     if conn.provider != IntegrationProvider.IMPALA_ODBC:
@@ -3526,7 +3537,7 @@ def _execute_query_lz(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("stderr", f"[dagflow] {validation_error}")
         return 1
 
-    conn = ctx.db.get(IntegrationConnection, int(connection_id))
+    conn = _current_node_connection(ctx, int(connection_id))
     if not conn or not conn.is_active:
         ctx.log("stderr", f"[dagflow] Impala ODBC connection id={connection_id} not found or inactive")
         return 1
@@ -3656,7 +3667,7 @@ def _execute_table_ingestion_stats(ctx: ExecutionContext, node: Node) -> int:
     if not tables:
         raise RuntimeError("table_ingestion_stats requires at least one table")
 
-    conn = ctx.db.get(IntegrationConnection, int(connection_id))
+    conn = _current_node_connection(ctx, int(connection_id))
     if not conn or not conn.is_active:
         raise RuntimeError(f"Impala ODBC connection id={connection_id} not found or inactive")
     if conn.provider != IntegrationProvider.IMPALA_ODBC:
@@ -3883,7 +3894,7 @@ def _sparky_partition(value: Any) -> list[str] | None:
 def _sparky_dsn_for_connection(ctx: ExecutionContext, connection_id: Any) -> str:
     if not connection_id:
         raise RuntimeError("Sparky requires config.connection_id")
-    conn = ctx.db.get(IntegrationConnection, int(connection_id))
+    conn = _current_node_connection(ctx, int(connection_id))
     if not conn or not conn.is_active:
         raise RuntimeError(f"Sparky connection id={connection_id} not found or inactive")
     if conn.provider != IntegrationProvider.IMPALA_ODBC:
@@ -4204,7 +4215,7 @@ def _parse_harbor_partitions(config: dict[str, Any]) -> tuple[Any | None, str]:
 def _harbor_dsn_for_connection(ctx: ExecutionContext, connection_id: Any, label: str) -> str:
     if not connection_id:
         raise RuntimeError(f"Harbor requires {label} DSN connection")
-    conn = ctx.db.get(IntegrationConnection, int(connection_id))
+    conn = _current_node_connection(ctx, int(connection_id))
     if not conn or not conn.is_active:
         raise RuntimeError(f"Harbor {label} connection id={connection_id} not found or inactive")
     if conn.provider != IntegrationProvider.IMPALA_ODBC:
@@ -4783,9 +4794,7 @@ def _validate_executable_available(executable: str, *, label: str) -> str:
 
 
 def _project_venv_python(venv_dir: Path) -> Path:
-    if os.name == "nt":
-        return venv_dir / "Scripts" / "python.exe"
-    return venv_dir / "bin" / "python"
+    return venv_python(venv_dir)
 
 
 def _executable_candidate_names(name: str) -> list[str]:
@@ -4855,7 +4864,10 @@ def _project_venv_create_commands(base_python: str, venv_dir: Path) -> list[list
     commands: list[list[str]] = []
     virtualenv_bin = shutil.which("virtualenv")
     if virtualenv_bin:
-        commands.append([virtualenv_bin, venv_target])
+        # The standalone command may belong to a different Python. Honor the
+        # selected base interpreter rather than silently creating another one.
+        if base_python and _external_python_candidate_is_safe(base_python):
+            commands.append([virtualenv_bin, "--python", base_python, venv_target])
 
     if base_python and _external_python_candidate_is_safe(base_python):
         commands.append([base_python, "-m", "virtualenv", venv_target])
@@ -4916,16 +4928,7 @@ def _python_operation_runtime_source_text() -> str:
 
 
 def _resolve_project_venv_dir(workdir: Path, configured_venv_path: str | None) -> tuple[Path, bool]:
-    raw = str(configured_venv_path or "").strip()
-    if not raw:
-        return workdir / "venv", False
-    candidate = Path(raw).expanduser()
-    if not candidate.is_absolute():
-        candidate = workdir / candidate
-    try:
-        return candidate.resolve(), True
-    except OSError:
-        return candidate, True
+    return resolve_venv(workdir, configured_venv_path)
 
 
 def _ensure_project_venv(
@@ -4940,7 +4943,7 @@ def _ensure_project_venv(
         configured_venv_path,
     )
     venv_python = _project_venv_python(venv_dir)
-    if venv_python.exists():
+    if venv_python.is_file():
         if explicit_venv:
             ctx.log("system", f"[dagflow] Ambiente virtual externo listo: {venv_dir}")
         else:
@@ -5050,6 +5053,11 @@ def _project_environment_fingerprint(venv_dir: Path, python: Path | str) -> str:
         candidates.append(venv_dir / "Lib" / "site-packages")
     else:
         candidates.extend(sorted((venv_dir / "lib").glob("python*/site-packages")))
+    # Replacing METADATA inside an existing dist-info directory does not change
+    # the parent site-packages mtime. Detect that repair/update as well.
+    for site_packages in list(candidates[2:]):
+        for distribution in sorted(site_packages.glob("*.dist-info")):
+            candidates.extend(distribution / name for name in ("METADATA", "direct_url.json"))
     for candidate in candidates:
         digest.update(_normalized_runtime_path(candidate).encode("utf-8"))
         try:
@@ -5216,10 +5224,12 @@ def _install_project_requirements(
         raise RuntimeError("Project install_requirements_policy must be always, first_run or missing_only")
 
     state_path = _requirements_state_file(venv_dir, int(project.id))
-    req_hash = _file_sha256(req)
+    requirements_manifest = read_requirements(req)
+    req_hash = requirements_manifest.fingerprint
     state = _read_json_state(state_path)
     manifest_matches = (
-        state.get("requirements_sha256") == req_hash
+        requirements_manifest.cacheable
+        and state.get("requirements_sha256") == req_hash
         and state.get("python") == python
         and bool(state.get("upgrade_requirements"))
         == bool(getattr(project, "upgrade_requirements", False))
@@ -5658,16 +5668,19 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
     if not project_id:
         raise RuntimeError("python_project node requires config.project_id")
 
-    project = ctx.db.get(Project, int(project_id))
-    if not project:
+    project = ctx.db.get(Project, int(project_id), populate_existing=True)
+    if not project or (getattr(project, "owner_id", None) is not None and project.owner_id != _workflow_owner_id(ctx)):
         raise RuntimeError(f"Project id={project_id} not found")
 
     execution_mode = str(config.get("execution_mode") or "project")
     if execution_mode not in {"project", "file"}:
         raise RuntimeError("Modo de ejecución de Python Project no válido.")
     direct_file = execution_mode == "file"
-    if not direct_file and not project.entry_point:
-        raise RuntimeError(f"Project '{project.name}' has no entry_point configured")
+    if not direct_file and not str(project.entry_point or "").strip():
+        raise RuntimeError(
+            f"El proyecto '{project.name}' necesita un punto de entrada para la ejecución orquestada. "
+            "Configúralo en Proyectos o selecciona un archivo principal .py en el nodo."
+        )
 
     execution_id = getattr(ctx, "execution_id", None)
     execution = ctx.db.get(Execution, execution_id) if execution_id is not None else None
@@ -5776,7 +5789,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
         )
         managed_venv_ready = (
             not explicit_venv_configured
-            and _project_venv_python(resolved_venv_dir).exists()
+            and _project_venv_python(resolved_venv_dir).is_file()
         )
         base_python = (
             ""
@@ -5828,6 +5841,15 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             if rc != 0:
                 return rc
 
+        python_version = assert_prepared_environment(
+            workdir=workdir,
+            python=python,
+            venv_dir=venv_dir,
+            fingerprint=_project_environment_fingerprint(venv_dir, python),
+            include_package=not direct_file or bool(config.get("install_project_package")),
+        )
+        ctx.log("system", f"[dagflow] Python {python_version} verificado: {python}. Entorno: {venv_dir}")
+
     ctx.log(
         "system",
         f"[dagflow] Runtime Python preparado en {time.time() - preparation_requested_at:.2f}s.",
@@ -5841,7 +5863,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
         if ctx.cancel_event.is_set():
             return 130
 
-        run_env = _python_project_env(runtime_workdir, python)
+        run_env = _python_project_env(runtime_workdir, python, explicit_venv=venv_dir if explicit_venv else None)
         operation_runtime_dir = Path(tempfile.mkdtemp(prefix="dagflow-python-operation-"))
         (operation_runtime_dir / "dagflow_recovery.py").write_text(
             _python_operation_runtime_source_text(),
@@ -5903,6 +5925,8 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 entrypoint_parts = shlex.split(project.entry_point, posix=os.name != "nt")
                 if not entrypoint_parts:
                     raise RuntimeError(f"Project '{project.name}' has an empty entry_point")
+                if explicit_venv and is_python_launcher(entrypoint_parts[0]):
+                    entrypoint_parts[0] = python
                 executable = Path(entrypoint_parts[0])
                 if not executable.is_absolute():
                     local_executable = runtime_workdir / executable
@@ -5927,6 +5951,11 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                         python,
                         run_env,
                     )
+                    if explicit_venv and is_other_venv_path(resolved_entrypoint, runtime_workdir, venv_dir):
+                        raise RuntimeError(
+                            "El punto de entrada pertenece a otro ambiente virtual. "
+                            f"Usa un comando instalado en el entorno configurado: {venv_dir}"
+                        )
                     if resolved_entrypoint != entrypoint_parts[0]:
                         ctx.log("system", f"[dagflow] Resolved project entrypoint: {resolved_entrypoint}")
                     entrypoint_parts[0] = resolved_entrypoint
@@ -6064,13 +6093,23 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
             shutil.rmtree(operation_runtime_dir, ignore_errors=True)
 
 
-def _python_project_env(workdir: Path, python_executable: Optional[str] = None) -> dict[str, str]:
+def _python_project_env(
+    workdir: Path,
+    python_executable: Optional[str] = None,
+    *,
+    explicit_venv: Path | None = None,
+) -> dict[str, str]:
     pythonpath = [str(workdir)]
     src = workdir / "src"
     if src.exists():
         pythonpath.insert(0, str(src))
     existing = os.environ.get("PYTHONPATH")
-    if existing:
+    if explicit_venv:
+        pythonpath.extend(
+            path for path in (existing or "").split(os.pathsep)
+            if path and not is_other_venv_path(path, workdir, explicit_venv)
+        )
+    elif existing:
         pythonpath.append(existing)
 
     env = {
@@ -6079,6 +6118,19 @@ def _python_project_env(workdir: Path, python_executable: Optional[str] = None) 
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8:replace",
     }
+    if explicit_venv:
+        runtime_bin = str(venv_python(explicit_venv).parent)
+        path_entries = [runtime_bin]
+        path_entries.extend(
+            path for path in os.environ.get("PATH", "").split(os.pathsep)
+            if path and not is_other_venv_path(path, workdir, explicit_venv)
+        )
+        env.update({
+            "PATH": os.pathsep.join(dict.fromkeys(path_entries)),
+            "VIRTUAL_ENV": str(explicit_venv),
+            "PYTHONHOME": "",
+        })
+        return env
     path_entries: list[str] = []
     for candidate in (
         workdir / ".venv" / "Scripts",
@@ -6202,6 +6254,8 @@ def _execute_python_script(ctx: ExecutionContext, node: Node) -> int:
             "Los nodos python_script están deshabilitados por política de seguridad."
         )
     config = node.config or {}
+    from ..services.input_contracts import assert_input_contracts
+    assert_input_contracts(config)
     scripts = _python_script_entries(config)
     if not scripts:
         raise RuntimeError("python_script node requires at least one active .py script")
@@ -6819,7 +6873,7 @@ def _default_outlook_connection(ctx: ExecutionContext) -> IntegrationConnection 
     owner_id = _workflow_owner_id(ctx)
     if owner_id is not None:
         conn = ctx.db.scalar(
-            select(IntegrationConnection)
+            select(IntegrationConnection).execution_options(populate_existing=True)
             .where(IntegrationConnection.provider == IntegrationProvider.MICROSOFT_OUTLOOK)
             .where(IntegrationConnection.is_active.is_(True))
             .where(IntegrationConnection.owner_id == owner_id)
@@ -6828,7 +6882,7 @@ def _default_outlook_connection(ctx: ExecutionContext) -> IntegrationConnection 
         if conn:
             return conn
     return ctx.db.scalar(
-        select(IntegrationConnection)
+        select(IntegrationConnection).execution_options(populate_existing=True)
         .where(IntegrationConnection.provider == IntegrationProvider.MICROSOFT_OUTLOOK)
         .where(IntegrationConnection.is_active.is_(True))
         .where(IntegrationConnection.owner_id.is_(None))
@@ -7066,7 +7120,7 @@ def _execute_send_email(ctx: ExecutionContext, node: Node) -> int:
             # use a single connection that the workflow owner configured.
             owner_id = _workflow_owner_id(ctx)
             choices = ctx.db.scalars(
-                select(IntegrationConnection)
+                select(IntegrationConnection).execution_options(populate_existing=True)
                 .where(IntegrationConnection.provider == IntegrationProvider.MICROSOFT_OUTLOOK)
                 .where(IntegrationConnection.is_active.is_(True))
                 .where(IntegrationConnection.owner_id == owner_id)
@@ -7089,7 +7143,7 @@ def _execute_send_email(ctx: ExecutionContext, node: Node) -> int:
 
 def _execute_send_email_graph(ctx: ExecutionContext, node: Node, connection_id: int) -> int:
     config = node.config or {}
-    conn = ctx.db.get(IntegrationConnection, connection_id)
+    conn = _current_node_connection(ctx, connection_id)
     if not conn or not conn.is_active or conn.owner_id not in {None, _workflow_owner_id(ctx)}:
         ctx.log("stderr", f"[dagflow] La conexión Outlook {connection_id} está inactiva o no está disponible para este flujo.")
         return 1

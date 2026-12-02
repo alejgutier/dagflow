@@ -1,3 +1,4 @@
+import { updateSecretMetadata } from "../../lib/secretQueries";
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -78,7 +79,8 @@ function SecretForm({
       }
       return SecretsApi.create(payload);
     },
-    onSuccess: () => {
+    onSuccess: (secret) => {
+      updateSecretMetadata(qc, secret);
       qc.invalidateQueries({ queryKey: ["secrets"] });
       qc.invalidateQueries({ queryKey: ["secrets-vault"] });
       qc.invalidateQueries({ queryKey: ["secrets-vault-status"] });
@@ -192,7 +194,7 @@ export function SecretsVault() {
   const vault = useQuery({
     queryKey: ["secrets-vault"],
     queryFn: SecretsApi.vault,
-    staleTime: tunneledAccess ? 10 * 60_000 : 30_000,
+    staleTime: 0,
     placeholderData:
       cachedSecrets || cachedVaultStatus
         ? {
@@ -200,7 +202,7 @@ export function SecretsVault() {
             status: cachedVaultStatus ?? FALLBACK_VAULT_STATUS,
           }
         : undefined,
-    refetchOnWindowFocus: !tunneledAccess,
+    refetchOnWindowFocus: true,
   });
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Secret | null>(null);
@@ -228,7 +230,8 @@ export function SecretsVault() {
 
   const remove = useMutation({
     mutationFn: SecretsApi.remove,
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      updateSecretMetadata(qc, id);
       setDeleteTarget(null);
       qc.invalidateQueries({ queryKey: ["secrets"] });
       qc.invalidateQueries({ queryKey: ["secrets-vault"] });

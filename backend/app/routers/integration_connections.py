@@ -342,7 +342,7 @@ def _validated_outlook_fields(
         raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda válido.")
     if secret_id <= 0 or str(raw_secret_id).strip() != str(secret_id):
         raise HTTPException(status_code=400, detail="Selecciona un secreto de Bóveda válido.")
-    secret = db.get(Secret, secret_id)
+    secret = db.get(Secret, secret_id, populate_existing=True)
     if not secret or secret.owner_id != owner_id:
         raise HTTPException(status_code=404, detail="El secreto de Bóveda no pertenece a tu cuenta.")
     if not secret.is_active:

@@ -375,6 +375,14 @@ def _add_workflow_parameters_if_missing(engine: Engine) -> bool:
     return True
 
 
+def _add_workflow_graph_revision_if_missing(engine: Engine) -> bool:
+    if _column_exists(engine, "workflows", "graph_revision"):
+        return False
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE workflows ADD COLUMN graph_revision INTEGER NOT NULL DEFAULT 0"))
+    return True
+
+
 def _add_workflow_canvas_notes_if_missing(engine: Engine) -> bool:
     if _column_exists(engine, "workflows", "canvas_notes"):
         return False
@@ -1423,6 +1431,7 @@ def run_migrations(engine: Engine) -> None:
         _add_workflow_canvas_notes_if_missing(engine)
     except Exception as exc:  # pragma: no cover
         logger.warning("Migration of workflow canvas notes failed: %s", exc)
+    _add_workflow_graph_revision_if_missing(engine)
     try:
         _add_workflow_pin_column_if_missing(engine)
     except Exception as exc:  # pragma: no cover

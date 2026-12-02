@@ -60,6 +60,10 @@ export function NodeConfigGuidePanel({
         </span>
         <ChevronDown className={"h-4 w-4 shrink-0 transition-transform " + (expanded ? "rotate-180" : "")} />
       </button>
+      {!expanded && missingItems.length > 0 && <div className="border-t border-line px-3 py-2 text-xs text-ink-secondary">
+        <span className="font-semibold">{tr("Pendiente: ", "Required: ")}</span>
+        {missingItems.map((item) => item.label).join(" · ")}
+      </div>}
       {expanded && (
         <div className="node-config-guide-body">
           <div className="node-config-guide-steps">

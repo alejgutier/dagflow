@@ -11,6 +11,8 @@ interface CanvasAutoSaveStatusProps {
   notesDirty: boolean;
   structureDirty: boolean;
   onRetry: () => void;
+  conflict?: boolean;
+  onResolveConflict?: () => void;
 }
 
 export function CanvasAutoSaveStatus({
@@ -20,6 +22,8 @@ export function CanvasAutoSaveStatus({
   notesDirty,
   structureDirty,
   onRetry,
+  conflict,
+  onResolveConflict,
 }: CanvasAutoSaveStatusProps) {
   const tr = useTr();
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -27,6 +31,14 @@ export function CanvasAutoSaveStatus({
     if (status !== "error") setDetailsOpen(false);
   }, [status]);
   if (readOnly) return null;
+  if (conflict) {
+    return (
+      <button type="button" className="command-btn shrink-0 border-amber-400 text-amber-700 dark:text-amber-300" onClick={onResolveConflict}>
+        <AlertTriangle className="h-3.5 w-3.5" />
+        <T es={"Resolver conflicto"} en={"Resolve conflict"} />
+      </button>
+    );
+  }
   if (status === "saving") {
     return (
       <span className="brand-chip border-blue-300 bg-blue-50 text-blue-700 dark:border-blue-500/40 dark:bg-blue-500/10 dark:text-blue-300">

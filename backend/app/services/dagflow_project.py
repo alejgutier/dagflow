@@ -8,6 +8,7 @@ secrets.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -39,13 +40,14 @@ from ..models.secret import Secret
 from ..models.user import User
 from ..models.workflow import Workflow
 from ..schemas.workflow import CanvasNoteIn, EdgeIn, NodeIn
-from ..schemas.workflow_io import WorkflowImport, WorkflowMeta
+from ..schemas.workflow_io import WorkflowImport, WorkflowMeta, WorkflowProjectExport, WorkflowProjectFile
 from .admin_requests import detect_mesh_changes
 from .runtime_security import is_sensitive_config_key
+from . import workflow_projects
 
 
-PROJECT_FORMAT_VERSION = "1.3"
-SUPPORTED_PROJECT_FORMATS = {"1.3"}
+PROJECT_FORMAT_VERSION = "1.4"
+SUPPORTED_PROJECT_FORMATS = {"1.3", "1.4"}
 PROJECT_EXPORT_KIND = "dagflow_project"
 RESOURCE_PLACEHOLDER_RE = re.compile(r"^\$\{(project|connection|secret):([A-Za-z0-9_.-]+)\}$")
 IGNORED_PROJECT_DIRS = {".git", ".dagflow", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", "runs"}
@@ -120,7 +122,12 @@ def should_skip_project_file(path: str) -> bool:
     if not normalized:
         return True
     parts = [part for part in normalized.split("/") if part]
-    if any(part in IGNORED_PROJECT_DIRS or _is_sample_data_dir_name(part) for part in parts):
+    if any(part in IGNORED_PROJECT_DIRS for part in parts):
+        return True
+    if any(part == "projects" and parts[index + 1].startswith("project_")
+           for index, part in enumerate(parts[:-2])):
+        return False
+    if any(_is_sample_data_dir_name(part) for part in parts):
         return True
     return normalized.lower().endswith(IGNORED_PROJECT_SUFFIXES)
 
@@ -165,16 +172,18 @@ def _resource_alias(kind: str, raw_id: Any, name: str | None = None) -> str:
     return f"{kind}_{base}"
 
 
-def _collect_resource_ids(value: Any, ids: dict[str, set[int]], *, key: str = "") -> None:
+def _collect_resource_ids(value: Any, ids: dict[str, set[int]], *, node_type: str, key: str = "") -> None:
     if isinstance(value, Mapping):
         for item_key, item_value in value.items():
-            _collect_resource_ids(item_value, ids, key=str(item_key))
+            _collect_resource_ids(item_value, ids, node_type=node_type, key=str(item_key))
         return
     if isinstance(value, list):
         for item in value:
-            _collect_resource_ids(item, ids, key=key)
+            _collect_resource_ids(item, ids, node_type=node_type, key=key)
         return
     kind = _config_key_kind(key)
+    if kind == "project" and node_type != "python_project":
+        return
     if kind and str(value or "").isdigit():
         ids.setdefault(kind, set()).add(int(value))
 
@@ -182,10 +191,11 @@ def _collect_resource_ids(value: Any, ids: dict[str, set[int]], *, key: str = ""
 def _project_resource_payload(project: Project) -> dict[str, Any]:
     source = project.source.value if hasattr(project.source, "value") else str(project.source)
     return {
+        **workflow_projects.project_definition(project),
         "alias": _resource_alias("project", project.id, project.name),
+        "source_id": project.id,
         "name": project.name,
         "source": source,
-        "repo_url": project.repo_url,
         "repo_branch": project.repo_branch,
         "entry_point": project.entry_point,
         "run_as_module": project.run_as_module,
@@ -264,12 +274,21 @@ def _resource_maps(db: Session, workflow: Workflow) -> dict[str, dict[int, dict[
 
     discovered: dict[str, set[int]] = {"project": set(), "connection": set(), "secret": set()}
     for node in workflow.nodes:
-        _collect_resource_ids(node.config or {}, discovered)
+        _collect_resource_ids(node.config or {}, discovered, node_type=_node_type_value(node.type))
+    projects = {project_id: item for project_id, item in projects.items() if project_id in discovered["project"]}
 
     missing_project_ids = sorted(discovered["project"] - set(projects))
     if missing_project_ids:
         for project in db.scalars(select(Project).where(Project.id.in_(missing_project_ids))).all():
             projects[project.id] = _project_resource_payload(project)
+    # Detection summaries do not contain all execution defaults.
+    for project in db.scalars(select(Project).where(Project.id.in_(list(projects)))).all():
+        projects[project.id] = _project_resource_payload(project)
+    aliases: set[str] = set()
+    for project_id, item in projects.items():
+        while item["alias"] in aliases:
+            item["alias"] = f"{item['alias']}_{project_id}"
+        aliases.add(item["alias"])
 
     missing_connection_ids = sorted(discovered["connection"] - set(connections))
     if missing_connection_ids:
@@ -327,6 +346,7 @@ def _redact_config(
     *,
     node_key: str,
     node_name: str,
+    node_type: str,
     resources: dict[str, dict[int, dict[str, Any]]],
     inline_secrets: dict[str, dict[str, Any]],
     key: str = "",
@@ -337,6 +357,7 @@ def _redact_config(
                 item_value,
                 node_key=node_key,
                 node_name=node_name,
+                node_type=node_type,
                 resources=resources,
                 inline_secrets=inline_secrets,
                 key=str(item_key),
@@ -349,12 +370,15 @@ def _redact_config(
                 item,
                 node_key=node_key,
                 node_name=node_name,
+                node_type=node_type,
                 resources=resources,
                 inline_secrets=inline_secrets,
                 key=key,
             )
             for item in value
         ]
+    if key == "project_id" and node_type != "python_project":
+        return value
     return _redact_config_value(
         value,
         key=key,
@@ -418,6 +442,7 @@ def _node_to_step(
         node.config or {},
         node_key=node.node_key,
         node_name=node.name,
+        node_type=node.type,
         resources=resources,
         inline_secrets=inline_secrets,
     )
@@ -473,6 +498,11 @@ def _readme(workflow: Workflow, slug: str) -> str:
     return f"""# {workflow.name}
 
 Proyecto Dagflow exportado para versionamiento, colaboracion y ejecucion fuera de la UI.
+
+Los Python Project locales incluyen su codigo en `projects/`. Al importar en
+Dagflow se crean copias administradas y se enlazan los nodos automaticamente.
+Los proyectos Azure conservan repositorio, rama y configuracion de ejecucion;
+el receptor proporciona su propio PAT. Los entornos virtuales se preparan en destino.
 
 ## Inicio rapido
 
@@ -870,11 +900,41 @@ def _project_contracts(
     return contracts_manifest, contract_files
 
 
-def workflow_to_project_bundle(db: Session, workflow: Workflow, *, include_versions: bool = False) -> DagflowProjectBundle:
+def workflow_to_project_bundle(
+    db: Session, workflow: Workflow, *, include_versions: bool = False,
+    project_exclusions: dict[int, list[str]] | None = None,
+) -> DagflowProjectBundle:
     graph_payload = crud_versions.graph_payload_from_workflow(workflow)
     snapshot = crud_versions.snapshot_from_payload(graph_payload)
     graph_checksum = crud_versions.graph_checksum(snapshot)
     resources = _resource_maps(db, workflow)
+    versions = crud_versions.list_versions(db, workflow.id) if include_versions else []
+    project_nodes = list(graph_payload.nodes)
+    for version in versions:
+        project_nodes.extend(version.graph_snapshot.get("nodes") or [])
+    portable_projects = workflow_projects.export_projects(
+        db, project_nodes, owner_id=workflow.owner_id, project_exclusions=project_exclusions,
+    )
+    source_files: dict[str, bytes] = {}
+    local_bindings: dict[str, Any] = {}
+    for portable in portable_projects:
+        item = resources["project"].get(portable.source_id)
+        if item is None:
+            item = portable.model_dump(exclude={"files", "azure_pat"})
+            used_aliases = {resource["alias"] for resource in resources["project"].values()}
+            while item["alias"] in used_aliases:
+                item["alias"] = f"{item['alias']}_{portable.source_id}"
+            resources["project"][portable.source_id] = item
+        if portable.source == "local":
+            source_dir = f"projects/{item['alias']}"
+            item["source_path"] = source_dir
+            item["source_files"] = [file.model_dump(exclude={"content"}) for file in portable.files]
+            for file in portable.files:
+                source_files[f"{source_dir}/{file.path}"] = base64.b64decode(file.content)
+            local_bindings[item["alias"]] = {
+                "path": source_dir, "entry_point": portable.entry_point,
+                "run_as_module": portable.run_as_module, "args": portable.default_args,
+            }
     inline_secrets: dict[str, dict[str, Any]] = {}
     slug = slugify(workflow.name)
     exported_at = datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
@@ -1032,6 +1092,7 @@ def workflow_to_project_bundle(db: Session, workflow: Workflow, *, include_versi
                 {
                     "profile": "local",
                     "parameters": "conf/parameters.yaml",
+                    "projects": local_bindings,
                     "connections": {
                         item["alias"]: {"provider": item.get("provider"), "name": item.get("name"), "resolve": "dagflow_vault"}
                         for item in public_resources_payload["connections"]
@@ -1056,8 +1117,9 @@ def workflow_to_project_bundle(db: Session, workflow: Workflow, *, include_versi
         )
         for filename, step in steps:
             _write_bundle_file(archive, root_name, f"steps/{filename}", _safe_dump_yaml(step))
+        for filename, content in source_files.items():
+            _write_bundle_file(archive, root_name, filename, content)
         if include_versions:
-            versions = crud_versions.list_versions(db, workflow.id)
             _write_bundle_file(
                 archive,
                 root_name,
@@ -1094,8 +1156,8 @@ def _zip_root(names: list[str]) -> str:
     return ""
 
 
-def _read_project_zip(content: bytes) -> dict[str, str]:
-    files: dict[str, str] = {}
+def _read_project_zip(content: bytes) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
     with ZipFile(io.BytesIO(content), "r") as archive:
         names = [name for name in archive.namelist() if not name.endswith("/") and not name.startswith("__MACOSX/")]
         root = _zip_root(names)
@@ -1105,12 +1167,14 @@ def _read_project_zip(content: bytes) -> dict[str, str]:
                 rel = name[len(root) + 1 :]
             if not rel:
                 continue
-            files[rel] = archive.read(name).decode("utf-8")
+            if rel in files:
+                raise ValueError(f"El ZIP contiene un archivo duplicado: {rel}.")
+            files[rel] = archive.read(name)
     return files
 
 
-def _normalise_project_files(files: Mapping[str, str]) -> dict[str, str]:
-    clean: dict[str, str] = {}
+def _normalise_project_files(files: Mapping[str, str | bytes]) -> dict[str, str | bytes]:
+    clean: dict[str, str | bytes] = {}
     for raw_path, content in files.items():
         path = str(raw_path or "").replace("\\", "/").strip()
         path = re.sub(r"^\./+", "", path).strip("/")
@@ -1133,7 +1197,7 @@ def _normalise_project_files(files: Mapping[str, str]) -> dict[str, str]:
     return clean
 
 
-def _load_yaml_file(files: Mapping[str, str], path: str) -> dict[str, Any]:
+def _load_yaml_file(files: Mapping[str, str | bytes], path: str) -> dict[str, Any]:
     raw = files.get(path)
     if raw is None:
         raise ValueError(f"El Proyecto Dagflow no contiene {path}.")
@@ -1143,7 +1207,7 @@ def _load_yaml_file(files: Mapping[str, str], path: str) -> dict[str, Any]:
     return loaded
 
 
-def _load_project_resources(files: Mapping[str, str], manifest: Mapping[str, Any]) -> dict[str, Any]:
+def _load_project_resources(files: Mapping[str, str | bytes], manifest: Mapping[str, Any]) -> dict[str, Any]:
     resources_path = str(manifest.get("resources") or "conf/resources.yaml")
     resources = _load_yaml_file(files, resources_path) if resources_path in files else {}
     merged = {
@@ -1156,6 +1220,38 @@ def _load_project_resources(files: Mapping[str, str], manifest: Mapping[str, Any
         secret_resolution = _load_yaml_file(files, secrets_path)
         merged["secrets"] = list(secret_resolution.get("secrets") or [])
     return merged
+
+
+def _portable_projects(
+    files: Mapping[str, str | bytes], resources: Mapping[str, Any],
+) -> list[WorkflowProjectExport]:
+    projects = []
+    for item in resources.get("projects") or []:
+        source = item.get("source")
+        if source == "local" and not item.get("source_path"):
+            continue  # Old bundles carry a reference only.
+        if source not in {"local", "azure_devops"}:
+            continue
+        source_files = []
+        if source == "local":
+            source_dir = workflow_projects.source_path(str(item["source_path"])).as_posix()
+            for record in item.get("source_files") or []:
+                relative = workflow_projects.source_path(str(record["path"])).as_posix()
+                path = f"{source_dir}/{relative}"
+                if path not in files:
+                    raise ValueError(f"El proyecto '{item.get('name')}' no incluye {relative}.")
+                content = files[path]
+                raw = content.encode("utf-8") if isinstance(content, str) else content
+                source_files.append(WorkflowProjectFile(
+                    path=relative, content=base64.b64encode(raw).decode("ascii"),
+                    sha256=record["sha256"], executable=record.get("executable", False),
+                ))
+        project = WorkflowProjectExport(**item, files=source_files)
+        if source == "local" and not source_files:
+            raise ValueError(f"El proyecto local '{project.name}' no incluye sus archivos.")
+        workflow_projects.decoded_source(project)
+        projects.append(project)
+    return projects
 
 
 def _auto_resource_maps(db: Session, user: User, resources: Mapping[str, Any]) -> dict[str, dict[str, int | None]]:
@@ -1272,7 +1368,7 @@ def _resource_options(db: Session, user: User, kind: str) -> list[dict[str, Any]
 def inspect_project_files(
     db: Session,
     user: User,
-    files: Mapping[str, str],
+    files: Mapping[str, str | bytes],
     *,
     resource_mappings: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1282,6 +1378,8 @@ def inspect_project_files(
         raise ValueError("El archivo no es un Proyecto Dagflow valido.")
     resources = _load_project_resources(files, manifest)
     maps = _apply_resource_mappings(_auto_resource_maps(db, user, resources), resource_mappings)
+    portable = {project.alias for project in _portable_projects(files, resources)}
+    explicit_projects = _normalise_resource_mappings(resource_mappings)["project"]
     requirements: list[dict[str, Any]] = []
     for kind, section in (("project", "projects"), ("connection", "connections"), ("secret", "secrets")):
         options = _resource_options(db, user, kind)
@@ -1292,6 +1390,8 @@ def inspect_project_files(
             if not alias:
                 continue
             resolved_id = maps.get(kind, {}).get(alias)
+            can_restore = kind == "project" and alias in portable
+            included = can_restore and alias not in explicit_projects
             requirements.append(
                 {
                     "kind": kind,
@@ -1300,7 +1400,8 @@ def inspect_project_files(
                     "provider": item.get("provider") or item.get("source"),
                     "required_by": list(item.get("required_by") or []),
                     "resolved_id": resolved_id,
-                    "status": "resolved" if resolved_id else "pending",
+                    "status": "included" if included else "resolved" if resolved_id else "pending",
+                    "can_restore": can_restore,
                     "options": options,
                 }
             )
@@ -1348,14 +1449,14 @@ def inspect_project_directory(
     root = root.expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"No existe la carpeta del Proyecto Dagflow: {root}")
-    files: dict[str, str] = {}
+    files: dict[str, str | bytes] = {}
     for path in root.rglob("*"):
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
         if should_skip_project_file(rel):
             continue
-        files[rel] = path.read_text(encoding="utf-8")
+        files[rel] = path.read_bytes()
     return inspect_project_files(db, user, files, resource_mappings=resource_mappings)
 
 
@@ -1394,21 +1495,21 @@ def workflow_import_from_project_directory(
     root = root.expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"No existe la carpeta del Proyecto Dagflow: {root}")
-    files: dict[str, str] = {}
+    files: dict[str, str | bytes] = {}
     for path in root.rglob("*"):
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
         if should_skip_project_file(rel):
             continue
-        files[rel] = path.read_text(encoding="utf-8")
+        files[rel] = path.read_bytes()
     return workflow_import_from_project_files(db, user, files, resource_mappings=resource_mappings)
 
 
 def workflow_import_from_project_files(
     db: Session,
     user: User,
-    files: Mapping[str, str],
+    files: Mapping[str, str | bytes],
     *,
     resource_mappings: Mapping[str, Any] | None = None,
 ) -> WorkflowImport:
@@ -1418,6 +1519,27 @@ def workflow_import_from_project_files(
         raise ValueError("El archivo no es un Proyecto Dagflow valido.")
     resources = _load_project_resources(files, manifest)
     maps = _apply_resource_mappings(_auto_resource_maps(db, user, resources), resource_mappings)
+    explicit_projects = _normalise_resource_mappings(resource_mappings)["project"]
+    projects = []
+    for project in _portable_projects(files, resources):
+        if project.alias in explicit_projects:
+            target_id = explicit_projects[project.alias]
+            target = db.get(Project, target_id) if target_id else None
+            if target_id and (target is None or target.owner_id != user.id):
+                raise ValueError(f"El proyecto elegido para '{project.name}' no está disponible.")
+            continue
+        # Reuse an existing owned Azure project only when all defaults match.
+        expected = project.model_dump(exclude={"alias", "source_id", "files", "azure_pat"})
+        current_id = maps["project"].get(project.alias)
+        current = db.get(Project, current_id) if current_id else None
+        if (project.source == "azure_devops" and current is not None
+                and current.owner_id == user.id and workflow_projects.project_definition(current) == expected):
+            continue
+        # ZIP configs already contain destination IDs or project placeholders.
+        # Keep source IDs out of the final pass so they cannot collide with a
+        # destination ID selected explicitly by the receiver.
+        projects.append(project.model_copy(update={"source_id": None}))
+        maps["project"][project.alias] = f"${{project:{project.alias}}}"
 
     steps: list[dict[str, Any]] = []
     for raw_path in manifest.get("steps") or []:
@@ -1495,6 +1617,13 @@ def workflow_import_from_project_files(
     workflow_meta = manifest.get("workflow") or {}
     parameters_path = str(manifest.get("parameters") or "conf/parameters.yaml")
     parameters = _load_yaml_file(files, parameters_path) if parameters_path in files else {}
+    versions = json.loads(files.get("graph/versions.json") or "[]")
+    history_projects = {
+        str(item["source_id"]): maps["project"].get(item["alias"])
+        for item in resources.get("projects") or [] if item.get("source_id") is not None
+    }
+    for version in versions:
+        workflow_projects.remap_project_nodes((version.get("graph_snapshot") or {}).get("nodes") or [], history_projects)
     return WorkflowImport(
         dagflow_version=str(manifest.get("dagflow_version") or PROJECT_FORMAT_VERSION),
         export_kind=PROJECT_EXPORT_KIND,
@@ -1509,6 +1638,8 @@ def workflow_import_from_project_files(
         nodes=nodes,
         edges=edges,
         canvas_notes=canvas_notes,
+        projects=projects,
+        versions=versions,
     )
 
 

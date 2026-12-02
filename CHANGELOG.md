@@ -1,5 +1,16 @@
 # Novedades de Dagflow
 
+## Versión 1.0.4
+
+**Fecha de producción:** 2 de diciembre de 2026.
+
+1. **Compartir flujos.** JSON conserva la configuración de Azure DevOps. Para proyectos locales, Dagflow ofrece ZIP con selección de archivos.
+2. **Importar desde Azure DevOps.** Ingresa tu PAT una vez para clonar los repositorios del flujo a los que tienes acceso.
+3. **Python Project.** Revisa el intérprete, las dependencias y el punto de entrada antes de ejecutar. Usa el entorno virtual que elegiste.
+4. **Editor.** Modo compacto, protección de cambios entre pestañas y guardado del flujo nuevo al añadir el primer nodo.
+5. **Flow Control.** Conecta hasta cinco ramas.
+6. **Ejecuciones.** Consola con búsqueda, diagnóstico de fallos y uso de los valores vigentes de variables, conexiones y secretos.
+
 ## Versión 1.0.3
 
 **Fecha de producción:** 10 de noviembre de 2026.

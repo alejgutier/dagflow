@@ -706,7 +706,7 @@ export function validateFlowGraph({
       const count = Math.trunc(Number(config.branch_count ?? 2) || 2);
       const inputCount = incoming.get(node.id) ?? 0;
       const outputCount = outgoing.get(node.id) ?? 0;
-      const validShape = count >= 2 && count <= 3 && (
+      const validShape = count >= 2 && count <= 5 && (
         mode === "join" ? inputCount === count && outputCount === 1 : inputCount === 1 && outputCount === count
       );
       if (!validShape) {

@@ -27,7 +27,9 @@ def resolve_secret_for_owner(
     except (TypeError, ValueError):
         raise RuntimeError(f"{usage} has an invalid secret id")
 
-    secret = db.get(Secret, parsed_secret_id)
+    # Execution sessions retain ORM identities (expire_on_commit=False). Always
+    # reread value, ownership and activation state; a secret ID is not a version.
+    secret = db.get(Secret, parsed_secret_id, populate_existing=True)
     if not secret or secret.owner_id != owner_id:
         raise RuntimeError(f"{usage} secret not found for this owner")
     if not secret.is_active:

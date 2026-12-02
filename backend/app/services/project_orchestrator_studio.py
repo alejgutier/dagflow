@@ -27,6 +27,7 @@ except ModuleNotFoundError:  # Python 3.9 corporate runtime
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from ..engine.project_environment import is_python_launcher, resolve_venv, venv_python
 from ..models.execution import Execution, NodeExecution
 from ..models.node import Node, node_type_value
 from ..models.project import Project
@@ -1052,11 +1053,9 @@ def _execution_plan(
 ) -> ProjectOrchestratorExecutionPlan:
     runtime = "Python de Dagflow"
     python = project.python_executable or "python"
-    if project.venv_path:
-        venv = Path(project.venv_path).expanduser()
-        if not venv.is_absolute():
-            venv = root / venv
-        python = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    venv, explicit_venv = resolve_venv(root, project.venv_path)
+    if explicit_venv:
+        python = str(venv_python(venv))
         runtime = f"Ambiente asignado: {project.venv_path}"
     elif project.python_executable:
         runtime = f"Python asignado: {project.python_executable}"
@@ -1075,6 +1074,8 @@ def _execution_plan(
         else:
             entrypoint_parts = shlex.split(entry_point, posix=os.name != "nt")
             if entrypoint_parts:
+                if explicit_venv and is_python_launcher(entrypoint_parts[0]):
+                    entrypoint_parts[0] = python
                 executable = Path(entrypoint_parts[0]).expanduser()
                 if not executable.is_absolute():
                     local_executable = root / executable

@@ -267,7 +267,7 @@ def delete_workflow(db: Session, workflow: Workflow) -> None:
     db.commit()
 
 
-def replace_graph(db: Session, workflow: Workflow, payload: GraphPayload) -> Workflow:
+def replace_graph(db: Session, workflow: Workflow, payload: GraphPayload, *, commit: bool = True) -> Workflow:
     """Replace the entire node/edge set of a workflow with the provided graph."""
     workflow.canvas_notes = [note.model_dump(mode="json") for note in payload.canvas_notes]
     for node in list(workflow.nodes):
@@ -281,6 +281,9 @@ def replace_graph(db: Session, workflow: Workflow, payload: GraphPayload) -> Wor
     for edge_in in payload.edges:
         db.add(Edge(workflow_id=workflow.id, **edge_in.model_dump()))
 
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     db.refresh(workflow)
     return workflow

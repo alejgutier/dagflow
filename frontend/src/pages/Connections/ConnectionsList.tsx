@@ -390,7 +390,7 @@ function ConnectionForm({
           </div>
           <div>
             <label className="label" htmlFor="outlook-client">Client ID</label>
-            <input id="outlook-client" className="input-mono mt-1" value={form.client_id} onChange={(event) => set("client_id", event.target.value)} placeholder="ID de aplicación" maxLength={255} required />
+            <input id="outlook-client" className="input-mono mt-1" value={form.client_id} onChange={(event) => set("client_id", event.target.value)} placeholder={tr("ID de aplicación", "Application ID")} maxLength={255} required />
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="outlook-mailbox"><T es="Buzón predeterminado" en="Default mailbox" /></label>

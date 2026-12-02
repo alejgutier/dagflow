@@ -1,6 +1,6 @@
 import { T, useTr } from "../../lib/i18n";
-import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
-import { useParams, Link, useSearchParams } from "react-router-dom";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Play,
@@ -21,6 +21,8 @@ import {
   PauseCircle,
   Radar,
   HardDrive,
+  History,
+  PencilRuler,
   Sparkles,
   ShieldCheck,
   XCircle,
@@ -216,7 +218,45 @@ function parameterKeyIsValid(key: string) {
   return /^[\p{L}_][\p{L}\p{N}_.-]*$/u.test(key.trim());
 }
 
+function NewWorkflowDraft() {
+  const tr = useTr();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const userSettings = useQuery({ queryKey: ["settings", "me"], queryFn: SettingsApi.me, staleTime: 60_000 });
+  const [draft] = useState<WorkflowDetailType>(() => ({
+    id: 0, graph_revision: 0, owner_id: null, name: "", description: null, parameters: {},
+    is_active: true, is_pinned: false, access_level: "owner", can_edit: true, can_manage: true,
+    created_at: "", updated_at: "", nodes: [], edges: [], canvas_notes: [],
+  }));
+  const openSavedWorkflow = useCallback((workflow: WorkflowDetailType) => {
+    qc.setQueryData(["workflow", workflow.id], workflow);
+    navigate(`/workflows/${workflow.id}`, { replace: true });
+  }, [navigate, qc]);
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg-panel px-3 py-2">
+        <Link to="/workflows" className="btn-secondary" aria-label={tr("Volver a Flujos", "Back to workflows")}>
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <h1 className="font-semibold text-ink-primary">{tr("Nuevo flujo", "New workflow")}</h1>
+        <p className="text-sm text-ink-secondary">{tr("Agrega un nodo para guardar el flujo.", "Add a node to save the workflow.")}</p>
+      </div>
+      <div className="relative">
+        <Suspense fallback={<PageLoading />}>
+          <FlowEditor workflow={draft} onDraftSaved={openSavedWorkflow} active={false} canRunWorkflow={false} compactChrome />
+        </Suspense>
+        <FirstFlowGuide workflow={draft} canEdit visible={userSettings.data?.settings.canvas.show_first_flow_guide ?? true} />
+      </div>
+    </div>
+  );
+}
+
 export function WorkflowDetail() {
+  const { id } = useParams();
+  return id === "new" ? <NewWorkflowDraft /> : <SavedWorkflowDetail key={id} />;
+}
+
+function SavedWorkflowDetail() {
   const tr = useTr();
   const { t, language } = useLanguage();
   const { id } = useParams();
@@ -239,6 +279,7 @@ export function WorkflowDetail() {
   const [deleteExecutionTarget, setDeleteExecutionTarget] = useState<Execution | null>(null);
   const requestedTab = searchParams.get("tab");
   const activeTab = requestedTab === "runs" || requestedTab === "dependencies" ? requestedTab : "canvas";
+  const [canvasView, setCanvasView] = useState<"design" | "execution">("design");
   const [sensorMenuOpen, setSensorMenuOpen] = useState(false);
   const [resourceManagerOpen, setResourceManagerOpen] = useState(false);
   const [canvasResourceSummary, setCanvasResourceSummary] = useState<CanvasResourceSummary>({
@@ -359,6 +400,9 @@ export function WorkflowDetail() {
     staleTime: tunneledAccess ? 5 * 60_000 : 60_000,
     refetchInterval: tunneledAccess ? false : pollInterval(120_000, 300_000),
   });
+  useEffect(() => {
+    if (preflightOpen) void preflight.refetch();
+  }, [preflightOpen, preflight.refetch]);
   const sensors = useQuery({
     queryKey: ["workflow-sensors", wfId],
     queryFn: ({ signal }) => WorkflowsApi.sensorSummary(wfId, signal),
@@ -467,6 +511,7 @@ export function WorkflowDetail() {
       return WorkflowsApi.saveGraph(wfId, {
         ...buildFirstFlowExample(),
         canvas_notes: [],
+        base_revision: current.graph_revision ?? 0,
       });
     },
     onSuccess: (updatedWorkflow) => {
@@ -991,6 +1036,24 @@ export function WorkflowDetail() {
             </button>
           );
         })}
+        {activeTab === "canvas" && (
+          <div className="ml-1 flex shrink-0 items-center gap-0.5 border-l border-line pl-2"
+            role="group" aria-label={tr("Vista del canvas", "Canvas view")}>
+            {([
+              { value: "design", label: tr("Diseño", "Design"), icon: PencilRuler },
+              { value: "execution", label: tr("Recorrido de ejecución", "Execution path"), icon: History },
+            ] as const).map(({ value, label, icon: Icon }) => (
+              <button key={value} type="button" aria-pressed={canvasView === value}
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                  canvasView === value ? "bg-brand-500/15 text-ink-primary shadow-sm" : "text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"
+                }`}
+                onClick={() => setCanvasView(value)}>
+                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <button
@@ -1083,6 +1146,7 @@ export function WorkflowDetail() {
           <FlowEditor
             workflow={w}
             active={activeTab === "canvas"}
+            canvasView={canvasView}
             readOnly={!w.can_edit}
             onRunWorkflow={() => setPreflightOpen(true)}
             runWorkflowPending={run.isPending}
@@ -1347,13 +1411,16 @@ export function WorkflowDetail() {
         widthClassName="max-w-2xl"
         footer={
           <>
+            <button type="button" className="btn-secondary" disabled={preflight.isFetching} onClick={() => void preflight.refetch()}>
+              {tr("Revisar de nuevo", "Check again")}
+            </button>
             <button type="button" className="btn-secondary" onClick={() => setPreflightOpen(false)}>
               {tr("Cancelar", "Cancel")}
             </button>
             <button
               type="button"
               className="btn-run"
-              disabled={preflight.isLoading || !preflight.data?.can_run || run.isPending}
+              disabled={preflight.isFetching || preflight.isError || !preflight.data?.can_run || run.isPending}
               onClick={() => run.mutate()}
             >
               <Play className="h-4 w-4" />
@@ -1399,7 +1466,12 @@ export function WorkflowDetail() {
             </div>
           )}
 
-          {preflight.isLoading && !preflight.data ? (
+          {preflight.isError && (
+            <div className="rounded-lg border border-rose-300 px-3 py-2 text-sm text-rose-600 dark:text-rose-300">
+              {apiErrorMessage(preflight.error, tr("No se pudo completar la revisión previa.", "Preflight checks could not be completed."))}
+            </div>
+          )}
+          {preflight.isFetching ? (
             <div className="rounded-lg border border-line bg-bg-base px-4 py-6 text-center text-sm text-ink-secondary">
               {tr("Ejecutando revisión previa...", "Running preflight checks...")}
             </div>
@@ -1425,6 +1497,11 @@ export function WorkflowDetail() {
                       <div className="min-w-0">
                         <div className="font-semibold">{item.label}</div>
                         <div className="mt-0.5 text-current/85">{item.message}</div>
+                        {item.action && (
+                          <div className="mt-1 text-xs font-medium opacity-90">
+                            {tr("Acción sugerida", "Suggested action")}: {item.action}
+                          </div>
+                        )}
                         {item.node_key && (
                           <div className="mt-1 font-mono text-[11px] opacity-75">{item.node_key}</div>
                         )}

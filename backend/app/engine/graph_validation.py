@@ -771,8 +771,8 @@ def validate_graph_payload(
             incoming_count = incoming_by_key.get(node.node_key, 0)
             outgoing_count = outgoing_by_key.get(node.node_key, 0)
             details: list[str] = []
-            if branch_count not in {2, 3}:
-                details.append("branch_count debe ser 2 o 3")
+            if branch_count not in {2, 3, 4, 5}:
+                details.append("branch_count debe estar entre 2 y 5")
             elif mode == "join":
                 if incoming_count != branch_count:
                     details.append(f"requiere exactamente {branch_count} entradas conectadas")

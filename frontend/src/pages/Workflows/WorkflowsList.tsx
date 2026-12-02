@@ -1,5 +1,5 @@
 import { T, useTr } from "../../lib/i18n";
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { QueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -46,6 +46,7 @@ import { ExecutionStartedModal } from "../../components/ExecutionStartedModal";
 import { ViewModeToggle, type ViewMode } from "../../components/ViewModeToggle";
 import { WorkflowForm } from "./WorkflowForm";
 import { WorkflowExportMenu } from "./components/WorkflowExportMenu";
+import { WorkflowExportDialog } from "./components/WorkflowExportDialog";
 import { WorkflowImportMenu } from "./components/WorkflowImportMenu";
 import { NODE_META } from "./FlowEditor/nodeTypes";
 import { validateFlowGraph } from "./FlowEditor/graphValidation";
@@ -67,6 +68,7 @@ import type {
   DagflowProjectImportPreview,
   DagflowProjectResourceKind,
   DagflowProjectResourceMappings,
+  WorkflowExportExclusions,
 } from "../../lib/types";
 
 const CONFIGURATION_ISSUE_CODES = new Set([
@@ -140,7 +142,6 @@ function slugify(name: string): string {
     || "workflow";
 }
 
-const UNTITLED_WORKFLOW_PREFIX = "Sin titulo";
 
 type ProjectImportSource =
   | { kind: "zip"; file: File }
@@ -161,19 +162,46 @@ function projectResourceSection(kind: DagflowProjectResourceKind): keyof Dagflow
 
 function mappingsFromPreview(preview: DagflowProjectImportPreview): DagflowProjectResourceMappings {
   return preview.resources.reduce<DagflowProjectResourceMappings>((acc, item) => {
+    if (item.can_restore) return acc;
     const section = projectResourceSection(item.kind);
     acc[section] = { ...(acc[section] ?? {}), [item.alias]: item.resolved_id ?? null };
     return acc;
   }, {});
 }
 
-function nextUntitledWorkflowName(workflows: Workflow[]): string {
-  const names = new Set(workflows.map((workflow) => workflow.name.trim()));
-  let index = 1;
-  while (names.has(`${UNTITLED_WORKFLOW_PREFIX} ${index}`)) {
-    index += 1;
-  }
-  return `${UNTITLED_WORKFLOW_PREFIX} ${index}`;
+function jsonAzureProjects(payload: unknown): string[] {
+  const projects = (payload as { projects?: unknown } | null)?.projects;
+  if (!Array.isArray(projects)) return [];
+  return projects.filter((project) => project?.source === "azure_devops" && typeof project.name === "string")
+    .map((project) => project.name);
+}
+
+function resolvedAzureProjects(resolution: ProjectImportResolution | null): string[] {
+  if (!resolution) return [];
+  return resolution.preview.resources.flatMap((item) => {
+    if (item.kind !== "project") return [];
+    const selected = resolution.mappings.projects?.[item.alias];
+    if (selected === undefined && item.can_restore && item.provider === "azure_devops") return [item.name || item.alias];
+    const target = item.options.find((option) => option.id === selected);
+    return target?.source === "azure_devops" ? [target.name] : [];
+  });
+}
+
+function AzureImportPatField({ projects, inputRef, busy }: { projects: string[]; inputRef: Ref<HTMLInputElement>; busy: boolean }) {
+  const tr = useTr();
+  return (
+    <div className="space-y-2 rounded-lg border border-line bg-bg-base p-3">
+      <label className="block">
+        <span className="form-label">{tr("Tu PAT de Azure DevOps", "Your Azure DevOps PAT")}</span>
+        <input ref={inputRef} type="password" autoComplete="off" maxLength={4096} className="input" disabled={busy} />
+      </label>
+      <p className="break-words text-xs text-ink-secondary">{[...new Set(projects)].join(", ")}</p>
+      <p className="text-xs text-ink-muted">{tr(
+        "Usa un PAT de tu cuenta con acceso de lectura. Si Dagflow comprueba el acceso, lo guarda en los proyectos de destino. Deja el campo vacío si prefieres preparar el origen después.",
+        "Use a PAT from your account with read access. Dagflow saves it in the destination projects after verifying access. Leave it blank to prepare the source later.",
+      )}</p>
+    </div>
+  );
 }
 
 function meshActorName(workflow: Workflow): string {
@@ -1443,9 +1471,18 @@ export function WorkflowsList() {
   const workflowExportMenuRef = useRef<HTMLDivElement>(null);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [workflowExportMenuId, setWorkflowExportMenuId] = useState<number | null>(null);
+  const [workflowExportTarget, setWorkflowExportTarget] = useState<{
+    workflow: Workflow;
+    format: "json" | "zip";
+    includeVersions: boolean;
+  } | null>(null);
   const [azureImportOpen, setAzureImportOpen] = useState(false);
   const [azurePublishTarget, setAzurePublishTarget] = useState<Workflow | null>(null);
   const [projectImportResolution, setProjectImportResolution] = useState<ProjectImportResolution | null>(null);
+  const [jsonImportTarget, setJsonImportTarget] = useState<{ payload: unknown; projects: string[] } | null>(null);
+  const jsonImportPatRef = useRef<HTMLInputElement>(null);
+  const projectImportPatRef = useRef<HTMLInputElement>(null);
+  const projectImportAzureProjects = resolvedAzureProjects(projectImportResolution);
   const [azureSyncResult, setAzureSyncResult] = useState<null | {
     changed_files: string[];
     message: string;
@@ -1489,8 +1526,8 @@ export function WorkflowsList() {
   const selectedPreflightOnDemand = useQuery({
     queryKey: ["workflow-preflight", preflightTarget?.id],
     queryFn: ({ signal }) => WorkflowsApi.preflight(preflightTarget!.id, signal),
-    enabled: Boolean(preflightTarget && !preflightById.has(preflightTarget.id)),
-    staleTime: 30_000,
+    enabled: Boolean(preflightTarget),
+    staleTime: 0,
   });
 
   const remove = useMutation({
@@ -1635,40 +1672,29 @@ export function WorkflowsList() {
     },
   });
 
-  const createQuick = useMutation({
-    mutationFn: () => WorkflowsApi.create({ name: nextUntitledWorkflowName(workflowList) }),
-    onSuccess: (workflow) => {
-      clearWorkflowCache(qc, workflow.id);
-      qc.invalidateQueries({ queryKey: ["workflows"] });
-      qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
-      toast.success(tr("Flujo creado", "Workflow created"), workflow.name);
-      navigate(`/workflows/${workflow.id}`);
-    },
-    onError: (error) => {
-      toast.error(
-        tr("No se pudo crear el flujo", "Could not create workflow"),
-        friendlyErrorMessage(error, tr("Intenta de nuevo.", "Try again.")),
-      );
-    },
-  });
-
   const exportMut = useMutation({
     mutationFn: ({ id, name }: { id: number; name: string }) =>
       WorkflowsApi.exportJson(id).then((data) => ({ data, name })),
     onSuccess: ({ data, name }) => {
       downloadJson(`${slugify(name)}.dagflow.json`, data);
       toast.success(t("workflows.exported"), name);
+      setWorkflowExportTarget(null);
     },
     onError: (e: any) =>
       toast.error(t("workflows.exportErrorTitle"), friendlyErrorMessage(e, "No se pudo exportar el flujo.")),
   });
 
   const exportProjectMut = useMutation({
-    mutationFn: ({ id, name }: { id: number; name: string }) =>
-      WorkflowsApi.exportProjectZip(id).then((data) => ({ data, name })),
+    mutationFn: ({ id, name, exclusions, includeVersions }: {
+      id: number;
+      name: string;
+      exclusions: WorkflowExportExclusions;
+      includeVersions: boolean;
+    }) => WorkflowsApi.exportProjectZip(id, exclusions, includeVersions).then((data) => ({ data, name })),
     onSuccess: ({ data, name }) => {
       downloadBlob(`${slugify(name)}.zip`, data);
       toast.success(tr("Proyecto Dagflow exportado", "Dagflow Project exported"), name);
+      setWorkflowExportTarget(null);
     },
     onError: (e: any) =>
       toast.error(
@@ -1697,12 +1723,22 @@ export function WorkflowsList() {
   });
 
   const importMut = useMutation({
-    mutationFn: (payload: unknown) => WorkflowsApi.importJson(payload),
+    mutationFn: (payload: unknown) => {
+      const input = jsonImportPatRef.current;
+      const pat = input?.value.trim();
+      if (input) input.value = "";
+      return WorkflowsApi.importJson(payload, pat);
+    },
     onSuccess: (wf) => {
+      setJsonImportTarget(null);
       toast.success(t("workflows.imported"), wf.name);
+      if (wf.azure_source_warnings?.length) {
+        toast.warning(tr("Repositorios por preparar", "Repositories to prepare"), wf.azure_source_warnings.join("\n"));
+      }
       clearWorkflowCache(qc, wf.id);
       qc.setQueryData(["workflow", wf.id], wf);
       qc.invalidateQueries({ queryKey: ["workflows"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
     },
     onError: (e: any) =>
       toast.error(t("workflows.importErrorTitle"), friendlyErrorMessage(e, "No se pudo importar el flujo.")),
@@ -1762,11 +1798,14 @@ export function WorkflowsList() {
 
   const importProjectMut = useMutation({
     mutationFn: (resolution: ProjectImportResolution) => {
+      const input = projectImportPatRef.current;
+      const pat = input?.value.trim();
+      if (input) input.value = "";
       if (resolution.source.kind === "zip") {
-        return WorkflowsApi.importProjectZip(resolution.source.file, resolution.mappings);
+        return WorkflowsApi.importProjectZip(resolution.source.file, resolution.mappings, pat);
       }
       if (resolution.source.kind === "folder") {
-        return WorkflowsApi.importProjectFolder(resolution.source.files, resolution.mappings);
+        return WorkflowsApi.importProjectFolder(resolution.source.files, resolution.mappings, pat);
       }
       return WorkflowsApi.importProjectAzure({
         repo_url: resolution.source.repo_url,
@@ -1774,15 +1813,19 @@ export function WorkflowsList() {
         project_path: resolution.source.project_path,
         resource_mappings: resolution.mappings,
         azure_pat: resolution.source.azure_pat,
-      });
+      }, pat);
     },
     onSuccess: (wf) => {
       toast.success(tr("Proyecto Dagflow importado", "Dagflow Project imported"), wf.name);
+      if (wf.azure_source_warnings?.length) {
+        toast.warning(tr("Repositorios por preparar", "Repositories to prepare"), wf.azure_source_warnings.join("\n"));
+      }
       setProjectImportResolution(null);
       setAzureImportOpen(false);
       clearWorkflowCache(qc, wf.id);
       qc.setQueryData(["workflow", wf.id], wf);
       qc.invalidateQueries({ queryKey: ["workflows"] });
+      qc.invalidateQueries({ queryKey: ["projects"] });
     },
     onError: (e: any) =>
       toast.error(
@@ -1866,7 +1909,9 @@ export function WorkflowsList() {
     try {
       const text = await file.text();
       const payload = JSON.parse(text);
-      importMut.mutate(payload);
+      const projects = jsonAzureProjects(payload);
+      if (projects.length) setJsonImportTarget({ payload, projects });
+      else importMut.mutate(payload);
     } catch (e: any) {
       toast.error(t("workflows.invalidJson"), e.message);
     }
@@ -1896,19 +1941,19 @@ export function WorkflowsList() {
   const updateProjectImportMapping = (
     kind: DagflowProjectResourceKind,
     alias: string,
-    value: number | null,
+    value: number | null | undefined,
   ) => {
     const section = projectResourceSection(kind);
     setProjectImportResolution((current) => {
       if (!current) return current;
+      const mappings = { ...(current.mappings[section] ?? {}) };
+      if (value === undefined) delete mappings[alias];
+      else mappings[alias] = value;
       return {
         ...current,
         mappings: {
           ...current.mappings,
-          [section]: {
-            ...(current.mappings[section] ?? {}),
-            [alias]: value,
-          },
+          [section]: mappings,
         },
       };
     });
@@ -1954,7 +1999,7 @@ export function WorkflowsList() {
     setSelectedWorkflowIds(new Set(removableWorkflows.map((workflow) => workflow.id)));
   };
   const selectedPreflight = preflightTarget
-    ? preflightById.get(preflightTarget.id) ?? selectedPreflightOnDemand.data
+    ? selectedPreflightOnDemand.data ?? preflightById.get(preflightTarget.id)
     : undefined;
   const selectedPreflightLoading = Boolean(
     selectedPreflightOnDemand.isLoading ||
@@ -1986,11 +2031,11 @@ export function WorkflowsList() {
         onToggle={() => setWorkflowExportMenuId((current) => (current === workflow.id ? null : workflow.id))}
         onExportJson={() => {
           setWorkflowExportMenuId(null);
-          exportMut.mutate({ id: workflow.id, name: workflow.name });
+          setWorkflowExportTarget({ workflow, format: "json", includeVersions: true });
         }}
         onExportProject={() => {
           setWorkflowExportMenuId(null);
-          exportProjectMut.mutate({ id: workflow.id, name: workflow.name });
+          setWorkflowExportTarget({ workflow, format: "zip", includeVersions: false });
         }}
         onPublishAzure={() => openAzurePublishModal(workflow)}
         tr={tr}
@@ -2172,15 +2217,30 @@ export function WorkflowsList() {
             <button
               type="button"
               className="new-entity-btn"
-              onClick={() => createQuick.mutate()}
-              disabled={createQuick.isPending}
+              onClick={() => navigate("/workflows/new")}
             >
               <Plus aria-hidden="true" />
-              <span>{createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.new")}</span>
+              <span>{t("workflows.new")}</span>
             </button>
           </>
         }
       />
+
+      {workflowExportTarget && (
+        <WorkflowExportDialog key={`${workflowExportTarget.workflow.id}-${workflowExportTarget.format}`}
+          workflowId={workflowExportTarget.workflow.id}
+          workflowName={workflowExportTarget.workflow.name} format={workflowExportTarget.format}
+          includeVersions={workflowExportTarget.includeVersions}
+          busy={exportMut.isPending || exportProjectMut.isPending}
+          onClose={() => setWorkflowExportTarget(null)}
+          onUseZip={() => setWorkflowExportTarget({ ...workflowExportTarget, format: "zip" })}
+          onExport={(exclusions) => {
+            const { workflow: { id, name }, includeVersions } = workflowExportTarget;
+            return workflowExportTarget.format === "json"
+              ? exportMut.mutateAsync({ id, name })
+              : exportProjectMut.mutateAsync({ id, name, exclusions, includeVersions });
+          }} />
+      )}
 
       <Modal
         open={azureImportOpen}
@@ -2260,14 +2320,31 @@ export function WorkflowsList() {
         </div>
       </Modal>
 
+      {jsonImportTarget && (
+        <Modal open title={tr("Importar flujo con Azure DevOps", "Import workflow with Azure DevOps")}
+          onClose={() => { if (!importMut.isPending) setJsonImportTarget(null); }}
+          closeOnBackdrop={!importMut.isPending} closeOnEscape={!importMut.isPending}
+          footer={<>
+            <button type="button" className="btn-secondary" disabled={importMut.isPending} onClick={() => setJsonImportTarget(null)}>
+              {tr("Cancelar", "Cancel")}
+            </button>
+            <button type="button" className="btn-primary" disabled={importMut.isPending} onClick={() => importMut.mutate(jsonImportTarget.payload)}>
+              {importMut.isPending ? tr("Importando...", "Importing...") : tr("Importar flujo", "Import workflow")}
+            </button>
+          </>}>
+          <AzureImportPatField projects={jsonImportTarget.projects} inputRef={jsonImportPatRef} busy={importMut.isPending} />
+        </Modal>
+      )}
+
       <Modal
         open={Boolean(projectImportResolution)}
-        onClose={() => setProjectImportResolution(null)}
+        onClose={() => { if (!importProjectMut.isPending) setProjectImportResolution(null); }}
+        closeOnBackdrop={!importProjectMut.isPending} closeOnEscape={!importProjectMut.isPending}
         title={tr("Resolver Proyecto Dagflow", "Resolve Dagflow Project")}
         widthClassName="max-w-4xl"
         footer={
           <>
-            <button type="button" className="btn-secondary" onClick={() => setProjectImportResolution(null)}>
+            <button type="button" className="btn-secondary" disabled={importProjectMut.isPending} onClick={() => setProjectImportResolution(null)}>
               {tr("Cancelar", "Cancel")}
             </button>
             <button
@@ -2318,6 +2395,9 @@ export function WorkflowsList() {
               </div>
             </div>
 
+            {projectImportAzureProjects.length > 0 && (
+              <AzureImportPatField projects={projectImportAzureProjects} inputRef={projectImportPatRef} busy={importProjectMut.isPending} />
+            )}
             {projectImportResolution.preview.resources.length === 0 ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm font-semibold text-emerald-700">
                 {tr("Este proyecto no requiere resolver recursos externos.", "This project does not require external resources.")}
@@ -2326,8 +2406,12 @@ export function WorkflowsList() {
               <div className="space-y-3">
                 {projectImportResolution.preview.resources.map((item) => {
                   const section = projectResourceSection(item.kind);
-                  const selectedValue = projectImportResolution.mappings[section]?.[item.alias] ?? item.resolved_id ?? null;
-                  const resolved = Boolean(selectedValue);
+                  const mappings = projectImportResolution.mappings[section] ?? {};
+                  const hasMapping = Object.prototype.hasOwnProperty.call(mappings, item.alias);
+                  const included = item.can_restore && !hasMapping;
+                  const selectedValue = hasMapping
+                    ? mappings[item.alias] : included ? "__included__" : item.resolved_id ?? "";
+                  const resolved = included || Boolean(selectedValue);
                   return (
                     <div
                       key={`${item.kind}:${item.alias}`}
@@ -2340,7 +2424,7 @@ export function WorkflowsList() {
                           </span>
                           <span className="truncate text-sm font-bold text-ink-primary">{item.name || item.alias}</span>
                           <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${resolved ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
-                            {resolved ? tr("Resuelto", "Resolved") : tr("Pendiente", "Pending")}
+                            {included ? tr("Incluido", "Included") : resolved ? tr("Resuelto", "Resolved") : tr("Pendiente", "Pending")}
                           </span>
                         </div>
                         <div className="mt-1 truncate text-xs font-mono text-ink-muted">{item.alias}</div>
@@ -2358,10 +2442,14 @@ export function WorkflowsList() {
                           value={selectedValue ?? ""}
                           onChange={(event) => {
                             const raw = event.target.value;
-                            updateProjectImportMapping(item.kind, item.alias, raw ? Number(raw) : null);
+                            updateProjectImportMapping(item.kind, item.alias,
+                              raw === "__included__" ? undefined : raw ? Number(raw) : null);
                           }}
                         >
                           <option value="">{tr("Dejar pendiente", "Leave pending")}</option>
+                          {item.can_restore && (
+                            <option value="__included__">{tr("Usar proyecto incluido", "Use included project")}</option>
+                          )}
                           {item.options.map((option) => (
                             <option key={option.id} value={option.id}>
                               {option.label || option.name}
@@ -2516,8 +2604,8 @@ export function WorkflowsList() {
         <EmptyState
           title={t("workflows.emptyTitle")}
           action={
-            <button className="new-entity-btn" onClick={() => createQuick.mutate()} disabled={createQuick.isPending}>
-              <Plus aria-hidden="true" /> {createQuick.isPending ? tr("Creando...", "Creating...") : t("workflows.createFirst")}
+            <button className="new-entity-btn" onClick={() => navigate("/workflows/new")}>
+              <Plus aria-hidden="true" /> {t("workflows.createFirst")}
             </button>
           }
         />
@@ -3112,6 +3200,9 @@ export function WorkflowsList() {
         widthClassName="max-w-2xl"
         footer={
           <>
+            <button type="button" className="btn-secondary" disabled={selectedPreflightLoading} onClick={() => void selectedPreflightOnDemand.refetch()}>
+              {tr("Revisar de nuevo", "Check again")}
+            </button>
             <button type="button" className="btn-secondary" onClick={() => setPreflightTarget(null)}>
               {tr("Cancelar", "Cancel")}
             </button>
@@ -3121,6 +3212,7 @@ export function WorkflowsList() {
               disabled={
                 !preflightTarget ||
                 selectedPreflightLoading ||
+                selectedPreflightOnDemand.isError ||
                 !selectedPreflight?.can_run ||
                 run.isPending
               }
@@ -3192,7 +3284,12 @@ export function WorkflowsList() {
             )}
           </div>
 
-          {selectedPreflightLoading && !selectedPreflight ? (
+          {selectedPreflightOnDemand.isError && (
+            <div className="rounded-lg border border-rose-300 px-3 py-2 text-sm text-rose-600 dark:text-rose-300">
+              {friendlyErrorMessage(selectedPreflightOnDemand.error, tr("No se pudo completar la revisión previa.", "Preflight checks could not be completed."))}
+            </div>
+          )}
+          {selectedPreflightLoading ? (
             <div className="rounded-lg border border-line bg-bg-base px-4 py-6 text-center text-sm text-ink-secondary">
               {tr("Ejecutando revisión previa...", "Running preflight checks...")}
             </div>

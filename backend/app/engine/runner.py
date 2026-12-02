@@ -112,6 +112,7 @@ _LOOP_RUNTIME_TOTAL_KEY = "_dagflow_loop_total"
 _LOOP_RUNTIME_LABEL_KEY = "_dagflow_loop_label"
 _LOOP_RUNTIME_ACTIVE_KEY = "_dagflow_loop_active"
 from .etl import ETL_NODE_TYPES, etl_config_hash, etl_report_html_is_usable
+from .execution_events import NODE_EVENT_LOG_PREFIX
 from .execution_state import (
     EXECUTION_TERMINAL_STATUSES,
     InvalidExecutionTransition,
@@ -166,7 +167,6 @@ def _compact_resource_bytes(value: Any) -> str:
         size /= 1024
         index += 1
     return f"{size:.0f} {units[index]}" if size >= 10 else f"{size:.1f} {units[index]}"
-_NODE_EVENT_LOG_PREFIX = "::dagflow:node "
 
 
 class ExecutionConcurrencyError(ValueError):
@@ -290,7 +290,7 @@ def _log_node_runtime_event(
         execution_id,
         node_key=node_key,
         stream="system",
-        line=_NODE_EVENT_LOG_PREFIX + json.dumps(payload, sort_keys=True),
+        line=NODE_EVENT_LOG_PREFIX + json.dumps(payload, sort_keys=True),
     )
 
 
@@ -359,6 +359,13 @@ def _json_object_from_db(value: Any) -> Dict[str, Any]:
 def _workflow_parameters_for_execution(db: Session, workflow: Any, execution_id: int) -> Dict[str, Any]:
     execution = db.get(Execution, execution_id) if execution_id else None
     run_config = dict(getattr(execution, "run_config", None) or {})
+    return _workflow_parameters_for_run_config(db, workflow, run_config)
+
+
+def _workflow_parameters_for_run_config(
+    db: Session, workflow: Any, run_config: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Use the same parameter precedence before dispatch and during execution."""
     parameters = dict(getattr(workflow, "parameters", None) or {})
     raw_version_id = run_config.get("workflow_version_id")
     if raw_version_id not in (None, ""):
@@ -1883,25 +1890,28 @@ def _latest_node_xcom_value(
     node_key: str,
     key: str,
 ) -> Any:
-    current = db.scalars(
-        select(NodeXCom)
+    for pending in (*db.new, *db.dirty):
+        if isinstance(pending, NodeXCom) and (pending.execution_id, pending.node_key, pending.key) == (execution_id, node_key, key):
+            return pending.value
+    current = db.execute(
+        select(NodeXCom.value)
         .where(NodeXCom.execution_id == execution_id)
         .where(NodeXCom.node_key == node_key)
         .where(NodeXCom.key == key)
         .order_by(NodeXCom.created_at.desc())
     ).first()
     if current is not None:
-        return current.value
-    if workflow_id is None:
+        return current[0]
+    if workflow_id is None or db.scalar(
+        select(NodeExecution.id).where(NodeExecution.execution_id == execution_id)
+        .where(NodeExecution.node_key == node_key).limit(1)
+    ) is not None:
         return None
-    historical = db.scalars(
-        select(NodeXCom)
+    historical = db.execute(
+        select(NodeXCom.value)
         .join(Execution, Execution.id == NodeXCom.execution_id)
-        .join(
-            NodeExecution,
-            (NodeExecution.execution_id == NodeXCom.execution_id)
-            & (NodeExecution.node_key == NodeXCom.node_key),
-        )
+        .join(NodeExecution, (NodeExecution.execution_id == NodeXCom.execution_id)
+              & (NodeExecution.node_key == NodeXCom.node_key))
         .where(Execution.workflow_id == workflow_id)
         .where(NodeXCom.execution_id != execution_id)
         .where(NodeXCom.node_key == node_key)
@@ -1909,7 +1919,7 @@ def _latest_node_xcom_value(
         .where(NodeExecution.status == ExecutionStatus.SUCCESS)
         .order_by(Execution.id.desc(), NodeXCom.created_at.desc())
     ).first()
-    return historical.value if historical is not None else None
+    return historical[0] if historical is not None else None
 
 
 def _loop_dataset_source_frame(
@@ -3591,23 +3601,24 @@ def trigger_workflow_run(
     if workflow_version:
         graph_run_config["workflow_version_id"] = workflow_version.id
     preflight_nodes, preflight_edges, _ = _load_execution_graph(db, workflow_info, graph_run_config)
-    if not workflow_version:
-        preflight_workflow = SimpleNamespace(
-            id=workflow_info.id,
-            owner_id=workflow_info.owner_id,
-            name=workflow_info.name,
-            is_active=workflow_info.is_active,
-            parameters=workflow_info.parameters,
-            nodes=preflight_nodes,
-            edges=preflight_edges,
-        )
-        assert_workflow_can_run(
-            db,
-            preflight_workflow,
-            server_local_resources_allowed=server_local_resources_allowed,
-            start_node_key=start_node_key,
-            requested_node_keys=list(node_keys or []),
-        )
+    # Validate the graph actually selected for this run, including saved
+    # versions. The live draft may have different nodes and parameters.
+    preflight_workflow = SimpleNamespace(
+        id=workflow_info.id,
+        owner_id=workflow_info.owner_id,
+        name=workflow_info.name,
+        is_active=workflow_info.is_active,
+        parameters=_workflow_parameters_for_run_config(db, workflow_info, graph_run_config),
+        nodes=preflight_nodes,
+        edges=preflight_edges,
+    )
+    assert_workflow_can_run(
+        db,
+        preflight_workflow,
+        server_local_resources_allowed=server_local_resources_allowed,
+        start_node_key=start_node_key,
+        requested_node_keys=list(node_keys or []),
+    )
 
     effective_logical_date = logical_date or datetime.utcnow()
     effective_run_id = run_id or _new_run_id(trigger, effective_logical_date)

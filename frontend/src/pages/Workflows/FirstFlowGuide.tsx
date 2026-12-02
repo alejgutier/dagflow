@@ -328,8 +328,8 @@ interface FirstFlowGuideProps {
   workflow: WorkflowDetail;
   canEdit: boolean;
   visible?: boolean;
-  creatingExample: boolean;
-  onCreateExample: () => Promise<void>;
+  creatingExample?: boolean;
+  onCreateExample?: () => Promise<void>;
 }
 
 export function FirstFlowGuide({
@@ -346,7 +346,7 @@ export function FirstFlowGuide({
   const revealTimerRef = useRef<number | null>(null);
   const suppressRevealUntilRef = useRef(0);
   const [globalDisabled, setGlobalDisabled] = useState(() => readStorageFlag(FIRST_FLOW_GUIDE_DISABLED_KEY));
-  const [flowDismissed, setFlowDismissed] = useState(() => readStorageFlag(flowDismissedKey(workflow.id)));
+  const [flowDismissed, setFlowDismissed] = useState(() => workflow.id > 0 && readStorageFlag(flowDismissedKey(workflow.id)));
   const [completed, setCompleted] = useState(() => readStorageFlag(FIRST_FLOW_GUIDE_COMPLETED_KEY));
   const isEmptyFlow = workflow.nodes.length === 0 && workflow.edges.length === 0 && workflow.canvas_notes.length === 0;
   const shouldShowNudge = canEdit && isEmptyFlow && !globalDisabled && !flowDismissed && !completed;
@@ -388,7 +388,7 @@ export function FirstFlowGuide({
     writeStorageFlag(FIRST_FLOW_GUIDE_COMPLETED_KEY, false);
     setCompleted(false);
     setFlowDismissed(false);
-    writeStorageFlag(flowDismissedKey(workflow.id), false);
+    if (workflow.id > 0) writeStorageFlag(flowDismissedKey(workflow.id), false);
     setOpen(true);
     setHoverOpen(false);
     setStep(0);
@@ -397,7 +397,7 @@ export function FirstFlowGuide({
   useEffect(() => () => clearRevealTimer(), [clearRevealTimer]);
 
   useEffect(() => {
-    setFlowDismissed(readStorageFlag(flowDismissedKey(workflow.id)));
+    setFlowDismissed(workflow.id > 0 && readStorageFlag(flowDismissedKey(workflow.id)));
   }, [workflow.id]);
 
   useEffect(() => {
@@ -414,7 +414,7 @@ export function FirstFlowGuide({
   }, [openGuide]);
 
   const dismissForThisFlow = () => {
-    writeStorageFlag(flowDismissedKey(workflow.id), true);
+    if (workflow.id > 0) writeStorageFlag(flowDismissedKey(workflow.id), true);
     setFlowDismissed(true);
     closeGuide();
   };
@@ -422,7 +422,7 @@ export function FirstFlowGuide({
   const hideGuideSoftly = () => {
     writeStorageFlag(FIRST_FLOW_GUIDE_DISABLED_KEY, true);
     setGlobalDisabled(true);
-    writeStorageFlag(flowDismissedKey(workflow.id), true);
+    if (workflow.id > 0) writeStorageFlag(flowDismissedKey(workflow.id), true);
     setFlowDismissed(true);
     closeGuide();
   };
@@ -432,6 +432,19 @@ export function FirstFlowGuide({
     setCompleted(true);
     closeGuide();
   };
+
+  useEffect(() => {
+    const startUsingPalette = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest(".node-library-card")) return;
+      // The guide asks the user to drag a node. Get out of the way before
+      // that drag reaches the canvas; its own buttons must not capture it.
+      if (workflow.id > 0) writeStorageFlag(flowDismissedKey(workflow.id), true);
+      setFlowDismissed(true);
+      closeGuide();
+    };
+    document.addEventListener("pointerdown", startUsingPalette, true);
+    return () => document.removeEventListener("pointerdown", startUsingPalette, true);
+  }, [closeGuide, workflow.id]);
 
   if (!visible || !canEdit) return null;
 

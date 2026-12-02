@@ -153,7 +153,7 @@ export function sourceHandleForEdge(
   }
   if (sourceType === "flow_control") {
     if (String(sourceConfig.mode ?? "join") !== "split") return "flow-joined";
-    const count = Math.max(2, Math.min(3, Math.trunc(Number(sourceConfig.branch_count ?? 2) || 2)));
+    const count = Math.max(2, Math.min(5, Math.trunc(Number(sourceConfig.branch_count ?? 2) || 2)));
     return `flow-output-${Math.min(count, outgoingOrdinal + 1)}`;
   }
   return undefined;

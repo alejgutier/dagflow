@@ -12,7 +12,7 @@ export function FlowControlConfig({
   tr: Translate;
 }) {
   const mode = String(config.mode ?? "join") === "split" ? "split" : "join";
-  const branchCount = Math.max(2, Math.min(3, Math.trunc(Number(config.branch_count ?? 2) || 2)));
+  const branchCount = Math.max(2, Math.min(5, Math.trunc(Number(config.branch_count ?? 2) || 2)));
   const completionPolicy = String(config.completion_policy ?? "all_success") === "all_done" ? "all_done" : "all_success";
 
   return (
@@ -29,12 +29,12 @@ export function FlowControlConfig({
             <p className="mt-1 text-xs leading-5 text-ink-secondary">
               {mode === "join"
                 ? tr(
-                    "Espera las 2 o 3 líneas conectadas y libera una única continuación.",
-                    "Waits for the 2 or 3 connected lines and releases one continuation.",
+                    "Espera entre 2 y 5 líneas conectadas y libera una única continuación.",
+                    "Waits for 2 to 5 connected lines and releases one continuation.",
                   )
                 : tr(
-                    "Recibe una línea y habilita 2 o 3 salidas que se ejecutan de forma independiente.",
-                    "Receives one line and enables 2 or 3 outputs that run independently.",
+                    "Recibe una línea y habilita entre 2 y 5 salidas que se ejecutan de forma independiente.",
+                    "Receives one line and enables 2 to 5 outputs that run independently.",
                   )}
             </p>
           </div>
@@ -66,8 +66,8 @@ export function FlowControlConfig({
 
       <div>
         <label className="label">{mode === "join" ? tr("Entradas", "Inputs") : tr("Salidas", "Outputs")}</label>
-        <div className="mt-2 grid grid-cols-2 gap-2">
-          {[2, 3].map((count) => (
+        <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {[2, 3, 4, 5].map((count) => (
             <button
               key={count}
               type="button"

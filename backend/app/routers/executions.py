@@ -17,6 +17,7 @@ from ..engine import (
     retry_execution,
     trigger_workflow_run,
 )
+from ..engine.execution_events import NODE_EVENT_LOG_PREFIX
 from ..engine.runner import ExecutionConcurrencyError
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus, NodeExecution, NodeXCom
 from ..models.approval_request import ApprovalRequest
@@ -35,6 +36,8 @@ from ..services.local_resource_policy import (
 from ..schemas.execution import (
     ExecutionBulkDeleteRead,
     ExecutionBulkDeleteRequest,
+    ExecutionCanvasHistoryItem,
+    ExecutionCanvasRead,
     ExecutionDetailRead,
     ExecutionLogRead,
     ApprovalDecisionRequest,
@@ -64,6 +67,7 @@ from ..services.failed_execution_recovery import (
 )
 from ..services.python_operation_recovery import build_python_operation_map
 from ..services.node_reuse import project_reused_node_timings
+from ..services.execution_canvas import execution_canvas
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
 
@@ -208,6 +212,19 @@ def list_executions(
     )
 
 
+@router.get("/canvas-history", response_model=list[ExecutionCanvasHistoryItem])
+def list_canvas_execution_history(
+    workflow_id: int = Query(..., ge=1),
+    limit: int = Query(default=51, ge=1, le=100),
+    before_id: Optional[int] = Query(default=None, ge=1),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return crud_executions.list_canvas_execution_history(
+        db, workflow_id=workflow_id, limit=limit, owner_id=user.id, before_id=before_id
+    )
+
+
 @router.get("/recent-node", response_model=ExecutionDetailRead)
 def get_recent_node_execution(
     workflow_id: int = Query(..., ge=1),
@@ -332,6 +349,18 @@ def project_execution_detail(db: Session, execution: Execution) -> ExecutionDeta
     detail = ExecutionDetailRead.model_validate(execution)
     detail.node_executions = project_execution_nodes(db, execution, execution.node_executions)
     return detail
+
+
+@router.get("/{execution_id}/canvas", response_model=ExecutionCanvasRead)
+def get_execution_canvas(
+    execution_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> ExecutionCanvasRead:
+    execution = crud_executions.get_execution(db, execution_id, owner_id=user.id)
+    if not execution:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    return execution_canvas(db, execution, project_execution_nodes(db, execution, execution.node_executions))
 
 
 @router.post("/bulk-delete", response_model=ExecutionBulkDeleteRead)
@@ -629,6 +658,15 @@ def cancel_execution_recovery(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.get("/{execution_id}/diagnostics")
+def get_execution_diagnostics(execution_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    execution = crud_executions.get_execution(db, execution_id, owner_id=user.id)
+    if not execution:
+        raise HTTPException(status_code=404, detail="Execution not found")
+    from ..services.execution_diagnostics import execution_diagnostics
+    return execution_diagnostics(db, execution)
+
+
 @router.get("/{execution_id}/logs", response_model=list[ExecutionLogRead])
 def get_execution_logs(
     execution_id: int,
@@ -648,6 +686,47 @@ def get_execution_logs(
         limit=limit,
         node_key=node_key,
     )
+
+
+@router.get("/{execution_id}/logs/page")
+def get_execution_log_page(
+    execution_id: int,
+    before_id: Optional[int] = Query(default=None, ge=1),
+    limit: int = Query(default=500, ge=1, le=2000),
+    search: str = Query(default="", max_length=500),
+    node_key: Optional[str] = Query(default=None, max_length=64),
+    errors_only: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    exclude_runtime_events: bool = False,
+):
+    if not crud_executions.get_execution(db, execution_id, owner_id=user.id):
+        raise HTTPException(status_code=404, detail="Execution not found")
+    from sqlalchemy import or_, func
+    stmt = select(ExecutionLog).where(ExecutionLog.execution_id == execution_id)
+    if before_id is not None:
+        stmt = stmt.where(ExecutionLog.id < before_id)
+    if node_key:
+        stmt = stmt.where(ExecutionLog.node_key == node_key)
+    if exclude_runtime_events:
+        runtime_event = or_(ExecutionLog.line.startswith(NODE_EVENT_LOG_PREFIX),
+                            ExecutionLog.line.startswith(_SENSOR_EVENT_PREFIX))
+        stmt = stmt.where(or_(ExecutionLog.stream != "system", ~runtime_event))
+    if search.strip():
+        # Literal substring search; '%' and '_' are not wildcard instructions.
+        needle = search.strip().lower()
+        stmt = stmt.where(or_(func.lower(ExecutionLog.line).contains(needle, autoescape=True),
+                              func.lower(ExecutionLog.node_key).contains(needle, autoescape=True),
+                              func.lower(ExecutionLog.stream).contains(needle, autoescape=True)))
+    if errors_only:
+        stmt = stmt.where(or_(ExecutionLog.stream == "stderr", *[
+            func.lower(ExecutionLog.line).contains(word) for word in ("error", "failed", "exception", "traceback")
+        ]))
+    rows = list(db.scalars(stmt.order_by(ExecutionLog.id.desc()).limit(limit + 1)))
+    has_more = len(rows) > limit
+    rows = list(reversed(rows[:limit]))
+    return {"logs": [ExecutionLogRead.model_validate(row) for row in rows],
+            "has_more": has_more, "before_id": rows[0].id if rows else None}
 
 
 @router.get("/{execution_id}/xcoms", response_model=list[NodeXComRead])

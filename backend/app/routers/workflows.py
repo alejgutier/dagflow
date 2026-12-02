@@ -7,9 +7,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from ..auth import get_current_user
 from ..crud import workflows as crud_workflows
@@ -38,9 +39,11 @@ from ..schemas.workflow import (
     GraphPayload,
     NodeIn,
     WorkflowCreate,
+    WorkflowCreateWithGraph,
     WorkflowBulkDeleteRead,
     WorkflowBulkDeleteRequest,
     WorkflowDetailRead,
+    WorkflowImportRead,
     WorkflowRead,
     WorkflowActiveExecutionRead,
     WorkflowSensorRead,
@@ -52,6 +55,7 @@ from ..schemas.workflow import (
 from ..schemas.workflow_io import (
     EXPORT_VERSION,
     WorkflowExport,
+    WorkflowExportOptions,
     WorkflowImport,
     WorkflowMeta,
     WorkflowVersionExport,
@@ -71,7 +75,8 @@ from ..services.admin_requests import detect_mesh_changes, mesh_configuration_pa
 from ..services.etl_response_cache import clear_etl_response_caches
 from ..services.etl_cache import purge_managed_cache_for_nodes, purge_managed_cache_for_workflow
 from ..services.workflow_preflight import build_workflow_preflight
-from ..services import dagflow_project
+from ..services.workflow_edit_revision import reserve_graph_revision
+from ..services import dagflow_project, workflow_projects
 from ..services.failed_execution_recovery import (
     set_workflow_recovery_policy,
     workflow_recovery_policy,
@@ -160,22 +165,18 @@ def _parse_project_resource_mappings(raw: str | None) -> dict[str, Any]:
     return loaded
 
 
-async def _read_project_folder_uploads(files: list[UploadFile]) -> dict[str, str]:
+async def _read_project_folder_uploads(files: list[UploadFile]) -> dict[str, bytes]:
     if not files:
         raise HTTPException(status_code=400, detail="Selecciona una carpeta de Proyecto Dagflow.")
-    project_files: dict[str, str] = {}
-    try:
-        for upload in files:
-            filename = upload.filename or ""
-            if not filename:
-                continue
-            normalized_name = filename.replace("\\", "/")
-            if dagflow_project.should_skip_project_file(normalized_name):
-                continue
-            content = await upload.read()
-            project_files[normalized_name] = content.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise HTTPException(status_code=400, detail="El Proyecto Dagflow contiene archivos no textuales en la selección.") from exc
+    project_files: dict[str, bytes] = {}
+    for upload in files:
+        filename = upload.filename or ""
+        if not filename:
+            continue
+        normalized_name = filename.replace("\\", "/")
+        if dagflow_project.should_skip_project_file(normalized_name):
+            continue
+        project_files[normalized_name] = await upload.read()
     return project_files
 
 
@@ -251,6 +252,7 @@ def _sensor_read(workflow: Workflow, node: Node, *, updated_by: int | None = Non
         status = runtime_status
     return WorkflowSensorRead(
         workflow_id=workflow.id,
+        graph_revision=workflow.graph_revision,
         node_key=node.node_key,
         name=node.name,
         status=status,
@@ -277,6 +279,7 @@ def _sensor_summary(workflow: Workflow, *, updated_by: int | None = None) -> Wor
         summary_status = "active" if active == len(sensors) else "paused" if paused == len(sensors) else "mixed"
     return WorkflowSensorSummaryRead(
         workflow_id=workflow.id,
+        graph_revision=workflow.graph_revision,
         total=len(sensors),
         active=active,
         paused=paused,
@@ -606,6 +609,38 @@ def _blocking_graph_errors(workflow_id: int, payload: GraphPayload) -> list[dict
     ]
 
 
+@router.post("/with-graph", response_model=WorkflowDetailRead, status_code=status.HTTP_201_CREATED)
+def create_workflow_with_graph(
+    payload: WorkflowCreateWithGraph,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    graph = payload.graph
+    if not graph.nodes:
+        raise HTTPException(status_code=400, detail="Agrega al menos un nodo para guardar el flujo.")
+    errors = _blocking_graph_errors(-1, graph)
+    if errors:
+        raise HTTPException(status_code=400, detail={"graph_errors": errors})
+    # Serialize automatic names for this owner, including on SQLite where a
+    # SELECT FOR UPDATE would not acquire a lock.
+    db.execute(update(User).where(User.id == user.id).values(id=User.id))
+    name = (payload.name or "").strip() or _next_untitled_workflow_name(db, user.id)
+    if crud_workflows.get_workflow_by_name(db, name, owner_id=user.id):
+        raise HTTPException(status_code=409, detail=f"Ya existe un flujo llamado '{name}'.")
+    workflow = Workflow(**payload.model_dump(exclude={"graph", "name"}), name=name, owner_id=user.id, graph_revision=1)
+    db.add(workflow)
+    db.flush()
+    crud_workflows.replace_graph(db, workflow, graph, commit=False)
+    crud_versions.create_workflow_version(
+        db, workflow_id=workflow.id, graph_snapshot=crud_versions.snapshot_from_payload(graph),
+        saved_by=user.id, comment=graph.comment, source="save",
+    )
+    response = WorkflowDetailRead.model_validate(workflow)
+    db.commit()
+    sensor_watcher_manager.sync_workflow(response.id)
+    return response
+
+
 def _graph_payload_from_import(payload: WorkflowImport) -> GraphPayload:
     return GraphPayload(nodes=payload.nodes, edges=payload.edges, canvas_notes=payload.canvas_notes)
 
@@ -764,6 +799,26 @@ def _create_imported_workflow(
     payload: WorkflowImport,
     db: Session,
     user: User,
+    request: Request | None = None,
+) -> WorkflowImportRead:
+    import_pat = request.headers.get("X-Dagflow-Import-Azure-Pat", "").strip() if request is not None else ""
+    if len(import_pat) > 4096:
+        raise HTTPException(status_code=400, detail="El PAT de Azure DevOps supera la longitud permitida.")
+    try:
+        with workflow_projects.restore_projects(db, user, payload) as restored:
+            workflow = _persist_imported_workflow(restored, db, user)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response = WorkflowImportRead.model_validate(workflow)
+    if request is not None and can_use_server_local_resources(user, request):
+        response.azure_source_warnings = workflow_projects.prepare_imported_azure_sources(db, workflow, import_pat)
+    return response
+
+
+def _persist_imported_workflow(
+    payload: WorkflowImport,
+    db: Session,
+    user: User,
 ) -> Workflow:
     graph_payload = _graph_payload_from_import(payload)
     errors = _blocking_graph_errors(-1, graph_payload)
@@ -774,16 +829,15 @@ def _create_imported_workflow(
     workflow_description = payload.workflow.description
     if payload.mesh_handoff:
         workflow_description = _mesh_handoff_description(workflow_description, payload.mesh_handoff)
-    workflow = crud_workflows.create_workflow(
-        db,
-        WorkflowCreate(
-            name=name,
-            description=workflow_description,
-            parameters=payload.workflow.parameters or {},
-            is_active=payload.workflow.is_active,
-        ),
+    workflow = Workflow(
+        name=name,
+        description=workflow_description,
+        parameters=payload.workflow.parameters or {},
+        is_active=payload.workflow.is_active,
         owner_id=user.id,
     )
+    db.add(workflow)
+    db.flush()
     canvas_notes = list(payload.canvas_notes)
     if payload.mesh_handoff:
         canvas_notes.append(_mesh_handoff_canvas_note(payload.mesh_handoff))
@@ -839,16 +893,17 @@ def _create_imported_workflow(
 
 @router.post(
     "/import",
-    response_model=WorkflowDetailRead,
+    response_model=WorkflowImportRead,
     status_code=status.HTTP_201_CREATED,
 )
 def import_workflow(
     payload: WorkflowImport,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Create a new workflow + graph from an exported JSON."""
-    return _create_imported_workflow(payload, db, user)
+    return _create_imported_workflow(payload, db, user, request)
 
 
 @router.get("/sensors/summary", response_model=list[WorkflowSensorSummaryRead])
@@ -915,6 +970,8 @@ def update_workflow_sensors(
     sensors = [node for node in workflow.nodes if _is_sensor_node(node)]
     if not sensors:
         raise HTTPException(status_code=404, detail="Workflow has no sensors")
+    reserve_graph_revision(db, workflow, payload.base_revision)
+    sensors = [node for node in workflow.nodes if _is_sensor_node(node)]
 
     for node in sensors:
         config = dict(node.config or {})
@@ -923,10 +980,11 @@ def update_workflow_sensors(
         db.add(node)
     workflow.updated_at = datetime.utcnow()
     db.add(workflow)
+    db.flush()
+    response = _sensor_summary(workflow, updated_by=user.id)
     db.commit()
-    db.refresh(workflow)
-    sensor_watcher_manager.sync_workflow(workflow.id)
-    return _sensor_summary(workflow, updated_by=user.id)
+    sensor_watcher_manager.sync_workflow(workflow_id)
+    return response
 
 
 @router.patch("/{workflow_id}/sensors/{node_key}", response_model=WorkflowSensorRead)
@@ -949,17 +1007,18 @@ def update_workflow_sensor(
     if not node or not _is_sensor_node(node):
         raise HTTPException(status_code=404, detail="Sensor not found")
 
+    reserve_graph_revision(db, workflow, payload.base_revision)
     config = dict(node.config or {})
     config["enabled"] = bool(payload.enabled)
     node.config = config
     workflow.updated_at = datetime.utcnow()
     db.add(node)
     db.add(workflow)
+    db.flush()
+    response = _sensor_read(workflow, node, updated_by=user.id)
     db.commit()
-    db.refresh(workflow)
-    db.refresh(node)
-    sensor_watcher_manager.sync_workflow(workflow.id)
-    return _sensor_read(workflow, node, updated_by=user.id)
+    sensor_watcher_manager.sync_workflow(workflow_id)
+    return response
 
 
 @router.get("/{workflow_id}", response_model=WorkflowDetailRead)
@@ -988,6 +1047,7 @@ def workflow_preflight(
         db,
         workflow,
         server_local_resources_allowed=can_use_server_local_resources(user, request),
+        check_python_environment=True,
     )
 
 
@@ -1108,6 +1168,7 @@ def save_graph(
     errors = _blocking_graph_errors(workflow_id, payload)
     if errors:
         raise HTTPException(status_code=400, detail={"graph_errors": errors})
+    reserve_graph_revision(db, workflow, payload.base_revision)
     existing_node_types_by_key = {node.node_key: node.type for node in workflow.nodes}
     existing_node_keys = set(existing_node_types_by_key)
     incoming_node_keys = {node.node_key for node in payload.nodes}
@@ -1120,7 +1181,7 @@ def save_graph(
             owner_id=workflow.owner_id,
             delete_xcom_rows=True,
         )
-    updated = crud_workflows.replace_graph(db, workflow, payload)
+    updated = crud_workflows.replace_graph(db, workflow, payload, commit=False)
     snapshot = crud_versions.snapshot_from_payload(payload)
     crud_versions.create_workflow_version(
         db,
@@ -1130,6 +1191,9 @@ def save_graph(
         comment=payload.comment,
         source="save",
     )
+    # Freeze the acknowledgement under the write lock. Refreshing after commit
+    # could acknowledge another tab's newer revision as if this request saved it.
+    response = WorkflowDetailRead.model_validate(updated)
     db.commit()
     if removed_node_keys:
         for node_key in removed_node_keys:
@@ -1137,9 +1201,8 @@ def save_graph(
             if removed_node_type is not None and node_owns_model_scoring_runtime(removed_node_type):
                 model_scoring_runtime.delete_model_scoring_runtime_for_node(workflow_id, node_key)
         clear_etl_response_caches(workflow_id)
-    db.refresh(updated)
-    sensor_watcher_manager.sync_workflow(updated.id)
-    return updated
+    sensor_watcher_manager.sync_workflow(workflow_id)
+    return response
 
 
 @router.put("/{workflow_id}/canvas-notes", response_model=WorkflowDetailRead)
@@ -1154,6 +1217,7 @@ def save_canvas_notes(
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    reserve_graph_revision(db, workflow, payload.base_revision)
     workflow.canvas_notes = [note.model_dump(mode="json") for note in payload.canvas_notes]
     snapshot = crud_versions.snapshot_from_payload(crud_versions.graph_payload_from_workflow(workflow))
     crud_versions.create_workflow_version(
@@ -1164,9 +1228,9 @@ def save_canvas_notes(
         comment=payload.comment,
         source="save",
     )
+    response = WorkflowDetailRead.model_validate(workflow)
     db.commit()
-    db.refresh(workflow)
-    return workflow
+    return response
 
 
 @router.delete("/{workflow_id}/nodes/{node_key}/runtime")
@@ -1233,6 +1297,68 @@ def export_workflow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    return _build_workflow_export(
+        workflow_id, version_number, include_versions, mesh_handoff, schedule_id, db, user,
+    )
+
+
+@router.post("/{workflow_id}/export", response_model=WorkflowExport)
+def export_workflow_with_options(
+    workflow_id: int,
+    options: WorkflowExportOptions,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return _build_workflow_export(
+        workflow_id, None, True, False, None, db, user, options.project_exclusions,
+    )
+
+
+@router.get("/{workflow_id}/export/files")
+def list_workflow_export_files(
+    workflow_id: int,
+    project_id: int | None = Query(default=None, ge=1),
+    directory: str = Query(default="", max_length=4096),
+    include_versions: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    include_entries: bool = True,
+):
+    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    nodes = list(crud_versions.graph_payload_from_workflow(workflow).nodes)
+    if include_versions:
+        for version in crud_versions.list_versions(db, workflow.id):
+            nodes.extend(version.graph_snapshot.get("nodes") or [])
+    try:
+        projects = workflow_projects.referenced_projects(db, nodes, owner_id=workflow.owner_id)
+        if project_id is not None:
+            projects = [project for project in projects if project.id == project_id]
+            if not projects:
+                raise HTTPException(status_code=404, detail="El proyecto no pertenece a este flujo.")
+        return {"projects": [
+            {
+                "id": project.id, "name": project.name, "source": project.source.value,
+                "entries": workflow_projects.source_entries(project, directory)
+                if include_entries and project.source == "local" else [],
+            }
+            for project in projects
+        ]}
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _build_workflow_export(
+    workflow_id: int,
+    version_number: int | None,
+    include_versions: bool,
+    mesh_handoff: bool,
+    schedule_id: int | None,
+    db: Session,
+    user: User,
+    project_exclusions: dict[int, list[str]] | None = None,
+):
     """Return a portable JSON representation of a workflow + its graph."""
     workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
     if not workflow:
@@ -1272,6 +1398,18 @@ def export_workflow(
                 raise HTTPException(status_code=404, detail="Schedule not found for workflow")
         mesh_payload = _mesh_handoff_payload(db, workflow, schedule=schedule)
 
+    project_nodes = list(graph_payload.nodes)
+    if include_versions:
+        for version in versions:
+            project_nodes.extend(version.graph_snapshot.get("nodes") or [])
+    try:
+        projects = workflow_projects.export_projects(
+            db, project_nodes, owner_id=workflow.owner_id, project_exclusions=project_exclusions,
+            allow_local=False,
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     return WorkflowExport(
         dagflow_version=EXPORT_VERSION,
         export_kind="mesh_handoff" if mesh_handoff else "workflow",
@@ -1290,6 +1428,7 @@ def export_workflow(
         nodes=graph_payload.nodes,
         edges=graph_payload.edges,
         canvas_notes=graph_payload.canvas_notes,
+        projects=projects,
         mesh_handoff=mesh_payload,
         versions=[
             WorkflowVersionExport(
@@ -1313,12 +1452,37 @@ def export_workflow_project(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    return _build_workflow_project_export(workflow_id, include_versions, db, user)
+
+
+@router.post("/{workflow_id}/project/export")
+def export_workflow_project_with_options(
+    workflow_id: int,
+    options: WorkflowExportOptions,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    include_versions: bool = False,
+):
+    return _build_workflow_project_export(workflow_id, include_versions, db, user, options.project_exclusions)
+
+
+def _build_workflow_project_export(
+    workflow_id: int,
+    include_versions: bool,
+    db: Session,
+    user: User,
+    project_exclusions: dict[int, list[str]] | None = None,
+):
     """Return the workflow as a Dagflow Project zip, ready for Git/Azure."""
     workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     try:
-        bundle = dagflow_project.workflow_to_project_bundle(db, workflow, include_versions=include_versions)
+        bundle = dagflow_project.workflow_to_project_bundle(
+            db, workflow, include_versions=include_versions, project_exclusions=project_exclusions,
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo crear el Proyecto Dagflow: {exc}") from exc
     headers = {
@@ -1357,7 +1521,7 @@ async def inspect_workflow_project(
 
 @router.post(
     "/project/import",
-    response_model=WorkflowDetailRead,
+    response_model=WorkflowImportRead,
     status_code=status.HTTP_201_CREATED,
 )
 async def import_workflow_project(
@@ -1365,6 +1529,7 @@ async def import_workflow_project(
     resource_mappings: str = Form(default="{}"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Create a workflow from a Dagflow Project zip."""
     filename = (file.filename or "").lower()
@@ -1382,7 +1547,7 @@ async def import_workflow_project(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo leer el Proyecto Dagflow: {exc}") from exc
-    return _create_imported_workflow(payload, db, user)
+    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request)
 
 
 @router.post(
@@ -1413,7 +1578,7 @@ async def inspect_workflow_project_folder(
 
 @router.post(
     "/project/import-folder",
-    response_model=WorkflowDetailRead,
+    response_model=WorkflowImportRead,
     status_code=status.HTTP_201_CREATED,
 )
 async def import_workflow_project_folder(
@@ -1421,6 +1586,7 @@ async def import_workflow_project_folder(
     resource_mappings: str = Form(default="{}"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Create a workflow from a selected Dagflow Project folder."""
     try:
@@ -1437,7 +1603,7 @@ async def import_workflow_project_folder(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo leer la carpeta del Proyecto Dagflow: {exc}") from exc
-    return _create_imported_workflow(payload, db, user)
+    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request)
 
 
 @router.post(
@@ -1469,13 +1635,14 @@ def inspect_workflow_project_from_azure(
 
 @router.post(
     "/project/azure/import",
-    response_model=WorkflowDetailRead,
+    response_model=WorkflowImportRead,
     status_code=status.HTTP_201_CREATED,
 )
 def import_workflow_project_from_azure(
     payload: DagflowProjectAzureImportRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,
 ):
     """Clone an Azure DevOps repo and import a Dagflow Project folder."""
     try:
@@ -1494,7 +1661,7 @@ def import_workflow_project_from_azure(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo importar desde Azure: {exc}") from exc
-    return _create_imported_workflow(workflow_import, db, user)
+    return _create_imported_workflow(workflow_import, db, user, request)
 
 
 @router.post("/{workflow_id}/project/azure/sync")
@@ -1632,11 +1799,12 @@ def restore_workflow_version(
     errors = _blocking_graph_errors(workflow_id, graph_payload)
     if errors:
         raise HTTPException(status_code=400, detail={"graph_errors": errors})
+    reserve_graph_revision(db, workflow)
     if crud_versions.WORKFLOW_PARAMETERS_SNAPSHOT_KEY in (version.graph_snapshot or {}):
         workflow.parameters = crud_versions.workflow_parameters_from_snapshot(
             version.graph_snapshot
         )
-    updated = crud_workflows.replace_graph(db, workflow, graph_payload)
+    updated = crud_workflows.replace_graph(db, workflow, graph_payload, commit=False)
     restored_snapshot = crud_versions.snapshot_from_payload(graph_payload)
     crud_versions.create_workflow_version(
         db,
@@ -1646,10 +1814,10 @@ def restore_workflow_version(
         comment=payload.comment or f"Restored version {version_number}",
         source="restore",
     )
+    response = WorkflowDetailRead.model_validate(updated)
     db.commit()
-    db.refresh(updated)
-    sensor_watcher_manager.sync_workflow(updated.id)
-    return updated
+    sensor_watcher_manager.sync_workflow(workflow_id)
+    return response
 
 
 @router.post(

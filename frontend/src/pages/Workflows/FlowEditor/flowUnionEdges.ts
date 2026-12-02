@@ -30,7 +30,7 @@ export function replaceEdgeForFlowControlSourcePort(
   const isSplitPort =
     sourceData?.type === "flow_control" &&
     String(sourceData.config?.mode ?? "join") === "split" &&
-    /^flow-output-[1-3]$/.test(String(connection.sourceHandle ?? ""));
+    /^flow-output-[1-5]$/.test(String(connection.sourceHandle ?? ""));
   if (!isSplitPort) return replaceEdgeForTargetPort(edges, connection, nextEdge);
   const reusable = edges.filter(
     (edge) => !(edge.source === connection.source && edge.sourceHandle === connection.sourceHandle),
@@ -61,7 +61,7 @@ export function unionHandleSignatureForNodes(nodes: Node[]): string {
       const config = (data?.config ?? {}) as Record<string, unknown>;
       const count = data?.type === "etl_union"
         ? unionInputCountFromConfig(config)
-        : Math.max(2, Math.min(3, Math.trunc(Number(config.branch_count ?? 2) || 2)));
+        : Math.max(2, Math.min(5, Math.trunc(Number(config.branch_count ?? 2) || 2)));
       return `${node.id}:${String(config.mode ?? "")}:${count}`;
     })
     .sort()
@@ -93,7 +93,7 @@ export function normalizeUnionTargetEdges(edges: Edge[], nodes: Node[]): Edge[] 
     }
     if (data?.type !== "flow_control") return;
     const mode = String(config.mode ?? "join") === "split" ? "split" : "join";
-    const count = Math.max(2, Math.min(3, Math.trunc(Number(config.branch_count ?? 2) || 2)));
+    const count = Math.max(2, Math.min(5, Math.trunc(Number(config.branch_count ?? 2) || 2)));
     const incoming = sortedByTargetPort(edges.filter((edge) => edge.target === node.id));
     const outgoing = sortedBySourcePort(edges.filter((edge) => edge.source === node.id));
     const maxIncoming = mode === "join" ? count : 1;

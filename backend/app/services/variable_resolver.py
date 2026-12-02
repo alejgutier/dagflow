@@ -42,12 +42,13 @@ class VariableResolutionError(RuntimeError):
 
 
 def _active_variables_by_key(db: Session, owner_id: int) -> dict[str, str]:
-    variables = db.scalars(
-        select(GlobalVariable)
+    # Fetch scalar values, not retained ORM identities from an earlier node.
+    variables = db.execute(
+        select(GlobalVariable.key, GlobalVariable.value)
         .where(GlobalVariable.owner_id == owner_id)
         .where(GlobalVariable.is_active.is_(True))
     ).all()
-    return {variable.key: variable.value for variable in variables}
+    return {key: value for key, value in variables}
 
 
 def contains_variable_reference(value: Any) -> bool:

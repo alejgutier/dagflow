@@ -58,7 +58,7 @@ def _vault_status() -> SecretVaultStatusRead:
 
 
 def _get_owned_secret(db: Session, secret_id: int, owner_id: int) -> Secret:
-    secret = db.get(Secret, secret_id)
+    secret = db.get(Secret, secret_id, populate_existing=True)
     if not secret or secret.owner_id != owner_id:
         raise HTTPException(status_code=404, detail="Secret not found")
     return secret
