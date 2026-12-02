@@ -208,10 +208,11 @@ function openSharedStream(options: SharedStreamOptions): StreamConnection {
 export function openExecutionStream(
   executionId: number,
   handlers: StreamHandlers,
+  afterId?: number,
 ): StreamConnection {
   return openSharedStream({
-    key: `execution:${executionId}`,
-    url: `/api/executions/${executionId}/stream`,
+    key: `execution:${executionId}${afterId === undefined ? "" : `:after:${afterId}`}`,
+    url: `/api/executions/${executionId}/stream${afterId === undefined ? "" : `?after_id=${afterId}`}`,
     events: ["log", "node", "status"],
     onEvent: (event, payload) => {
       if (event === "log") handlers.onLog?.(payload as ExecutionLog);

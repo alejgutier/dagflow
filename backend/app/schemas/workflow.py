@@ -130,16 +130,19 @@ class GraphPayload(BaseModel):
     edges: List[EdgeIn]
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     comment: Optional[str] = None
+    base_revision: Optional[int] = Field(default=None, ge=0, exclude=True)
 
 
 class CanvasNotesPayload(BaseModel):
     """Used by the editor to persist canvas comments without validating runnable nodes."""
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     comment: Optional[str] = None
+    base_revision: Optional[int] = Field(default=None, ge=0, exclude=True)
 
 
 class WorkflowRead(WorkflowBase):
     id: int
+    graph_revision: int = 0
     owner_id: Optional[int] = None
     access_level: str = "owner"
     can_edit: bool = True
@@ -168,8 +171,17 @@ class WorkflowDetailRead(WorkflowRead):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkflowCreateWithGraph(WorkflowCreate):
+    graph: GraphPayload
+
+
+class WorkflowImportRead(WorkflowDetailRead):
+    azure_source_warnings: list[str] = Field(default_factory=list)
+
+
 class WorkflowSensorRead(BaseModel):
     workflow_id: int
+    graph_revision: int = 0
     node_key: str
     name: str
     status: str
@@ -183,6 +195,7 @@ class WorkflowSensorRead(BaseModel):
 
 class WorkflowSensorSummaryRead(BaseModel):
     workflow_id: int
+    graph_revision: int = 0
     total: int
     active: int
     paused: int
@@ -201,3 +214,4 @@ class WorkflowSensorOutputRead(BaseModel):
 
 class WorkflowSensorToggleRequest(BaseModel):
     enabled: bool
+    base_revision: Optional[int] = Field(default=None, ge=0, exclude=True)

@@ -29,7 +29,7 @@ def list_connections(
     owner_id: Optional[int] = None,
     provider: Optional[IntegrationProvider] = None,
 ) -> List[IntegrationConnection]:
-    stmt = select(IntegrationConnection).order_by(IntegrationConnection.id.desc())
+    stmt = select(IntegrationConnection).execution_options(populate_existing=True).order_by(IntegrationConnection.id.desc())
     if owner_id is not None:
         stmt = stmt.where(IntegrationConnection.owner_id == owner_id)
     if provider is not None:
@@ -42,7 +42,7 @@ def get_connection(
     connection_id: int,
     owner_id: Optional[int] = None,
 ) -> Optional[IntegrationConnection]:
-    conn = db.get(IntegrationConnection, connection_id)
+    conn = db.get(IntegrationConnection, connection_id, populate_existing=True)
     if conn is None:
         return None
     if owner_id is not None and conn.owner_id != owner_id:

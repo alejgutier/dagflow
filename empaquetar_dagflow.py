@@ -183,7 +183,7 @@ def package_version(explicit: str | None) -> str:
             except ValueError:
                 pass
     match = re.search(r"\d+(?:\.\d+){0,3}", raw)
-    return match.group(0) if match else "1.0.3"
+    return match.group(0) if match else "1.0.4"
 
 
 def windows_file_version(version: str) -> str:

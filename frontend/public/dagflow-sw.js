@@ -63,7 +63,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isCacheableApi(url)) {
-    event.respondWith(staleWhileRevalidate(event, request, API_CACHE, API_NETWORK_TIMEOUT_MS));
+    event.respondWith(networkFirst(request, API_CACHE, API_NETWORK_TIMEOUT_MS));
   }
 });
 
@@ -79,6 +79,15 @@ function isCacheableApi(url) {
   return ![
     "/api/auth/",
     "/api/workflows",
+    "/api/secrets",
+    "/api/cdp/",
+    "/api/ui/bootstrap",
+    "/api/projects",
+    "/api/integration-connections",
+    "/api/variables",
+    "/api/executions",
+    "/api/schedules",
+    "/api/etl/",
     "/api/stream",
     "/api/streaming",
   ].some((blocked) => url.pathname.startsWith(blocked)) && !/\/logs(?:\/|$)/i.test(url.pathname);
@@ -98,6 +107,10 @@ async function networkFirst(request, cacheName, timeoutMs, fallbackUrl) {
   const cached = fallbackUrl ? await cache.match(fallbackUrl) : await cache.match(request);
   const network = fetch(request)
     .then((response) => {
+      if (cacheName === API_CACHE && /no-store/i.test(response.headers.get("Cache-Control") || "")) {
+        cache.delete(request).catch(() => undefined);
+        return response;
+      }
       if (response.ok) {
         cache.put(request, response.clone()).catch(() => undefined);
         if (cacheName === API_CACHE) trimCache(cache, MAX_API_ENTRIES).catch(() => undefined);
@@ -112,26 +125,6 @@ async function networkFirst(request, cacheName, timeoutMs, fallbackUrl) {
     setTimeout(() => resolve(cached), timeoutMs);
   });
   return Promise.race([network, timeout]);
-}
-
-async function staleWhileRevalidate(event, request, cacheName) {
-  const cache = await caches.open(cacheName);
-  const cached = await cache.match(request);
-  const network = fetch(request)
-    .then((response) => {
-      if (response.ok) {
-        cache.put(request, response.clone()).catch(() => undefined);
-        trimCache(cache, MAX_API_ENTRIES).catch(() => undefined);
-      }
-      return response;
-    })
-    .catch(() => cached);
-
-  if (cached) {
-    event.waitUntil(network.catch(() => undefined));
-    return cached;
-  }
-  return network;
 }
 
 async function warmStaticCache() {

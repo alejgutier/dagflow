@@ -37,6 +37,20 @@ def list_executions(
     return list(db.scalars(stmt).all())
 
 
+def list_canvas_execution_history(
+    db: Session, *, workflow_id: int, limit: int, before_id: Optional[int], owner_id: int,
+):
+    stmt = (
+        select(Execution.id, Execution.created_at, Execution.started_at)
+        .where(Execution.workflow_id == workflow_id)
+        .order_by(Execution.id.desc())
+        .limit(limit)
+    )
+    if before_id is not None:
+        stmt = stmt.where(Execution.id < before_id)
+    return list(db.execute(_scope_by_owner(stmt, owner_id)).mappings())
+
+
 def get_execution(
     db: Session, execution_id: int, owner_id: Optional[int] = None
 ) -> Optional[Execution]:

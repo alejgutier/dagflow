@@ -106,7 +106,7 @@ export function PythonProjectConfig({
               project_id: project?.id ?? null,
               orchestrator_steps: null,
               main_file: "",
-              execution_mode: project && !project.entry_point ? "file" : executionMode,
+              execution_mode: project && !project.entry_point?.trim() ? "file" : executionMode,
             });
           }}
         >
@@ -138,9 +138,9 @@ export function PythonProjectConfig({
             </button>
           ))}
         </div>
-        {executionMode === "project" && selectedProject && !selectedProject.entry_point && (
+        {executionMode === "project" && selectedProject && !selectedProject.entry_point?.trim() && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
-            {tr("Este proyecto no tiene punto de entrada. Elige un archivo principal para este nodo.", "This project has no entry point. Choose a main file for this node.")}
+            {tr("El punto de entrada es obligatorio para la ejecución orquestada. Configúralo en Proyectos o cambia a Elegir archivo principal .py.", "An entry point is required for orchestrated execution. Configure it in Projects or switch to Choose a main .py file.")}
           </p>
         )}
       </div>
@@ -277,8 +277,10 @@ export function PythonProjectConfig({
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {executionMode === "project" && <div>
-              <label className="label"><T es={"Punto de entrada"} en={"Entry point"} /></label>
+              <label className="label" htmlFor="inline-project-entry-point"><T es={"Punto de entrada (obligatorio)"} en={"Entry point (required)"} /></label>
               <input
+                id="inline-project-entry-point"
+                aria-required="true"
                 className="input-mono mt-1"
                 value={newProject.entry_point}
                 onChange={(event) => setProjectField("entry_point", event.target.value)}

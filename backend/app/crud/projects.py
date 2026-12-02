@@ -31,7 +31,7 @@ def _normalize_dependency_runtime(data: dict, project: Project | None = None) ->
 
 
 def list_projects(db: Session, owner_id: Optional[int] = None) -> List[Project]:
-    stmt = select(Project).order_by(Project.id.desc())
+    stmt = select(Project).execution_options(populate_existing=True).order_by(Project.id.desc())
     if owner_id is not None:
         stmt = stmt.where(Project.owner_id == owner_id)
     return list(db.scalars(stmt).all())
@@ -40,7 +40,7 @@ def list_projects(db: Session, owner_id: Optional[int] = None) -> List[Project]:
 def get_project(
     db: Session, project_id: int, owner_id: Optional[int] = None
 ) -> Optional[Project]:
-    project = db.get(Project, project_id)
+    project = db.get(Project, project_id, populate_existing=True)
     if project is None:
         return None
     if owner_id is not None and project.owner_id != owner_id:
@@ -51,7 +51,7 @@ def get_project(
 def get_project_by_name(
     db: Session, name: str, owner_id: Optional[int] = None
 ) -> Optional[Project]:
-    stmt = select(Project).where(Project.name == name)
+    stmt = select(Project).execution_options(populate_existing=True).where(Project.name == name)
     if owner_id is not None:
         stmt = stmt.where(Project.owner_id == owner_id)
     return db.scalar(stmt)

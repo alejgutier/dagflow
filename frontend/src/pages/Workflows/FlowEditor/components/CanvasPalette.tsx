@@ -192,7 +192,7 @@ function ExpandedPalette({
 
   return (
     <>
-      <div className="mb-2.5 flex items-center justify-between gap-2 px-0.5">
+      <div className="palette-header mb-2.5 flex items-center justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-center gap-2">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-bg-input text-ink-secondary">
             <Boxes className="h-3.5 w-3.5" />
@@ -203,7 +203,7 @@ function ExpandedPalette({
           {PALETTE.length} <T es={"nodos"} en={"nodes"} />
         </span>
       </div>
-      <div className="mb-2.5 grid grid-cols-2 gap-1.5">
+      <div className="palette-header mb-2.5 grid grid-cols-2 gap-1.5">
         {PALETTE_GROUPS.map((group) => {
           const active = group.id === activeGroupId && !search.trim();
           const representative = group.items[0];
@@ -217,7 +217,7 @@ function ExpandedPalette({
               key={group.id}
               type="button"
               className={
-                "group flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all " +
+                "palette-group-button group flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left transition-all " +
                 (active
                   ? "bg-bg-hover text-ink-primary shadow-sm"
                   : "border-line bg-bg-input/55 text-ink-secondary hover:bg-bg-hover hover:text-ink-primary")
@@ -241,7 +241,7 @@ function ExpandedPalette({
           );
         })}
       </div>
-      <div className="relative mb-2.5">
+      <div className="palette-header relative mb-2.5">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
         <input
           ref={searchInputRef}

@@ -166,7 +166,7 @@ export function QualityLzReportPreview({ report, onInspect }: { report: QualityL
           </div>
         </div>
         <time className="text-[11px] text-ink-muted" dateTime={report.generated_at}>
-          {new Date(report.generated_at).toLocaleString("es-CO", { timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short" })} · Bogotá
+          {new Date(report.generated_at).toLocaleString("es-CO", { timeZone: "America/Bogota", dateStyle: "short", timeStyle: "short" })}{tr(" · Bogotá", " · Bogota")}
         </time>
       </div>
       <div className="mt-3 flex flex-wrap gap-1.5 pl-8">

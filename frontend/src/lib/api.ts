@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig } from "axios";
+import { normalizeDownloadError } from "./errors";
 import type {
   DashboardSummary,
   DashboardBootstrap,
@@ -7,6 +8,9 @@ import type {
   DagflowProjectAzureSyncResult,
   DagflowProjectImportPreview,
   DagflowProjectResourceMappings,
+  WorkflowExportExclusions,
+  WorkflowExportFiles,
+  ExecutionCanvas,
   AdminAuditLog,
   AdminBulkUserCreateResult,
   AdminRequest,
@@ -104,7 +108,9 @@ import type {
 } from "./types";
 import { clearAuth, setStoredUser, setToken, type AuthUser } from "./auth";
 import { isTunneledAccess } from "./networkProfile";
+import { publishSecretChange } from "./secretChanges";
 import { queueWorkflowGraphSave } from "./workflowSaveQueue";
+import { isWorkflowEditConflict, type WorkflowRevisionGuard } from "./workflowRevision";
 
 const tunneledAccess = isTunneledAccess();
 const API_TIMEOUT_MS = tunneledAccess ? 16_000 : 45_000;
@@ -115,6 +121,7 @@ const LIVE_GET_CACHE_MS = tunneledAccess ? 8_000 : 0;
 const SHORT_GET_CACHE_MS = tunneledAccess ? 5 * 60_000 : 0;
 const getCache = new Map<string, { data: unknown; expiresAt: number }>();
 const getInflight = new Map<string, Promise<unknown>>();
+let getCacheGeneration = 0;
 const TUNNEL_GET_CONCURRENCY = 4;
 const SESSION_GET_CACHE_PREFIX = "dagflow:tunnel-get:v1:";
 const UI_BOOTSTRAP_SNAPSHOT_KEY = "dagflow:tunnel-ui-bootstrap:v1";
@@ -128,6 +135,7 @@ let activeTunnelGets = 0;
 const tunnelGetQueue: Array<() => void> = [];
 
 function clearGetCache() {
+  getCacheGeneration += 1;
   getCache.clear();
   getInflight.clear();
   if (typeof window !== "undefined") {
@@ -366,10 +374,10 @@ function mutationPathFromUrl(url?: string) {
   }
 }
 
-function shouldClearGetCacheForMutation(config: AxiosRequestConfig) {
-  const method = String(config.method ?? "get").toLowerCase();
+function shouldClearGetCacheForMutation(config?: AxiosRequestConfig) {
+  const method = String(config?.method ?? "get").toLowerCase();
   if (method === "get") return false;
-  return !CACHE_NEUTRAL_MUTATION_PATHS.has(mutationPathFromUrl(config.url));
+  return !CACHE_NEUTRAL_MUTATION_PATHS.has(mutationPathFromUrl(config?.url));
 }
 
 api.interceptors.request.use((config) => {
@@ -379,7 +387,12 @@ api.interceptors.request.use((config) => {
 
 // Auto-logout on 401
 api.interceptors.response.use(
-  (resp) => resp,
+  (resp) => {
+    // A read can start while a PATCH is still committing. Invalidate again
+    // after success so its late response cannot repopulate pre-update data.
+    if (shouldClearGetCacheForMutation(resp.config)) clearGetCache();
+    return resp;
+  },
   (error) => {
     if (error?.response?.status === 401) {
       clearGetCache();
@@ -419,18 +432,54 @@ async function apiGet<T>(
   url: string,
   config?: AxiosRequestConfig,
   cacheMs = GET_CACHE_MS,
+  attempt = 0,
 ): Promise<T> {
-  const runRequest = () => scheduleGet(() => api.get<T>(url, config)).then((r) => r.data);
+  if (/^\/(?:secrets(?:\/|$)|cdp\/)/.test(url)) {
+    return scheduleGet(() => api.get<T>(url, { ...config,
+      headers: { ...config?.headers, "Cache-Control": "no-store", Pragma: "no-cache" },
+    })).then((response) => response.data);
+  }
+  const generation = getCacheGeneration;
   const key = getCacheKey(url, config);
-  if (!tunneledAccess || cacheMs <= 0) {
+  const canCache = tunneledAccess && cacheMs > 0;
+  const retryFresh = (): Promise<T> => {
+    if (attempt >= 3) throw new Error("La configuración cambió mientras se cargaba. Actualiza la vista e intenta nuevamente.");
+    return apiGet<T>(url, config, cacheMs, attempt + 1);
+  };
+  const start = (fallback?: T): Promise<T> => {
     const pending = getInflight.get(key);
     if (pending) return pending as Promise<T>;
-    const request = runRequest().finally(() => {
-      getInflight.delete(key);
-    });
+    const request: Promise<T> = scheduleGet(() => api.get<T>(url, config))
+      .then((response) => {
+        if (generation !== getCacheGeneration) return retryFresh();
+        if (canCache) {
+          if (url === "/ui/bootstrap") writeUiBootstrapSnapshot(response.data as UiBootstrap);
+          getCache.set(key, { data: response.data, expiresAt: Date.now() + cacheMs });
+          writeSessionGetCache(key, response.data, cacheMs);
+        }
+        return response.data;
+      }, (error) => {
+        // Cancellation and authorization failures must never be hidden behind
+        // a successful older response or an authentication retry loop.
+        // Handle only this HTTP request's rejection: catching a retry's error
+        // here would restart exhausted retries from each older generation.
+        if (axios.isCancel(error) || config?.signal?.aborted || [401, 403].includes(error?.response?.status)) throw error;
+        if (generation !== getCacheGeneration) return retryFresh();
+        const stale = canCache ? (fallback ?? readSessionGetCache<T>(key, true)) : null;
+        if (stale !== null && stale !== undefined) {
+          getCache.set(key, { data: stale, expiresAt: Date.now() + Math.min(cacheMs, 15_000) });
+          return stale;
+        }
+        throw error;
+      })
+      .finally(() => {
+        // An older request must not remove a newer generation's in-flight entry.
+        if (getInflight.get(key) === request) getInflight.delete(key);
+      });
     getInflight.set(key, request);
     return request;
-  }
+  };
+  if (!canCache) return start();
   const now = Date.now();
   const cached = getCache.get(key);
   if (cached && cached.expiresAt > now) {
@@ -448,52 +497,13 @@ async function apiGet<T>(
     getCache.set(key, { data: bootstrapBacked, expiresAt: now + Math.max(cacheMs, SHORT_GET_CACHE_MS) });
     return bootstrapBacked;
   }
-  const staleSessionCached = readSessionGetCache<T>(key, true);
-  if (staleSessionCached !== null && !url.startsWith("/auth/")) {
-    if (url === "/ui/bootstrap") writeUiBootstrapSnapshot(staleSessionCached as UiBootstrap);
-    getCache.set(key, { data: staleSessionCached, expiresAt: now + Math.min(Math.max(cacheMs, 15_000), 60_000) });
-    if (!getInflight.has(key)) {
-      const refresh = runRequest()
-        .then((r) => {
-          if (url === "/ui/bootstrap") {
-            writeUiBootstrapSnapshot(r as UiBootstrap);
-          }
-          getCache.set(key, { data: r, expiresAt: Date.now() + cacheMs });
-          writeSessionGetCache(key, r, cacheMs);
-          return r;
-        })
-        .catch(() => staleSessionCached)
-        .finally(() => {
-          getInflight.delete(key);
-        });
-      getInflight.set(key, refresh);
-    }
-    return staleSessionCached;
+  const stale = readSessionGetCache<T>(key, true);
+  if (stale !== null && !url.startsWith("/auth/")) {
+    getCache.set(key, { data: stale, expiresAt: now + Math.min(Math.max(cacheMs, 15_000), 60_000) });
+    void start(stale).catch(() => undefined);
+    return stale;
   }
-  const pending = getInflight.get(key);
-  if (pending) return pending as Promise<T>;
-  const request = runRequest()
-    .then((r) => {
-      if (url === "/ui/bootstrap") {
-        writeUiBootstrapSnapshot(r as UiBootstrap);
-      }
-      getCache.set(key, { data: r, expiresAt: Date.now() + cacheMs });
-      writeSessionGetCache(key, r, cacheMs);
-      return r;
-    })
-    .catch((error) => {
-      const stale = readSessionGetCache<T>(key, true);
-      if (stale !== null) {
-        getCache.set(key, { data: stale, expiresAt: Date.now() + Math.min(cacheMs, 15_000) });
-        return stale;
-      }
-      throw error;
-    })
-    .finally(() => {
-      getInflight.delete(key);
-    });
-  getInflight.set(key, request);
-  return request;
+  return start();
 }
 
 // ---------- Auth ----------
@@ -703,6 +713,12 @@ export const IntegrationConnectionsApi = {
 };
 
 // ---------- Secrets ----------
+export function clearSecretReadCaches() { clearGetCache(); }
+function secretMutationCommitted<T>(result: T): T {
+  clearGetCache();
+  publishSecretChange();
+  return result;
+}
 export const SecretsApi = {
   list: () => apiGet<Secret[]>("/secrets"),
   vault: () => apiGet<SecretVaultSnapshot>("/secrets/vault", undefined, SHORT_GET_CACHE_MS),
@@ -717,7 +733,7 @@ export const SecretsApi = {
     value: string;
     description?: string | null;
     is_active?: boolean;
-  }) => api.post<Secret>("/secrets", data).then((r) => r.data),
+  }) => api.post<Secret>("/secrets", data).then((r) => secretMutationCommitted(r.data)),
   update: (
     id: number,
     data: {
@@ -726,9 +742,9 @@ export const SecretsApi = {
       description?: string | null;
       is_active?: boolean;
     },
-  ) => api.patch<Secret>(`/secrets/${id}`, data).then((r) => r.data),
+  ) => api.patch<Secret>(`/secrets/${id}`, data).then((r) => secretMutationCommitted(r.data)),
   usage: (id: number) => apiGet<SecretUsage[]>(`/secrets/${id}/usage`),
-  remove: (id: number) => api.delete(`/secrets/${id}`).then(() => undefined),
+  remove: (id: number) => api.delete(`/secrets/${id}`).then(() => secretMutationCommitted(undefined)),
 };
 
 // ---------- CDP / Cloudera AI ----------
@@ -1052,7 +1068,40 @@ export const ProjectsApi = {
 };
 
 // ---------- Workflows ----------
+function saveWorkflowRevision<T extends { graph_revision?: number } = WorkflowDetail>(
+  id: number,
+  path: string,
+  payload: object,
+  guard?: WorkflowRevisionGuard,
+  method: "put" | "patch" = "put",
+): Promise<T> {
+  const snapshot = JSON.parse(JSON.stringify(payload));
+  return queueWorkflowGraphSave(id, async () => {
+    guard?.beforeSave();
+    try {
+      const response = await api[method]<T>(`/workflows/${id}/${path}`, {
+        ...snapshot, ...(guard ? { base_revision: guard.getRevision() } : {}),
+      });
+      guard?.onSaved(response.data);
+      return response.data;
+    } catch (error) {
+      if (isWorkflowEditConflict(error)) guard?.onConflict();
+      throw error;
+    }
+  });
+}
+
+function importAzurePatHeaders(pat?: string) {
+  return pat ? { "X-Dagflow-Import-Azure-Pat": pat } : {};
+}
+
 export const WorkflowsApi = {
+  getFresh: (id: number) => {
+    clearGetCache();
+    return api.get<WorkflowDetail>(`/workflows/${id}`, {
+      headers: { "Cache-Control": "no-store", Pragma: "no-cache" },
+    }).then((response) => response.data);
+  },
   list: () =>
     apiGet<Workflow[]>("/workflows", undefined, LIVE_GET_CACHE_MS),
   listCancellable: (signal?: AbortSignal) =>
@@ -1077,9 +1126,11 @@ export const WorkflowsApi = {
   updateRecoveryPolicy: (id: number, data: WorkflowRecoveryPolicy) =>
     api.put<WorkflowRecoveryPolicy>(`/workflows/${id}/recovery-policy`, data).then((r) => r.data),
   preflight: (id: number, signal?: AbortSignal) =>
-    apiGet<WorkflowPreflight>(`/workflows/${id}/preflight`, { signal }, SHORT_GET_CACHE_MS),
+    apiGet<WorkflowPreflight>(`/workflows/${id}/preflight`, { signal }, 0),
   create: (data: Partial<Workflow>) =>
     api.post<Workflow>("/workflows", data).then((r) => r.data),
+  createWithGraph: (graph: { nodes: NodeIn[]; edges: EdgeIn[]; canvas_notes?: CanvasNoteIn[] }) =>
+    api.post<WorkflowDetail>("/workflows/with-graph", { graph }).then((r) => r.data),
   update: (id: number, data: Partial<Workflow>) =>
     api.patch<Workflow>(`/workflows/${id}`, data).then((r) => r.data),
   remove: (id: number) =>
@@ -1090,16 +1141,10 @@ export const WorkflowsApi = {
         data: { ids },
       })
       .then((r) => r.data),
-  saveGraph: (id: number, payload: { nodes: NodeIn[]; edges: EdgeIn[]; canvas_notes?: CanvasNoteIn[] }) => {
-    const snapshot = JSON.parse(JSON.stringify(payload)) as typeof payload;
-    return queueWorkflowGraphSave(id, () =>
-      api.put<WorkflowDetail>(`/workflows/${id}/graph`, snapshot).then((r) => r.data),
-    );
-  },
-  saveCanvasNotes: (id: number, payload: { canvas_notes: CanvasNoteIn[]; comment?: string | null }) =>
-    api
-      .put<WorkflowDetail>(`/workflows/${id}/canvas-notes`, payload)
-      .then((r) => r.data),
+  saveGraph: (id: number, payload: { nodes: NodeIn[]; edges: EdgeIn[]; canvas_notes?: CanvasNoteIn[]; base_revision?: number }, guard?: WorkflowRevisionGuard) =>
+    saveWorkflowRevision(id, "graph", payload, guard),
+  saveCanvasNotes: (id: number, payload: { canvas_notes: CanvasNoteIn[]; comment?: string | null; base_revision?: number }, guard?: WorkflowRevisionGuard) =>
+    saveWorkflowRevision(id, "canvas-notes", payload, guard),
   run: async (
     id: number,
     options?: {
@@ -1175,15 +1220,25 @@ export const WorkflowsApi = {
         cache_bytes_deleted: number;
       }>(`/workflows/${id}/nodes/runtime/reset`, payload)
       .then((r) => r.data),
-  exportJson: (id: number) =>
-    apiGet<unknown>(`/workflows/${id}/export`, undefined, SHORT_GET_CACHE_MS),
-  exportProjectZip: (id: number) =>
-    api
-      .get<Blob>(`/workflows/${id}/project/export`, {
-        responseType: "blob",
-        timeout: 310_000,
-      })
-      .then((r) => r.data),
+  exportJson: (id: number) => apiGet<unknown>(`/workflows/${id}/export`, undefined, 0),
+  exportProjectZip: (id: number, projectExclusions?: WorkflowExportExclusions, includeVersions = false) => {
+    const url = `/workflows/${id}/project/export`;
+    const config = { responseType: "blob" as const, timeout: 310_000, params: { include_versions: includeVersions } };
+    return (projectExclusions
+      ? api.post<Blob>(url, { project_exclusions: projectExclusions }, config)
+      : api.get<Blob>(url, config)).then((r) => r.data).catch(async (error: unknown) => {
+        throw await normalizeDownloadError(error);
+      });
+  },
+  exportFiles: (id: number, includeVersions: boolean, options?: { projectId?: number; directory?: string; includeEntries?: boolean }) =>
+    apiGet<WorkflowExportFiles>(`/workflows/${id}/export/files`, {
+      params: {
+        include_versions: includeVersions,
+        project_id: options?.projectId,
+        directory: options?.directory,
+        include_entries: options?.includeEntries,
+      },
+    }, 0),
   exportMeshJson: (id: number, scheduleId?: number) =>
     apiGet<unknown>(
       `/workflows/${id}/export`,
@@ -1196,8 +1251,10 @@ export const WorkflowsApi = {
       },
       0,
     ),
-  importJson: (payload: unknown) =>
-    api.post<WorkflowDetail>("/workflows/import", payload).then((r) => r.data),
+  importJson: (payload: unknown, pat?: string) =>
+    api.post<WorkflowDetail>("/workflows/import", payload, {
+      headers: importAzurePatHeaders(pat), timeout: 310_000,
+    }).then((r) => r.data),
   inspectProjectZip: (file: File, resource_mappings?: DagflowProjectResourceMappings) => {
     const body = new FormData();
     body.append("file", file);
@@ -1209,13 +1266,13 @@ export const WorkflowsApi = {
       })
       .then((r) => r.data);
   },
-  importProjectZip: (file: File, resource_mappings?: DagflowProjectResourceMappings) => {
+  importProjectZip: (file: File, resource_mappings?: DagflowProjectResourceMappings, pat?: string) => {
     const body = new FormData();
     body.append("file", file);
     body.append("resource_mappings", JSON.stringify(resource_mappings ?? {}));
     return api
       .post<WorkflowDetail>("/workflows/project/import", body, {
-        headers: { "Content-Type": "multipart/form-data" },
+        headers: { "Content-Type": "multipart/form-data", ...importAzurePatHeaders(pat) },
         timeout: 310_000,
       })
       .then((r) => r.data);
@@ -1234,7 +1291,7 @@ export const WorkflowsApi = {
       })
       .then((r) => r.data);
   },
-  importProjectFolder: (files: File[], resource_mappings?: DagflowProjectResourceMappings) => {
+  importProjectFolder: (files: File[], resource_mappings?: DagflowProjectResourceMappings, pat?: string) => {
     const body = new FormData();
     files.forEach((file) => {
       const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
@@ -1243,7 +1300,7 @@ export const WorkflowsApi = {
     body.append("resource_mappings", JSON.stringify(resource_mappings ?? {}));
     return api
       .post<WorkflowDetail>("/workflows/project/import-folder", body, {
-        headers: { "Content-Type": "multipart/form-data" },
+        headers: { "Content-Type": "multipart/form-data", ...importAzurePatHeaders(pat) },
         timeout: 310_000,
       })
       .then((r) => r.data);
@@ -1264,9 +1321,9 @@ export const WorkflowsApi = {
     project_path?: string;
     resource_mappings?: DagflowProjectResourceMappings;
     azure_pat?: string;
-  }) =>
+  }, pat?: string) =>
     api
-      .post<WorkflowDetail>("/workflows/project/azure/import", payload, { timeout: 310_000 })
+      .post<WorkflowDetail>("/workflows/project/azure/import", payload, { headers: importAzurePatHeaders(pat), timeout: 310_000 })
       .then((r) => r.data),
   syncProjectAzure: (
     id: number,
@@ -1327,14 +1384,10 @@ export const WorkflowsApi = {
       { signal },
       LIVE_GET_CACHE_MS,
     ),
-  updateSensor: (id: number, nodeKey: string, enabled: boolean) =>
-    api
-      .patch<WorkflowSensor>(`/workflows/${id}/sensors/${encodeURIComponent(nodeKey)}`, { enabled })
-      .then((r) => r.data),
-  updateSensors: (id: number, enabled: boolean) =>
-    api
-      .patch<WorkflowSensorSummary>(`/workflows/${id}/sensors`, { enabled })
-      .then((r) => r.data),
+  updateSensor: (id: number, nodeKey: string, enabled: boolean, guard?: WorkflowRevisionGuard) =>
+    saveWorkflowRevision<WorkflowSensor>(id, `sensors/${encodeURIComponent(nodeKey)}`, { enabled }, guard, "patch"),
+  updateSensors: (id: number, enabled: boolean, guard?: WorkflowRevisionGuard) =>
+    saveWorkflowRevision<WorkflowSensorSummary>(id, "sensors", { enabled }, guard, "patch"),
 };
 
 export const WorkflowPermissionsApi = {
@@ -1544,8 +1597,14 @@ export const ExecutionsApi = {
       },
       LIVE_GET_CACHE_MS,
     ),
+  canvasHistory: (workflowId: number, limit: number, beforeId: number | null, signal?: AbortSignal) =>
+    apiGet<Pick<Execution, "id" | "created_at" | "started_at">[]>("/executions/canvas-history", {
+      params: { workflow_id: workflowId, before_id: beforeId, limit }, signal,
+    }, 0),
   get: (id: number, signal?: AbortSignal) =>
     apiGet<ExecutionDetail>(`/executions/${id}`, { signal }, LIVE_GET_CACHE_MS),
+  canvas: (id: number, signal?: AbortSignal) =>
+    apiGet<ExecutionCanvas>(`/executions/${id}/canvas`, { signal }, 0),
   recentForNode: (workflowId: number, nodeKey: string) =>
     apiGet<ExecutionDetail>(
       "/executions/recent-node",
@@ -1560,6 +1619,14 @@ export const ExecutionsApi = {
     ),
   allLogs: (id: number, nodeKey?: string, signal?: AbortSignal) =>
     getAllExecutionLogs(id, nodeKey, signal),
+  logPage: (id: number, params: { before_id?: number; search?: string; node_key?: string; errors_only?: boolean; exclude_runtime_events?: boolean; limit?: number }, signal?: AbortSignal) =>
+    apiGet<{ logs: ExecutionLog[]; has_more: boolean; before_id: number | null }>(
+      `/executions/${id}/logs/page`, { params, signal }, 0),
+  diagnostics: (id: number) => apiGet<{
+    failures: { node_key: string; node_name: string; category: string; message: string; action: string }[];
+    unexecuted_downstream: { node_key: string; node_name: string; status: string; upstream_failures: string[] }[];
+    graph_source: string; execution_message: string;
+  }>(`/executions/${id}/diagnostics`, {}, 0),
   xcoms: (id: number, nodeKey?: string) =>
     apiGet<NodeXCom[]>(
       `/executions/${id}/xcoms`,

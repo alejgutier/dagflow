@@ -21,6 +21,7 @@ from ..models.workflow import Workflow
 from ..schemas.operations import WorkflowPreflightItem, WorkflowPreflightRead
 from ..schemas.workflow import EdgeIn, GraphPayload, NodeIn
 from .workflow_parameters import effective_workflow_parameters
+from .python_project_diagnostics import inspect_project_environment
 
 
 _PARAM_PATTERN = re.compile(r"\$([^\W\d][\w.-]*)", re.UNICODE)
@@ -285,13 +286,15 @@ def _check_project(
     node,
     owner_id: int | None,
     server_local_resources_allowed: bool,
+    check_python_environment: bool = False,
+    environment_cache: dict | None = None,
 ) -> None:
     config = node.config or {}
     project_id = config.get("project_id")
     if not project_id:
         return
     try:
-        project = db.get(Project, int(project_id))
+        project = db.get(Project, int(project_id), populate_existing=True)
     except (TypeError, ValueError):
         project = None
     if not project or (owner_id is not None and project.owner_id not in {None, owner_id}):
@@ -304,6 +307,19 @@ def _check_project(
             message=f"El nodo '{node.name}' apunta a un proyecto que no existe o no pertenece al dueño del flujo.",
             node_key=node.node_key,
             action="Revisa el proyecto en la sección Proyectos.",
+        )
+        return
+
+    if config.get("execution_mode") != "file" and not str(project.entry_point or "").strip():
+        _add(
+            items,
+            key=f"project_entry_point_missing:{node.node_key}",
+            category="projects",
+            status="error",
+            label="Punto de entrada obligatorio",
+            message=f"El nodo '{node.name}' ejecuta el proyecto '{project.name}' en modo orquestado y necesita un punto de entrada.",
+            node_key=node.node_key,
+            action="Configura Punto de entrada en Proyectos o cambia el nodo a Elegir archivo principal .py.",
         )
         return
 
@@ -348,6 +364,7 @@ def _check_project(
                 node_key=node.node_key,
                 action="Revisa el proyecto en la sección Proyectos.",
             )
+            return
     elif project.source == ProjectSource.AZURE_DEVOPS:
         if not server_local_resources_allowed:
             _add(
@@ -387,6 +404,20 @@ def _check_project(
                 action="Revisa el proyecto en la sección Proyectos.",
             )
 
+    if check_python_environment and server_local_resources_allowed:
+        include_package = config.get("execution_mode") != "file" or bool(config.get("install_project_package"))
+        for check in inspect_project_environment(project, probe_cache=environment_cache, include_package=include_package):
+            _add(
+                items,
+                key=f"project_environment:{node.node_key}:{check.key}",
+                category="projects",
+                status=check.status,
+                label=f"{node.name} · {check.label}",
+                message=check.message,
+                node_key=node.node_key,
+                action=check.action,
+            )
+
 
 def _check_connection(
     db: Session,
@@ -398,7 +429,7 @@ def _check_connection(
     server_local_resources_allowed: bool,
 ) -> None:
     try:
-        conn = db.get(IntegrationConnection, int(connection_id))
+        conn = db.get(IntegrationConnection, int(connection_id), populate_existing=True)
     except (TypeError, ValueError):
         conn = None
     if not conn or (owner_id is not None and conn.owner_id not in {None, owner_id}):
@@ -528,7 +559,7 @@ def _check_secret(
     owner_id: int | None,
 ) -> None:
     try:
-        secret = db.get(Secret, int(secret_id))
+        secret = db.get(Secret, int(secret_id), populate_existing=True)
     except (TypeError, ValueError):
         secret = None
     if not secret or (owner_id is not None and secret.owner_id != owner_id):
@@ -641,9 +672,11 @@ def build_workflow_preflight(
     start_node_key: str | None = None,
     requested_node_keys: list[str] | tuple[str, ...] | set[str] | None = None,
     execution_context: tuple[Execution | None, Execution | None, float | None] | None = None,
+    check_python_environment: bool = False,
 ) -> WorkflowPreflightRead:
     items: list[WorkflowPreflightItem] = []
     owner_id = workflow.owner_id
+    environment_cache: dict = {}
     scoped_nodes, scoped_edges = _scoped_workflow_items(
         workflow,
         start_node_key=start_node_key,
@@ -700,6 +733,13 @@ def build_workflow_preflight(
         )
 
     for node in scoped_nodes:
+        from .input_contracts import contract_requirements, InputContractError
+        try:
+            contract_requirements((node.config or {}).get("input_contract"))
+        except InputContractError as exc:
+            _add(items, key=f"input_contract:{node.node_key}", category="configuration", status="error",
+                 label="Contrato de entrada no válido", message=str(exc), node_key=node.node_key,
+                 action="Abre el contrato de entrada y revisa nombres y tipos de columnas.")
         if not server_local_resources_allowed:
             if node.type == NodeType.PYTHON_SCRIPT:
                 _add(
@@ -752,6 +792,8 @@ def build_workflow_preflight(
                 node=node,
                 owner_id=owner_id,
                 server_local_resources_allowed=server_local_resources_allowed,
+                check_python_environment=check_python_environment,
+                environment_cache=environment_cache,
             )
         if node.type == NodeType.SEND_EMAIL:
             _check_send_email_engine(db, items, node=node, owner_id=owner_id)
@@ -827,9 +869,12 @@ def assert_workflow_can_run(
         server_local_resources_allowed=server_local_resources_allowed,
         start_node_key=start_node_key,
         requested_node_keys=requested_node_keys,
+        check_python_environment=True,
     )
     if preflight.can_run:
         return
     first_error = next((item for item in preflight.items if item.status == "error"), None)
     detail = first_error.message if first_error else "El preflight encontró errores críticos."
+    if first_error and first_error.action:
+        detail += f" Acción: {first_error.action}"
     raise ValueError(f"Preflight bloqueó la ejecución: {detail}")

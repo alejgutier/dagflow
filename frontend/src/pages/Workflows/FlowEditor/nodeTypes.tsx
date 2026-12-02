@@ -721,12 +721,13 @@ function unionInputCount(config: Record<string, unknown> = {}): number {
 }
 
 function flowControlLineCount(config: Record<string, unknown> = {}): number {
-  return Math.max(2, Math.min(3, Math.trunc(Number(config.branch_count ?? 2) || 2)));
+  return Math.max(2, Math.min(5, Math.trunc(Number(config.branch_count ?? 2) || 2)));
 }
 
 function flowControlPortTop(index: number, count: number): string {
   if (count <= 2) return index === 0 ? "40%" : "64%";
-  return ["32%", "52%", "72%"][index] ?? "52%";
+  if (count === 3) return ["32%", "52%", "72%"][index] ?? "52%";
+  return `${Math.round((20 + index * 64 / (count - 1)) * 100) / 100}%`;
 }
 
 function unionNodeHeight(inputCount: number, compact: boolean): number {
@@ -966,7 +967,7 @@ function summarize(
     }
     case "flow_control": {
       const mode = String(config.mode ?? "join") === "split" ? "Dividir" : "Unir";
-      const count = Math.max(2, Math.min(3, Number(config.branch_count ?? 2) || 2));
+      const count = flowControlLineCount(config);
       return `${mode} ${count} líneas`;
     }
     case "human_approval": {

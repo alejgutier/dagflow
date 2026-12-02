@@ -933,10 +933,10 @@
   <div class="section-head"><div><div class="eyebrow">Primeros pasos</div><h2>Primer flujo, paso a paso</h2></div>
     <label class="section-check"><input type="checkbox" data-done="quickstart" /> Leído</label></div>
 
-<p>Esta guía corresponde a <strong>Dagflow 1.0.3</strong>, edición local, con fecha de producción <strong>10 de noviembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
+<p>Esta guía corresponde a <strong>Dagflow 1.0.4</strong>, edición local, con fecha de producción <strong>2 de diciembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
 <div class="callout ok"><strong>Tu primera prueba no necesita conexión corporativa.</strong> Vamos a leer tres filas, filtrar dos y escribir un archivo nuevo. No envía correos ni modifica bases de datos.</div>
 <ol class="steps">
-<li>Abre Dagflow y entra a <strong>Flujos</strong>. Crea un flujo llamado <em>Mi primera prueba</em>.</li>
+<li>Abre Dagflow y elige <strong>Flujos → Nuevo flujo</strong>. Dagflow guardará el borrador cuando agregues el primer nodo.</li>
 <li>Guarda el siguiente contenido como <code>ventas_prueba.csv</code> en una carpeta local, en texto plano UTF-8. No lo guardes como documento de Word.</li>
 </ol>
 <div class="code-wrap"><button class="copy" type="button">Copiar</button><pre><code>cliente,monto,ciudad
@@ -944,7 +944,7 @@ A,100,Bogota
 B,0,Cali
 C,250,Medellin</code></pre></div>
 <ol class="steps" start="3" style="counter-reset: step 2">
-<li>Agrega <strong>Read CSV</strong>. Ábrelo con doble clic, selecciona ese archivo, deja separador <code>,</code> y encabezado activado. Guarda y ejecuta el nodo. La vista previa debe mostrar <strong>3 filas y 3 columnas</strong>.</li>
+<li>Agrega <strong>Read CSV</strong> y cambia el nombre del flujo a <em>Mi primera prueba</em>. Abre el nodo con doble clic, selecciona ese archivo, deja separador <code>,</code> y encabezado activado. Guarda y ejecuta el nodo. La vista previa debe mostrar <strong>3 filas y 3 columnas</strong>.</li>
 <li>Agrega <strong>Filter Rows</strong> y conecta Read CSV → Filter Rows. En su configuración selecciona Read CSV como dataset de entrada. Agrega la condición <code>monto &gt; 0</code>. Guarda y ejecuta: deben quedar A y C.</li>
 <li>Agrega <strong>Write CSV</strong>, conecta Filter Rows → Write CSV y selecciona su dataset. Elige una ruta nueva, por ejemplo <code>C:\Datos\ventas_filtradas.csv</code> en Windows o <code>/Users/tu_usuario/Datos/ventas_filtradas.csv</code> en macOS. La carpeta debe existir y permitir escritura.</li>
 <li>Guarda el flujo, ejecútalo y abre el archivo de salida. Debe contener <strong>2 filas de datos</strong>. Revisa el estado y los logs en <strong>Ejecuciones</strong>.</li>
@@ -1330,6 +1330,8 @@ proceso.tabla_transacciones</code></pre></div>
     <label class="section-check"><input type="checkbox" data-done="python-nodes" /> Leído</label></div>
 
 <h3 id="node-python_project" data-node-type="python_project">Python project</h3>
+<p><strong>Punto de entrada</strong> es obligatorio para ejecutar el proyecto en modo orquestado. Solo puede quedar vacío si el nodo usa <strong>Elegir archivo principal .py</strong> y tiene un archivo seleccionado. La revisión previa bloquea el modo orquestado cuando falta ese dato.</p>
+<p>Antes de ejecutar, la revisión previa muestra el Python seleccionado, su versión y las dependencias faltantes o incompatibles. Incluye requisitos locales anidados y restricciones de versiones. Las dependencias que Dagflow puede preparar aparecen como advertencias; los problemas del entorno externo muestran la acción sugerida. Después de corregirlos, pulsa <strong>Revisar de nuevo</strong>. La revisión no instala paquetes; la preparación habitual conserva la política del proyecto y vuelve a verificar el entorno antes de iniciar su código.</p>
 <p>Úsalo para ejecutar un proyecto o paquete con su estructura y dependencias, no solo un bloque de código aislado.</p>
 <ol class="steps"><li>En <strong>Proyectos</strong>, registra la carpeta local o el repositorio y rama autorizados. Para repositorios privados necesitas acceso válido; no incrustes el token en la URL.</li><li>Configura <strong>Punto de entrada</strong>: un script como <code>scripts/proceso.py</code>, un entry point instalado o un módulo como <code>ventas.ejecucion</code> con ejecución como módulo activada.</li><li>Revisa argumentos predeterminados, intérprete y ambiente virtual. Una venv externa se utiliza tal como está: debes preparar allí sus dependencias.</li><li>Si Dagflow administra el entorno, elige la estrategia de instalación: siempre, primera vez o solo dependencias faltantes, según la reproducibilidad que necesites.</li><li>En el nodo Python project selecciona el proyecto. Define <strong>Args (override)</strong> solo si quieres reemplazar sus argumentos para ese nodo y elige un secreto si el proceso lo requiere.</li><li>Ejecuta una prueba pequeña y revisa intérprete, entrada y argumentos en los logs sin exponer secretos.</li></ol>
 <p>Ejemplo de argumentos parametrizados: <code>--fecha $fechahoy</code>, siempre que tu programa acepte ese argumento. Las versiones que necesita un proyecto pueden diferir de las del iniciador de Dagflow: no instales todo en el entorno equivocado. Si usas un intérprete personalizado, prueba el proyecto allí.</p>
@@ -1420,13 +1422,18 @@ aws sso login --profile otro-perfil</code></pre></div>
   <div class="section-head"><div><div class="eyebrow">Operación diaria</div><h2>Paralelismo, Flow Control y Branch</h2></div>
     <label class="section-check"><input type="checkbox" data-done="flow-control" /> Leído</label></div>
 
+<h3 id="execution-efficiency">Consola y densidad de interfaz</h3>
+<p>Dagflow usa un diseño compacto en la navegación, la biblioteca de nodos, los formularios y las tablas. El zoom del canvas se ajusta con sus propios controles.</p>
+<p>La consola carga las últimas líneas y ofrece <strong>Cargar anteriores</strong>. La búsqueda consulta todo el historial y <strong>Descargar todo</strong> incluye los logs no cargados en pantalla. Las líneas largas permiten desplazamiento horizontal. Despliega <strong>Huella de ejecución</strong> o <strong>Salidas publicadas</strong> cuando necesites su detalle. Si una ejecución falla, el diagnóstico orienta la revisión y permite abrir los logs del nodo.</p>
+<h3 id="input-contracts">Contratos de entrada opcionales</h3>
+<p>En un consumidor ETL o en Python Script, abre <strong>Contrato de entrada</strong> para exigir nombres exactos de columnas y tipos antes de procesar. Selecciona la entrada correspondiente cuando hay varias. Se comprueba el archivo Parquet o Arrow de esa ejecución; las columnas adicionales están permitidas. Un contrato vacío no cambia los flujos existentes. Los contratos viajan con la configuración al exportar el flujo.</p>
 <h3 id="node-flow_control" data-node-type="flow_control">Flow Control</h3>
 <p>Los controles que no producen datos dejan disponibles los datasets anteriores. Por ejemplo, <strong>Read CSV → Wait → Flow Control → Human Approval → Select Columns</strong> permite elegir las columnas del CSV y sigue esperando la aprobación. Si confluyen dos datasets distintos, el nodo siguiente muestra ambos para que elijas uno: Flow Control sincroniza tareas, no une filas. Para unir datos usa Join o Union.</p>
-<p>En <strong>Operación</strong> elige <strong>Dividir línea</strong> o <strong>Unir líneas</strong> y selecciona dos o tres ramas/entradas.</p>
+<p>En <strong>Operación</strong> elige <strong>Dividir línea</strong> o <strong>Unir líneas</strong> y selecciona entre dos y cinco ramas/entradas.</p>
 <div class="table-wrap"><table><thead><tr><th>Objetivo</th><th>Cómo conectarlo</th><th>Resultado</th></tr></thead><tbody>
-<tr><td>Abrir trabajo paralelo</td><td>Proceso inicial → Flow Control (Dividir) → dos o tres procesos.</td><td>Habilita las salidas independientes; no elige solo una.</td></tr>
-<tr><td>Esperar tareas que deben salir bien</td><td>Finales de dos o tres líneas → Flow Control (Unir), política <em>Todas deben terminar correctamente</em> → continuación.</td><td>Una rama fallida impide esa continuación.</td></tr>
-<tr><td>Hacer una acción de cierre</td><td>Finales de dos o tres líneas → Flow Control (Unir), política <em>Continuar cuando todas terminen</em> → cierre.</td><td>Espera la finalización de sus entradas aunque alguna falle. No convierte el fallo en éxito.</td></tr>
+<tr><td>Abrir trabajo paralelo</td><td>Proceso inicial → Flow Control (Dividir) → entre dos y cinco procesos.</td><td>Habilita las salidas independientes; no elige solo una.</td></tr>
+<tr><td>Esperar tareas que deben salir bien</td><td>Finales de entre dos y cinco líneas → Flow Control (Unir), política <em>Todas deben terminar correctamente</em> → continuación.</td><td>Una rama fallida impide esa continuación.</td></tr>
+<tr><td>Hacer una acción de cierre</td><td>Finales de entre dos y cinco líneas → Flow Control (Unir), política <em>Continuar cuando todas terminen</em> → cierre.</td><td>Espera la finalización de sus entradas aunque alguna falle. No convierte el fallo en éxito.</td></tr>
 </tbody></table></div>
 <p>Ejemplo: una rama genera un reporte y otra descarga una tabla; el Join de ejecución libera la tarea siguiente cuando se cumple su política. No conectes ramas excluyentes de Branch a una barrera que exige éxito de todas sin revisar qué debe pasar con la rama no elegida.</p>
 <h3 id="node-branch" data-node-type="branch">Branch</h3>
@@ -1624,6 +1631,9 @@ aws sso login --profile otro-perfil</code></pre></div>
 <tr><td>La aplicación Dagflow compilada</td><td>Entrega de aplicación o preparación del árbol para GitHub.</td><td>Instalación/runtime y requisitos de integraciones. No contiene automáticamente tus flujos personales.</td></tr>
 </tbody></table></div>
 <h3>Exportar e importar un flujo</h3>
+<p>En <strong>Flujos → Exportar</strong>, elige <strong>JSON</strong> para compartir el flujo, su historial y la configuración de sus proyectos de Azure DevOps. Dagflow detecta los proyectos vinculados y ofrece <strong>Continuar con ZIP</strong> cuando encuentra alguno local. Esa opción conserva también el historial del flujo.</p>
+<p>En <strong>Proyecto Dagflow ZIP</strong>, marca las carpetas o archivos que quieras incluir. Todos los archivos exportables están seleccionados por defecto. Usa <strong>Seleccionar todo</strong> o <strong>Desmarcar todo</strong> para cambiar la selección de una vez. Puedes desplegar una carpeta y marcar solo un archivo. Las carpetas con parte de su contenido seleccionado muestran una casilla intermedia. Los entornos virtuales y archivos protegidos se excluyen automáticamente. Al importar el ZIP, <strong>Usar proyecto incluido</strong> restaura los archivos y enlaza el nodo con el proyecto importado. También puedes elegir un proyecto existente.</p>
+<p>Los proyectos de Azure DevOps conservan el repositorio, la rama y las opciones de ejecución. En <strong>Tu PAT de Azure DevOps</strong>, ingresa un PAT de tu cuenta con acceso de lectura al repositorio. Si Dagflow verifica el acceso, clona la rama y guarda el PAT en tu proyecto para futuras ejecuciones. Puedes dejar el campo vacío y usar <strong>Proyectos → Preparar origen</strong> más adelante. Los entornos virtuales, los archivos <code>.env</code> y las credenciales se configuran en destino.</p>
 <ol class="steps"><li>Guarda y prueba el flujo. Usa variables para rutas que cambian entre computadores.</li><li>Revisa nodos con archivos externos: scripts, YAML, modelos, entradas y adjuntos locales. Asegura su disponibilidad en la entrega autorizada; no supongas que todas las rutas se empaquetan.</li><li>Exporta e incluye instrucciones sobre conexión, parámetros de negocio y resultado esperado, sin credenciales.</li><li>En destino, importa y revisa el resumen de dependencias/remapeos. Vuelve a seleccionar los secretos locales.</li><li>Ejecuta una muestra de prueba y comprueba resultados antes de activar envíos o calendarización.</li></ol>
 <details><summary>Proyecto portable por CLI — para operadores técnicos</summary>
 <p>Desde la carpeta del proyecto exportado, puedes inspeccionar y asociar dependencias. Reemplaza los alias del ejemplo por los que declare tu proyecto.</p>

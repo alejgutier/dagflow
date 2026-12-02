@@ -15,6 +15,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..engine.project_environment import resolve_venv
 from ..models.node import NodeType, coerce_node_type
 from ..models.project import Project
 
@@ -69,6 +70,11 @@ def capture_project_source_snapshot(project: Project, workdir: Path) -> dict[str
     if not root.exists() or not root.is_dir():
         raise ProjectSourceSnapshotError(f"La carpeta del proyecto no existe: {root}")
 
+    try:
+        configured_venv, explicit_venv = resolve_venv(root, getattr(project, "venv_path", None))
+    except (OSError, RuntimeError) as exc:
+        raise ProjectSourceSnapshotError("No se pudo resolver el ambiente virtual configurado del proyecto.") from exc
+
     rows: list[dict[str, Any]] = []
     total_bytes = 0
     pending = [root]
@@ -84,10 +90,24 @@ def capture_project_source_snapshot(project: Project, workdir: Path) -> dict[str
                 mode = path.lstat().st_mode
             except OSError as exc:
                 raise ProjectSourceSnapshotError(f"No se pudo inspeccionar {relative}: {exc}") from exc
+            if explicit_venv and (stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+                try:
+                    if path.resolve() == configured_venv:
+                        continue
+                except (OSError, RuntimeError):
+                    # Unrelated broken/looping links keep their existing
+                    # literal-target fingerprint, without traversing them.
+                    pass
             if stat.S_ISDIR(mode):
                 generated_metadata = path.name.endswith((".egg-info", ".dist-info"))
-                if path.name not in _IGNORED_DIRECTORIES and not generated_metadata:
-                    pending.append(path)
+                if path.name in _IGNORED_DIRECTORIES or generated_metadata:
+                    continue
+                try:
+                    if (path / "pyvenv.cfg").is_file() or (path / "conda-meta").is_dir():
+                        continue
+                except OSError as exc:
+                    raise ProjectSourceSnapshotError(f"No se pudo inspeccionar {relative}: {exc}") from exc
+                pending.append(path)
                 continue
             if path.name in _IGNORED_FILES:
                 continue

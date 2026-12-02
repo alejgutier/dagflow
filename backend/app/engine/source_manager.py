@@ -6,10 +6,13 @@ For AZURE_DEVOPS projects we clone (or `git pull`) the repo into
 """
 from __future__ import annotations
 
+import base64
 import shutil
 import os
 import re
 import stat
+import subprocess
+import tempfile
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Optional
@@ -113,15 +116,76 @@ def _project_workdir(project: Project) -> Path:
     return settings.workspaces_dir / f"project_{project.id}"
 
 
+def prepare_imported_azure_source(project: Project, pat: str) -> None:
+    """Prepare an imported repo using the receiver's PAT supplied for this import."""
+    target = _project_workdir(project)
+    has_checkout = (target / ".git").is_dir()
+    public_url = validate_azure_repo_url(project.repo_url or "")
+    parsed = urlparse(public_url)
+    host = parsed.hostname or ""
+    if (parsed.scheme != "https" or parsed.username is not None or parsed.port not in (None, 443)
+            or not (host == "dev.azure.com" or host.endswith(".visualstudio.com"))):
+        raise RuntimeError("Revisa la URL y usa Preparar origen para clonar este servidor desde Proyectos.")
+    if not pat:
+        if has_checkout and project.azure_pat:
+            return
+        raise RuntimeError("Agrega tu PAT de Azure DevOps y usa Preparar origen desde Proyectos.")
+
+    branch = _repo_branch(project.repo_branch)
+    credential = base64.b64encode(f"dagflow:{pat}".encode()).decode("ascii")
+    env = {
+        **_git_env(),
+        # Ignore Git URL rewrites and send the PAT only to the validated HTTPS host.
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_PARAMETERS": "",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": f"http.https://{parsed.netloc}/.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {credential}",
+        "GIT_CONFIG_KEY_1": "http.followRedirects", "GIT_CONFIG_VALUE_1": "false",
+    }
+    if has_checkout:
+        # Verify a replacement PAT without touching an existing working tree.
+        _run_import_git(["ls-remote", "--exit-code", "--heads", "--", public_url, f"refs/heads/{branch}"], env)
+        return
+    if target.exists():
+        raise RuntimeError("La carpeta de trabajo está incompleta. Usa Preparar origen desde Proyectos.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
+    try:
+        _run_import_git(["clone", "--branch", branch, "--", public_url, str(staging)], env)
+        try:
+            staging.rename(target)
+        except OSError:
+            if not (target / ".git").is_dir():
+                raise
+    finally:
+        _remove_tree_robust(staging)
+
+
+def _run_import_git(args: list[str], env: dict[str, str]) -> None:
+    try:
+        result = subprocess.run(
+            [Git.GIT_PYTHON_GIT_EXECUTABLE, *args], env={**os.environ, **env},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Se agotó el tiempo de conexión a Azure DevOps. Puedes reintentar desde Proyectos.") from None
+    if result.returncode:
+        raise RuntimeError("No se pudo acceder al repositorio. Revisa el PAT y la rama en Proyectos.")
+
+
 def get_managed_project_workdir(project: Project) -> Optional[Path]:
     """Return Dagflow-owned source copy, if the project has one.
 
-    Local projects point to folders owned by the user or company file system and
-    must never be removed by project deletion. Azure DevOps projects are cloned
-    into Dagflow's workspace area, so that copy can be cleaned up safely.
+    Ordinary local folders belong to the user. Imported local source and Azure
+    clones live in Dagflow's workspace area and can be cleaned up on deletion.
     """
     if project.source == ProjectSource.AZURE_DEVOPS:
         return _project_workdir(project)
+    if project.source == ProjectSource.LOCAL and project.local_path:
+        path = Path(project.local_path).expanduser().resolve()
+        imported_root = (settings.workspaces_dir / "imported_projects").resolve()
+        if path.parent == imported_root and path.name.startswith(f"project_{project.id}_"):
+            return path
     return None
 
 

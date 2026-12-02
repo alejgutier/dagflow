@@ -98,13 +98,6 @@ export function useCanvasChromeController({
   }, []);
 
   useEffect(() => {
-    document.documentElement.dataset.density = "compact";
-    return () => {
-      delete document.documentElement.dataset.density;
-    };
-  }, []);
-
-  useEffect(() => {
     window.dispatchEvent(
       new CustomEvent("dagflow:focus-mode", { detail: { active: isCanvasFullscreen } }),
     );

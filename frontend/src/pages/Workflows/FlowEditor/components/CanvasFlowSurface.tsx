@@ -48,6 +48,9 @@ interface CanvasFlowSurfaceProps {
   theme: string;
   readOnly: boolean;
   defaultEdgeType: string;
+  nodeTypes?: FlowProps["nodeTypes"];
+  showStatusSummary?: boolean;
+  executionReview?: boolean;
   onNodesChange?: FlowProps["onNodesChange"];
   onEdgesChange?: FlowProps["onEdgesChange"];
   onConnect?: FlowProps["onConnect"];
@@ -224,6 +227,9 @@ export function CanvasFlowSurface({
   theme,
   readOnly,
   defaultEdgeType,
+  nodeTypes = FLOW_NODE_TYPES,
+  showStatusSummary = true,
+  executionReview = false,
   onNodesChange,
   onEdgesChange,
   onConnect,
@@ -258,6 +264,7 @@ export function CanvasFlowSurface({
   const viewport = useViewport();
   const { zoom } = viewport;
   const viewLevel = canvasViewLevelForZoom(zoom);
+  const smallReviewMap = executionReview && (surfaceSize.width < 620 || surfaceSize.height < 220);
   const nodeCount = nodes.length;
   const statusSummary = useMemo(() => canvasStatusSummary(nodes), [nodes]);
   const offscreenNodeCount = useMemo(
@@ -465,7 +472,7 @@ export function CanvasFlowSurface({
       nodes={nodes}
       edges={visibleEdges}
       className={`dagflow-canvas dagflow-canvas-${viewLevel} ${nodeCount <= 4 ? "dagflow-canvas-sparse" : ""} transition-opacity duration-100 ${viewportReady ? "opacity-100" : "opacity-0"}`}
-      nodeTypes={FLOW_NODE_TYPES}
+      nodeTypes={nodeTypes}
       edgeTypes={FLOW_EDGE_TYPES}
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
@@ -530,7 +537,7 @@ export function CanvasFlowSurface({
         canvasActiveRef={canvasActiveRef}
         surfaceRef={surfaceRef}
       />
-      {nodeCount >= 6 && (
+      {showStatusSummary && nodeCount >= 6 && (
         <Panel position="top-left" className="!m-3">
           <div className="canvas-status-hud nodrag nopan" aria-label={tr("Resumen del canvas", "Canvas summary") }>
             <span className={`canvas-status-hud-level is-${viewLevel}`}>
@@ -581,10 +588,16 @@ export function CanvasFlowSurface({
       )}
       {showMiniMap && (
         <MiniMap
-          className={`canvas-minimap canvas-minimap-${viewLevel} ${statusSummary.active > 0 ? "is-runtime-active" : ""}`}
+          className={`canvas-minimap ${executionReview ? "canvas-minimap-execution" : `canvas-minimap-${viewLevel}`} ${statusSummary.active > 0 ? "is-runtime-active" : ""}`}
+          ariaLabel={executionReview ? tr("Minimapa del recorrido", "Execution minimap") : undefined}
+          style={executionReview ? { width: smallReviewMap ? 110 : 148, height: smallReviewMap ? 68 : 98 } : undefined}
           position="bottom-right"
           pannable
           zoomable
+          onClick={executionReview ? (_, point) => {
+            const instance = flowInstanceRef.current;
+            if (instance) void instance.setCenter(point.x, point.y, { zoom: instance.getZoom() });
+          } : undefined}
           maskColor={theme === "dark" ? "rgba(6, 11, 20, 0.52)" : "rgba(203, 213, 225, 0.38)"}
           nodeColor={(node) => {
             if (isCanvasNoteNodeId(node.id)) {
@@ -594,6 +607,7 @@ export function CanvasFlowSurface({
             if (statusKind === "active") return theme === "dark" ? "#d58945" : "#a96528";
             if (statusKind === "failed") return theme === "dark" ? "#ef6574" : "#dc3348";
             if (statusKind === "success") return theme === "dark" ? "#2fc985" : "#0e9f6e";
+            if (executionReview) return theme === "dark" ? "#94a3b8" : "#64748b";
             const type = (node.data as SfNodeData)?.type;
             if (!type) return "#f97316";
             return theme === "dark"

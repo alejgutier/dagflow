@@ -10,6 +10,8 @@ python-dotenv==1.0.1
 apscheduler==3.10.4
 python-multipart==0.0.19
 PyYAML==6.0.2
+# Parse project constraints/markers without importing project packages.
+packaging>=23.2
 tomli==2.4.1; python_version < "3.11"
 # Harbor is installed on demand in an isolated environment: ImpalaHelper's
 # pandas pin is incompatible with Dagflow's data stack.

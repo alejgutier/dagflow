@@ -1,3 +1,4 @@
+import { InputContractConfig } from "./components/InputContractConfig";
 import { T, useTr } from "../../../lib/i18n";
 import { Suspense, lazy, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1029,9 +1030,12 @@ export function NodeConfigModal({
     state.config.ingestion_mode ??
       (state.config.expected_dates && !state.config.target_sql ? "parameters" : "reference_table"),
   );
+  const guideProjectEntryPoint = showCreateProject
+    ? newProject.entry_point
+    : projects.data?.find((project) => project.id === Number(state.config.project_id))?.entry_point;
   const guideItems = useMemo(
-    () => guideRequiredItems(type, state.config, sensorType, sensorIngestionMode, tr),
-    [sensorIngestionMode, sensorType, state.config, type],
+    () => guideRequiredItems(type, state.config, sensorType, sensorIngestionMode, tr, guideProjectEntryPoint),
+    [guideProjectEntryPoint, sensorIngestionMode, sensorType, state.config, tr, type],
   );
   const guideMissingItems = guideItems.filter((item) => !item.complete);
   const guideProgressPercent = guideItems.length
@@ -1578,6 +1582,11 @@ export function NodeConfigModal({
             tr={tr}
             onExpandedChange={setGuideExpanded}
           />}
+          {!pythonScriptIsFullscreen && type !== "data_quality_lz" && <div className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-bg-panel p-3 text-xs" aria-label={tr("Resumen del nodo", "Node summary")}>
+            <div className="min-w-0"><span className="label">{tr("Entrada", "Input")}</span><p className="truncate" title={selectedSingleInputOption?.label}>{selectedSingleInputOption?.label || (etlInputOptions.length ? tr("Datasets del flujo", "Workflow datasets") : tr("Configuración / dependencias", "Configuration / dependencies"))}</p></div>
+            <div className="min-w-0 border-l border-line pl-2"><span className="label">{tr("Operación", "Operation")}</span><p className="truncate" title={guide.purpose}>{nodeTypeLabel}</p></div>
+            <div className="min-w-0 border-l border-line pl-2"><span className="label">{tr("Salida", "Output")}</span><p className="truncate" title={String(state.config.output_path || "")}>{String(state.config.output_path || "").split(/[\\/]/).pop() || (type === "send_email" ? tr("Notificación por correo", "Email notification") : isEtlNode(type) || type === "python_script" ? tr("Dataset y resultados", "Dataset and results") : tr("Estado y registros", "Status and logs"))}</p></div>
+          </div>}
           {!pythonScriptIsFullscreen && (
             <>
         <div className="px-1 py-1">
@@ -2072,6 +2081,13 @@ export function NodeConfigModal({
         )}
         </Suspense>
 
+        {!pythonScriptIsFullscreen && type !== "data_quality_lz" && ((singleInputPathKey && isEtlNode(type)) || type === "etl_join" || type === "etl_dataset_comparison" || type === "etl_union" || type === "python_script") && <InputContractConfig
+          value={state.config.input_contract} onChange={(value) => setCfg("input_contract", value)} columns={availableColumns} tr={tr}
+          slots={type === "etl_join" || type === "etl_dataset_comparison" ? [{ key: "left", label: tr("Entrada izquierda", "Left input") }, { key: "right", label: tr("Entrada derecha", "Right input") }]
+            : type === "etl_union" ? [1, 2, 3].slice(0, Math.max(2, Array.isArray(state.config.input_paths) ? state.config.input_paths.length : 2)).map((index) => ({ key: `input_${index}`, label: tr(`Entrada ${index}`, `Input ${index}`) }))
+            : [{ key: "input", label: tr("Dataset seleccionado", "Selected dataset") }]} />}
+        <details className="rounded-xl border border-line bg-bg-panel p-3">
+          <summary className="cursor-pointer text-xs font-semibold">{tr("Opciones avanzadas de ejecución", "Advanced execution options")} · {retrySummary}</summary>
         <NodeRetrySettings
           state={state}
           setState={setState}
@@ -2080,6 +2096,7 @@ export function NodeConfigModal({
           retrySummary={retrySummary}
           tr={tr}
         />
+        </details>
       </div>
       </div>
 

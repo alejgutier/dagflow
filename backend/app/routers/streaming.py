@@ -32,6 +32,7 @@ from ..models.execution import (
 )
 from ..models.workflow import Workflow
 from ..models.workflow_permission import WorkflowPermission
+from ..engine.execution_events import parse_node_event_line
 from ..engine.live_handoff import mark_execution_stream_observer_ready
 from ..services.node_reuse import project_reused_node_timings
 
@@ -46,7 +47,6 @@ TERMINAL = {
 }
 
 _SENSOR_EVENT_PREFIX = "::dagflow:sensor "
-_NODE_EVENT_LOG_PREFIX = "::dagflow:node "
 _LOOP_XCOM_KEY_MAP = {
     "quality_progress": "quality_progress",
     "loop_index": "loop_index",
@@ -97,16 +97,6 @@ def _parse_sensor_event_line(line: str) -> Optional[dict[str, Any]]:
         return None
     try:
         payload = json.loads(line[len(_SENSOR_EVENT_PREFIX):].strip())
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) else None
-
-
-def _parse_node_event_line(line: str) -> Optional[dict[str, Any]]:
-    if not line.startswith(_NODE_EVENT_LOG_PREFIX):
-        return None
-    try:
-        payload = json.loads(line[len(_NODE_EVENT_LOG_PREFIX):].strip())
     except json.JSONDecodeError:
         return None
     return payload if isinstance(payload, dict) else None
@@ -382,7 +372,12 @@ async def _event_generator(
     # advances this generator. Release the bounded manual-launch handoff now,
     # so the worker cannot outrun the browser's first authoritative update.
     mark_execution_stream_observer_ready(execution_id)
-    last_log_id = 0
+    # The paged console already fetched older lines. Legacy clients still get
+    # the complete replay when no cursor is supplied.
+    try:
+        last_log_id = max(0, int(getattr(request, "query_params", {}).get("after_id", "0")))
+    except (ValueError, TypeError):
+        last_log_id = 0
     last_node_signature: Dict[int, str] = {}
     last_exec_signature: Optional[str] = None
     event_sequence = 0
@@ -426,7 +421,7 @@ async def _event_generator(
                     state = payload.get("sensor_state") or payload.get("status")
                     if isinstance(state, str) and state.strip():
                         sensor_log_states[row.node_key] = (state.strip(), row.timestamp)
-                node_transition_payload = _parse_node_event_line(row.line)
+                node_transition_payload = parse_node_event_line(row.line)
                 if node_transition_payload:
                     node_transition, recovered_missed_running = _serialize_logged_node_transition(
                         db,
@@ -526,6 +521,7 @@ async def stream_execution(
     execution_id: int,
     request: Request,
     token: str | None = Query(default=None, description="Legacy JWT query token."),
+    after_id: int = Query(default=0, ge=0),
 ):
     """SSE stream of an execution. New clients authenticate with the session cookie."""
     db = SessionLocal()

@@ -94,7 +94,7 @@ export function WorkflowExportMenu({
             <span className="min-w-0">
               <span className="block text-sm font-bold text-ink-primary">JSON</span>
               <span className="block text-xs leading-5 text-ink-muted">
-                {tr("Snapshot liviano del flujo.", "Lightweight workflow snapshot.")}
+                {tr("Flujo, historial y configuración de Azure DevOps.", "Workflow, history and Azure DevOps configuration.")}
               </span>
             </span>
           </button>
@@ -115,7 +115,7 @@ export function WorkflowExportMenu({
                 {tr("Proyecto Dagflow ZIP", "Dagflow Project ZIP")}
               </span>
               <span className="block text-xs leading-5 text-ink-muted">
-                {tr("Estructura versionable con pasos y manifiesto.", "Versionable structure with steps and manifest.")}
+                {tr("Flujo y archivos de proyectos locales.", "Workflow and local project files.")}
               </span>
             </span>
           </button>

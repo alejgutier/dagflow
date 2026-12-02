@@ -1,7 +1,7 @@
 import { T, useTr } from "../../lib/i18n";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readWorkflowReturnState } from "../../lib/executionNavigation";
 import {
   Background,
@@ -55,6 +55,7 @@ import {
 
 import { ExecutionsApi, PlatformApi, WorkflowsApi } from "../../lib/api";
 import { openExecutionStream } from "../../lib/stream";
+import { VirtualLogList } from "../../components/VirtualLogList";
 import { PageHeader } from "../../components/PageHeader";
 import { PageLoading } from "../../components/PageLoading";
 import { Modal } from "../../components/Modal";
@@ -851,7 +852,7 @@ function NodeTimelineRow({
             {executionIsActive && node.cache_reused && <T es="Reutilizado ·" en="Reused ·" />} {nodeDuration(node)}
           </span>
           {executionIsActive && node.cache_reused && node.reused_from_execution_id && <span><T es="Origen" en="Source" /> #{node.reused_from_execution_id}</span>}
-          <span>{logCount} <T es={"registros"} en={"records"} /></span>
+          <span>{logCount} <T es={"logs cargados"} en={"loaded logs"} /></span>
           {node.return_code !== null && <span>rc={node.return_code}</span>}
           {node.attempt > 1 && <span><T es={"intentar"} en={"attempt"} /> {node.attempt}</span>}
         </div>
@@ -877,32 +878,27 @@ export function ExecutionDetail() {
   const tr = (es: string, en: string) => (language === "en" ? en : es);
   const tunneledAccess = isTunneledAccess();
 
+  const [streaming, setStreaming] = useState(false);
+  const [footprintOpen, setFootprintOpen] = useState(false);
+  const [outputsOpen, setOutputsOpen] = useState(false);
+  const [downloadingLogs, setDownloadingLogs] = useState(false);
+  const [searchTerm, setSearchTerm] = useState("");
+  const [streamStart, setStreamStart] = useState<{ id: number; cursor: number } | null>(null);
   const initial = useQuery({
     queryKey: ["execution", execId],
     queryFn: () => ExecutionsApi.get(execId),
-    staleTime: tunneledAccess ? 60_000 : 0,
-    refetchInterval: (query) =>
-      LIVE_EXECUTION_STATUSES.includes(query.state.data?.status as ExecutionStatus)
-        ? pollInterval(2_000, tunneledAccess ? 15_000 : 5_000)
-        : false,
+    staleTime: 0,
+    refetchInterval: (query) => LIVE_EXECUTION_STATUSES.includes(query.state.data?.status as ExecutionStatus)
+      ? pollInterval(streaming ? 30_000 : 2_000, streaming ? 60_000 : 5_000) : false,
   });
-  const initialLogs = useQuery({
-    queryKey: ["execution", execId, "logs"],
-    queryFn: ({ signal }) => ExecutionsApi.allLogs(execId, undefined, signal),
-    enabled: Boolean(execId),
-    staleTime: tunneledAccess ? 30_000 : 0,
-  });
-
   const [exec, setExec] = useState<ExecutionDetailType | null>(null);
   const [logs, setLogs] = useState<ExecutionLog[]>([]);
-  const [streaming, setStreaming] = useState(false);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [showOnlySelectedLogs, setShowOnlySelectedLogs] = useState(false);
   const [logSearch, setLogSearch] = useState("");
   const [showErrorLogsOnly, setShowErrorLogsOnly] = useState(false);
   const [showTechnicalLogs, setShowTechnicalLogs] = useState(false);
   const [, setLiveTick] = useState(0);
-  const logsBoxRef = useRef<HTMLDivElement | null>(null);
   const logsSectionRef = useRef<HTMLDivElement | null>(null);
   const [logsFullscreen, setLogsFullscreen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -914,6 +910,22 @@ export function ExecutionDetail() {
   const [expandedPythonRecoveryNode, setExpandedPythonRecoveryNode] = useState<string | null>(null);
   const [approvalComments, setApprovalComments] = useState<Record<number, string>>({});
   const seenLogIds = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSearchTerm(logSearch.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [logSearch]);
+  const initialLogs = useInfiniteQuery({
+    queryKey: ["execution", execId, "logs", searchTerm, showOnlySelectedLogs ? selectedNodeKey : null, showErrorLogsOnly],
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam, signal }) => ExecutionsApi.logPage(execId, {
+      before_id: pageParam, search: searchTerm,
+      node_key: showOnlySelectedLogs ? selectedNodeKey ?? undefined : undefined,
+      errors_only: showErrorLogsOnly,
+    }, signal),
+    getNextPageParam: (page) => page.has_more ? page.before_id ?? undefined : undefined,
+    refetchInterval: () => !streaming && LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
+      ? pollInterval(3_000, 8_000) : false,
+  });
   const workflow = useQuery({
     queryKey: ["workflow", exec?.workflow_id],
     queryFn: () => WorkflowsApi.get(exec!.workflow_id),
@@ -923,7 +935,7 @@ export function ExecutionDetail() {
   const xcomsQuery = useQuery({
     queryKey: ["execution", execId, "xcoms"],
     queryFn: () => ExecutionsApi.xcoms(execId),
-    enabled: Boolean(execId),
+    enabled: Boolean(execId && outputsOpen),
     staleTime: tunneledAccess ? 60_000 : 0,
     refetchInterval: () =>
       LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
@@ -933,7 +945,7 @@ export function ExecutionDetail() {
   const telemetryQuery = useQuery({
     queryKey: ["execution", execId, "telemetry"],
     queryFn: () => PlatformApi.executionTelemetry(execId),
-    enabled: Boolean(execId),
+    enabled: Boolean(execId && footprintOpen),
     refetchInterval: () =>
       LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
         ? pollInterval(3_000, tunneledAccess ? 20_000 : 8_000)
@@ -942,7 +954,7 @@ export function ExecutionDetail() {
   const datasetsQuery = useQuery({
     queryKey: ["execution", execId, "datasets"],
     queryFn: () => PlatformApi.executionDatasets(execId),
-    enabled: Boolean(execId),
+    enabled: Boolean(execId && footprintOpen),
     refetchInterval: () =>
       LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
         ? pollInterval(4_000, tunneledAccess ? 25_000 : 10_000)
@@ -951,7 +963,7 @@ export function ExecutionDetail() {
   const capsuleQuery = useQuery({
     queryKey: ["execution", execId, "capsule"],
     queryFn: () => PlatformApi.executionCapsule(execId),
-    enabled: Boolean(execId),
+    enabled: Boolean(execId && footprintOpen),
     staleTime: LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus) ? 0 : 60_000,
   });
   const recoveryPolicyQuery = useQuery({
@@ -959,6 +971,11 @@ export function ExecutionDetail() {
     queryFn: () => WorkflowsApi.recoveryPolicy(exec!.workflow_id),
     enabled: Boolean(exec?.workflow_id),
     staleTime: 30_000,
+  });
+  const diagnosticsQuery = useQuery({
+    queryKey: ["execution", execId, "diagnostics", exec?.state_version],
+    queryFn: () => ExecutionsApi.diagnostics(execId),
+    enabled: exec?.status === "failed", staleTime: 30_000,
   });
   const recoveryPlanQuery = useQuery({
     queryKey: ["execution", execId, "recovery-plan", recoveryMode],
@@ -979,46 +996,50 @@ export function ExecutionDetail() {
   });
 
   useEffect(() => {
-    if (initial.data && exec === null) {
-      setExec(initial.data);
-      const running = initial.data.node_executions.find((node) => ACTIVE_NODE_STATUSES.includes(node.status));
-      const failed = initial.data.node_executions.find((node) => node.status === "failed");
-      setSelectedNodeKey((running ?? failed ?? initial.data.node_executions[0])?.node_key ?? null);
-    }
-  }, [initial.data, exec]);
+    setExec(null); setLogs([]); setSelectedNodeKey(null); setLogSearch("");
+    setShowOnlySelectedLogs(false); setFootprintOpen(false); setOutputsOpen(false);
+    seenLogIds.current.clear();
+  }, [execId]);
 
   useEffect(() => {
     if (!initial.data) return;
-    setExec((current) => current
-      ? { ...current, approval_requests: initial.data!.approval_requests ?? [] }
-      : current);
-  }, [initial.data?.approval_requests]);
-
-  useEffect(() => {
-    if (!initialLogs.data) return;
-    setLogs((current) => {
-      const byId = new Map<number, ExecutionLog>();
-      for (const log of initialLogs.data) byId.set(log.id, log);
-      for (const log of current) byId.set(log.id, log);
-      const ordered = [...byId.values()].sort((a, b) => a.id - b.id);
-      seenLogIds.current = new Set(ordered.map((log) => log.id));
-      return ordered;
+    setExec((current) => {
+      if (!current || current.id !== initial.data.id) return initial.data;
+      if ((current.state_version ?? 0) > (initial.data.state_version ?? 0)) return current;
+      return { ...initial.data, node_executions: initial.data.node_executions.map((node) => {
+        const live = current.node_executions.find((item) => item.id === node.id);
+        return live ? mergeLiveNodeExecution(live, node) : node;
+      }) };
     });
-  }, [initialLogs.data]);
+    setSelectedNodeKey((key) => key ?? initial.data.node_executions.find((node) => node.status === "failed")?.node_key
+      ?? initial.data.node_executions[0]?.node_key ?? null);
+  }, [initial.data]);
 
+  const executionReady = Boolean(initial.data);
   useEffect(() => {
-    if (!initial.data) return;
+    const first = initialLogs.data?.pages[0];
+    if (first) setStreamStart((current) => current?.id === execId ? current : {
+      id: execId, cursor: Math.max(0, ...first.logs.map((row) => row.id)),
+    });
+  }, [initialLogs.data, execId]);
+  useEffect(() => {
+    if (!executionReady || streamStart?.id !== execId) return;
+    let frame: number | null = null;
+    let pending: ExecutionLog[] = [];
+    const flush = () => {
+      frame = null;
+      const batch = pending; pending = [];
+      setLogs((previous) => {
+        const next = [...previous, ...batch];
+        return next;
+      });
+    };
     const es = openExecutionStream(execId, {
       onLog: (log) => {
         if (seenLogIds.current.has(log.id)) return;
-        setLogs((prev) => {
-          const next = [...prev, log];
-          seenLogIds.current.add(log.id);
-          return next;
-        });
-        requestAnimationFrame(() => {
-          logsBoxRef.current?.scrollTo({ top: logsBoxRef.current.scrollHeight });
-        });
+        seenLogIds.current.add(log.id);
+        pending.push(log);
+        if (frame === null) frame = requestAnimationFrame(flush);
       },
       onNode: (node: NodeExecution) => {
         setExec((cur) => {
@@ -1053,13 +1074,15 @@ export function ExecutionDetail() {
         qc.invalidateQueries({ queryKey: ["execution", execId, "xcoms"] });
       },
       onError: () => setStreaming(false),
-    });
-    setStreaming(true);
+    }, streamStart.cursor);
+    es.onopen = () => setStreaming(true);
     return () => {
       es.close();
+      if (frame !== null) cancelAnimationFrame(frame);
       setStreaming(false);
     };
-  }, [execId, initial.data, qc]);
+  // The connection belongs to an execution, not to each polling response.
+  }, [execId, executionReady, streamStart, qc]);
 
   useEffect(() => {
     if (!LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)) return;
@@ -1229,9 +1252,15 @@ export function ExecutionDetail() {
         : [],
     [selectedNode, xcomsQuery.data],
   );
+  const loadedLogs = useMemo(() => {
+    const byId = new Map<number, ExecutionLog>();
+    for (const page of initialLogs.data?.pages ?? []) for (const log of page.logs) byId.set(log.id, log);
+    for (const log of logs) byId.set(log.id, log);
+    return [...byId.values()].sort((a, b) => a.id - b.id);
+  }, [initialLogs.data, logs]);
   const readableLogs = useMemo(
-    () => showTechnicalLogs ? logs : logs.filter((log) => !isRoutineExecutionLog(log)),
-    [logs, showTechnicalLogs],
+    () => showTechnicalLogs ? loadedLogs : loadedLogs.filter((log) => !isRoutineExecutionLog(log)),
+    [loadedLogs, showTechnicalLogs],
   );
   const logCountsByNode = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1261,7 +1290,8 @@ export function ExecutionDetail() {
     [logSearch, readableLogs, selectedNode, showErrorLogsOnly, showOnlySelectedLogs],
   );
   const terminalLogs = useMemo(() => foldTerminalLogs(visibleLogs), [visibleLogs]);
-  const renderedTerminalLogs = terminalLogs;
+  const renderedTerminalLogs = useMemo(() => terminalLogs.flatMap((log) =>
+    log.displayLine.split("\n").map((line, index) => ({ ...log, displayLine: line, displayId: `${log.displayId}:${index}` }))), [terminalLogs]);
   const maxDurationMs = useMemo(
     () => Math.max(...orderedNodes.map((node) => msBetween(node.started_at, node.finished_at)), 0),
     [orderedNodes],
@@ -1321,9 +1351,6 @@ export function ExecutionDetail() {
     [...logs].reverse().find((log) => !isRoutineExecutionLog(log) &&
       (log.stream === "stderr" || /error|failed|exception|traceback/i.test(log.line)))?.line ||
     "";
-  const visibleLogsText = terminalLogs
-    .map((log) => stripTerminalControlCodes(log.displayLine))
-    .join("\n");
   const logsPanel = (
     <>
       {logsFullscreen && <div className="fixed inset-0 z-40 bg-slate-950/75 backdrop-blur-sm" />}
@@ -1389,14 +1416,19 @@ export function ExecutionDetail() {
             </button>
             <button
               className="btn-secondary"
-              onClick={() => {
-                downloadText(`dagflow_execution_${exec.id}_logs.txt`, visibleLogsText);
-                toast.success(tr("Logs descargados", "Logs downloaded"));
+              onClick={async () => {
+                setDownloadingLogs(true);
+                try {
+                  const all = await ExecutionsApi.allLogs(execId);
+                  downloadText(`dagflow_execution_${exec.id}_logs.txt`, all.map((row) => stripTerminalControlCodes(row.line)).join("\n"));
+                  toast.success(tr("Historial completo descargado", "Complete history downloaded"));
+                } catch (error) { toast.error(tr("No se pudo descargar", "Download failed"), friendlyErrorMessage(error, tr("Intenta nuevamente.", "Try again."))); }
+                finally { setDownloadingLogs(false); }
               }}
-              disabled={terminalLogs.length === 0}
+              disabled={downloadingLogs}
             >
               <Download className="h-4 w-4" />
-              {tr("Descargar", "Download")}
+              {downloadingLogs ? tr("Descargando…", "Downloading…") : tr("Descargar todo", "Download all")}
             </button>
             {currentErrorText && (
               <button
@@ -1416,48 +1448,26 @@ export function ExecutionDetail() {
               </button>
             )}
             <span className="text-xs text-ink-muted">
-              {terminalLogs.length} {tr("líneas", "lines")}
+              {terminalLogs.length} {tr("líneas cargadas", "loaded lines")}
             </span>
           </div>
         </div>
-        <div
-          ref={logsBoxRef}
-          className={
-            (logsFullscreen ? "min-h-0 flex-1 overflow-y-auto" : "h-[42vh] overflow-y-auto") +
-            " bg-bg-sidebar p-3 font-mono text-xs leading-relaxed text-ink-secondary"
-          }
-        >
-          {terminalLogs.length === 0 ? (
-            <div className="text-ink-muted">
-              {isLive ? tr("Esperando logs...", "Waiting for logs...") : tr("Sin logs", "No logs")}
-            </div>
-          ) : (
-            <>
-              {renderedTerminalLogs.map((log) => (
-              <button
-                type="button"
-                key={log.displayId}
-                onClick={() => log.node_key && setSelectedNodeKey(log.node_key)}
-                title={
-                  parseApiDate(log.timestamp)?.toLocaleString(language === "en" ? "en-US" : "es-CO", {
-                    timeZone: "America/Bogota",
-                  }) ?? log.timestamp
-                }
-                className={
-                  "block w-full whitespace-pre-wrap rounded px-1 py-0.5 text-left transition-colors hover:bg-slate-900/5 dark:hover:bg-white/5 " +
-                  (log.stream === "stderr"
-                    ? "text-sky-800 dark:text-sky-300"
-                    : log.stream === "system"
-                      ? "text-amber-800 dark:text-amber-300"
-                      : "text-slate-800 dark:text-slate-200")
-                }
-              >
-                {renderAnsiLine(log.displayLine || " ")}
-              </button>
-              ))}
-            </>
-          )}
+        <div className="flex items-center gap-3 border-b border-line px-4 py-1 text-xs text-ink-muted">
+          <button className="btn-secondary" disabled={!initialLogs.hasNextPage || initialLogs.isFetchingNextPage}
+            onClick={() => void initialLogs.fetchNextPage()}>
+            {initialLogs.isFetchingNextPage ? tr("Cargando…", "Loading…") : tr("Cargar anteriores", "Load earlier")}
+          </button>
+          {initialLogs.isError ? <span role="alert">{tr("No se pudo cargar el historial.", "Could not load history.")} <button onClick={() => void initialLogs.refetch()}>{tr("Reintentar", "Retry")}</button></span>
+            : <span>{tr("Búsqueda en todo el historial · líneas largas con desplazamiento horizontal", "Search across full history · scroll horizontally for long lines")}</span>}
         </div>
+        <VirtualLogList rows={renderedTerminalLogs}
+          className={(logsFullscreen ? "min-h-0 flex-1" : "h-[42vh]") + " overflow-auto bg-bg-sidebar p-3 font-mono text-xs text-ink-secondary"}
+          empty={<div>{initialLogs.isPending ? tr("Cargando logs…", "Loading logs…") : tr("Sin logs para este filtro", "No logs for this filter")}</div>}
+          render={(log) => <button type="button" onClick={() => log.node_key && setSelectedNodeKey(log.node_key)}
+            title={`${log.timestamp} · ${log.node_key ?? ""}`}
+            className={"block h-6 min-w-full whitespace-pre px-1 text-left hover:bg-bg-hover " + (log.stream === "stderr" ? "text-sky-800 dark:text-sky-300" : log.stream === "system" ? "text-amber-800 dark:text-amber-300" : "text-ink-primary")}>
+            {renderAnsiLine(log.displayLine || " ")}
+          </button>} />
       </div>
     </>
   );
@@ -1730,7 +1740,8 @@ export function ExecutionDetail() {
         />
       </div>
 
-      <section className="mb-4 overflow-hidden rounded-lg border border-line bg-bg-panel shadow-card">
+      <details className="mb-4 overflow-hidden rounded-lg border border-line bg-bg-panel shadow-card" onToggle={(event) => setFootprintOpen(event.currentTarget.open)}>
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">{tr("Huella de ejecución · entorno, datasets y recursos", "Execution footprint · environment, datasets and resources")}</summary>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-500/25 bg-brand-500/10 text-brand-400">
@@ -1814,8 +1825,21 @@ export function ExecutionDetail() {
             </div>
           </div>
         </div>
-      </section>
+      </details>
 
+      {exec.status === "failed" && <section className="card mb-4 border-rose-500/30 p-4" aria-label={tr("Diagnóstico del fallo", "Failure diagnosis")}>
+        <h2 className="mb-2 flex items-center gap-2 font-semibold"><AlertTriangle className="h-4 w-4 text-rose-400" />{tr("Qué falló y cómo continuar", "What failed and how to continue")}</h2>
+        {diagnosticsQuery.isPending ? <p>{tr("Analizando la ejecución…", "Analyzing execution…")}</p> : diagnosticsQuery.isError ? <button className="btn-secondary" onClick={() => void diagnosticsQuery.refetch()}>{tr("Reintentar diagnóstico", "Retry diagnosis")}</button> : <>
+          {diagnosticsQuery.data?.failures.map((failure) => <div key={failure.node_key} className="mb-2 rounded border border-line p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2"><strong>{failure.node_name}</strong><span className="text-xs text-rose-400">{failure.category}</span></div>
+            <p className="my-2 whitespace-pre-wrap break-words font-mono text-xs">{failure.message}</p>
+            <p className="text-sm text-ink-secondary">{failure.action}</p>
+            <button className="btn-secondary mt-2" onClick={() => { setSelectedNodeKey(failure.node_key); setShowOnlySelectedLogs(true); logsSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }}>{tr("Ver nodo y logs", "View node and logs")}</button>
+          </div>)}
+          {!diagnosticsQuery.data?.failures.length && <p className="text-sm">{diagnosticsQuery.data?.execution_message || tr("Revisa los logs de la ejecución.", "Review the execution logs.")}</p>}
+          {!!diagnosticsQuery.data?.unexecuted_downstream.length && <p className="text-xs text-ink-secondary">{tr("Nodos posteriores sin completar (revisar dependencias): ", "Incomplete downstream nodes (check dependencies): ")}{diagnosticsQuery.data.unexecuted_downstream.map((node) => node.node_name).join(", ")}</p>}
+        </>}
+      </section>}
       {logsPanel}
 
       <ExecutionGraphPanel
@@ -1937,7 +1961,7 @@ export function ExecutionDetail() {
                   </span>
                 </div>
                 <div className="mt-2 flex items-center justify-between">
-                  <span className="text-ink-secondary"><T es={"Registros"} en={"Records"} /></span>
+                  <span className="text-ink-secondary"><T es="Logs cargados" en="Loaded logs" /></span>
                   <span className="font-mono text-ink-primary">
                     {logCountsByNode.get(selectedNode.node_key) ?? 0}
                   </span>
@@ -1952,7 +1976,8 @@ export function ExecutionDetail() {
                 />
               )}
 
-              <div className="rounded-lg border border-line bg-bg-base/50 px-3 py-2">
+              <details className="rounded-lg border border-line bg-bg-base/50 px-3 py-2" onToggle={(event) => setOutputsOpen(event.currentTarget.open)}>
+                <summary className="cursor-pointer text-sm font-semibold">{tr("Salidas publicadas (XCom)", "Published outputs (XCom)")}</summary>
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-semibold text-ink-primary">XCom</span>
                   <span className="font-mono text-xs text-ink-muted">
@@ -1987,7 +2012,7 @@ export function ExecutionDetail() {
                     ))}
                   </div>
                 )}
-              </div>
+              </details>
 
               {selectedNode.error_message && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2">

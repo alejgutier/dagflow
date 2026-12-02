@@ -98,7 +98,7 @@ export function targetHandleForEtlEdge(
 ) {
   if (targetType === "flow_control") {
     if (String(targetConfig.mode ?? "join") === "split") return "flow-trigger";
-    const count = Math.max(2, Math.min(3, Math.trunc(Number(targetConfig.branch_count ?? 2) || 2)));
+    const count = Math.max(2, Math.min(5, Math.trunc(Number(targetConfig.branch_count ?? 2) || 2)));
     return `flow-input-${Math.min(count, incomingOrdinal + 1)}`;
   }
   if (!targetType || !isEtlNodeType(targetType)) return undefined;

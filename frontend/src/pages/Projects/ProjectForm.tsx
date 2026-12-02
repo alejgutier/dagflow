@@ -379,16 +379,18 @@ export function ProjectForm({
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
-          <label className="label"><T es={"Punto de entrada (opcional)"} en={"Entry point (optional)"} /></label>
+          <label className="label" htmlFor="project-entry-point"><T es={"Punto de entrada"} en={"Entry point"} /></label>
           <input
+            id="project-entry-point"
+            aria-describedby="project-entry-point-help"
             className="input-mono mt-1"
             value={form.entry_point}
             onChange={(e) => set("entry_point", e.target.value)}
             onBlur={() => set("entry_point", normalizeExecutionEntryPoint(form.entry_point, form.run_as_module))}
             placeholder={form.run_as_module ? "ventas_diario.ejecucion" : "scripts/ventas_diario.py o ventas_diario"}
           />
-          <p className="mt-1 text-xs text-ink-muted">
-            {tr("Puedes dejarlo vacío y elegir el archivo principal en cada nodo Python Project.", "You can leave this blank and choose the main file in each Python Project node.")}
+          <p id="project-entry-point-help" className="mt-1 text-xs text-ink-muted">
+            {tr("Obligatorio para la ejecución orquestada del proyecto. Solo puedes dejarlo vacío si eliges un archivo principal .py en el nodo.", "Required for orchestrated project execution. Leave it blank only when choosing a main .py file in the node.")}
           </p>
           <label className="mt-2 flex items-center gap-2 text-xs text-ink-secondary">
             <input

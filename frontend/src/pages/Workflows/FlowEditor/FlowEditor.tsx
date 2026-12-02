@@ -54,6 +54,7 @@ import { useToast } from "../../../components/Toast";
 import { ExecutionStartedModal } from "../../../components/ExecutionStartedModal";
 import { useTheme } from "../../../hooks/useTheme";
 import { friendlyErrorMessage } from "../../../lib/errors";
+import { isWorkflowEditConflict, WorkflowRevisionGuard } from "../../../lib/workflowRevision";
 import { useLanguage } from "../../../lib/i18n";
 import { isTunneledAccess, pollInterval } from "../../../lib/networkProfile";
 import { EtlApi, ExecutionsApi, SchedulesApi, SettingsApi, WorkflowPresenceApi, WorkflowsApi } from "../../../lib/api";
@@ -101,6 +102,8 @@ import { CanvasContextMenus } from "./components/CanvasContextMenus";
 import { QualityQueriesDialog } from "./components/QualityQueriesDialog";
 import { LoopEndPreviewModal } from "./components/LoopEndPreviewModal";
 import { CanvasFlowSurface, FLOW_NODE_TYPES } from "./components/CanvasFlowSurface";
+import { CanvasExecutionView } from "./components/CanvasExecutionView";
+import type { CanvasRunSummary } from "./components/CanvasExecutionPicker";
 import {
   FlowMissionControl,
   type FlowMissionExecutionOption,
@@ -376,8 +379,11 @@ interface CanvasClipboardState {
   pasteCount: number;
 }
 
+type DraftSaved = (workflow: WorkflowDetail) => void;
+
 function FlowEditorInner({
   workflow,
+  onDraftSaved,
   active = true,
   readOnly = false,
   onRunWorkflow,
@@ -386,11 +392,13 @@ function FlowEditorInner({
   canRunWorkflow = true,
   compactChrome = false,
   activeExecutionId = null,
+  canvasView = "design",
   resourceManagerOpen: controlledResourceManagerOpen,
   onResourceManagerOpenChange,
   onCanvasResourceSummaryChange,
 }: {
   workflow: WorkflowDetail;
+  onDraftSaved?: DraftSaved;
   active?: boolean;
   readOnly?: boolean;
   onRunWorkflow?: () => void;
@@ -399,6 +407,7 @@ function FlowEditorInner({
   canRunWorkflow?: boolean;
   compactChrome?: boolean;
   activeExecutionId?: number | null;
+  canvasView?: "design" | "execution";
   resourceManagerOpen?: boolean;
   onResourceManagerOpenChange?: (open: boolean) => void;
   onCanvasResourceSummaryChange?: (summary: CanvasResourceSummary) => void;
@@ -478,6 +487,11 @@ function FlowEditorInner({
   const [presenceUsers, setPresenceUsers] = useState<PresenceUser[]>([]);
   const [autoSaveStatus, setAutoSaveStatus] = useState<AutoSaveStatus>("idle");
   const [autoSaveError, setAutoSaveError] = useState<string | null>(null);
+  const [hasEditConflict, setHasEditConflict] = useState(false);
+  const [editConflictOpen, setEditConflictOpen] = useState(false);
+  const editConflictShownRef = useRef(false);
+  const revisionGuardRef = useRef(new WorkflowRevisionGuard(workflow.graph_revision ?? 0));
+  const lastRemoteGraphRevisionRef = useRef(workflow.graph_revision ?? 0);
   const paletteAutoCollapsedRef = useRef(false);
   const paletteOverviewOverrideRef = useRef(false);
   const lastCanvasViewLevelRef = useRef<"overview" | "work" | "detail">("work");
@@ -560,6 +574,9 @@ function FlowEditorInner({
   const reactFlowStore = useStoreApi<Node, Edge>();
   const selectionRectRef = useRef<TrackedSelectionRect | null>(null);
   const editorReadOnly = readOnly;
+  const savedDraftRef = useRef<WorkflowDetail | null>(null);
+  const draftDiscardedRef = useRef(false);
+  const isDraft = Boolean(onDraftSaved);
   const showGrid = canvasSettings?.show_grid ?? true;
   const etlPreviewPageSize = Math.min(
     ETL_PREVIEW_PAGE_SIZE,
@@ -605,6 +622,8 @@ function FlowEditorInner({
   }, [reactFlowStore]);
 
   const isEditingSuperNode = Boolean(activeSuperNodeId);
+  const showExecutionCanvas = !isDraft && canvasView === "execution";
+  const [selectedCanvasExecution, setSelectedCanvasExecution] = useState<CanvasRunSummary | null>(null);
   const unionInternalsSignature = useMemo(
     () => unionHandleSignatureForNodes(isEditingSuperNode ? superNodeNodes : nodes),
     [isEditingSuperNode, nodes, superNodeNodes],
@@ -662,6 +681,43 @@ function FlowEditorInner({
       return patched.nodes;
     });
   }, [qc]);
+
+  const handleEditConflict = useCallback((error: unknown, workflowId: number) => {
+    if (loadedWorkflowIdRef.current !== workflowId) return;
+    if (!isWorkflowEditConflict(error)) return;
+    revisionGuardRef.current.onConflict();
+    if (autoSaveTimeoutRef.current !== null) window.clearTimeout(autoSaveTimeoutRef.current);
+    if (noteAutoSaveTimeoutRef.current !== null) window.clearTimeout(noteAutoSaveTimeoutRef.current);
+    autoSaveTimeoutRef.current = null;
+    noteAutoSaveTimeoutRef.current = null;
+    autoSaveQueuedRef.current = false;
+    noteSaveQueuedRef.current = false;
+    setHasEditConflict(true);
+    setDirty(true);
+    if (!editConflictShownRef.current) {
+      editConflictShownRef.current = true;
+      setEditConflictOpen(true);
+    }
+  }, []);
+
+  const saveEditorGraph = useCallback(async (payload: ReturnType<typeof flowToPayload>) => {
+    if (isDraft && !savedDraftRef.current) {
+      const created = await WorkflowsApi.createWithGraph(payload);
+      savedDraftRef.current = created;
+      revisionGuardRef.current.onSaved(created);
+      qc.invalidateQueries({ queryKey: ["workflows"] });
+      qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
+      return created;
+    }
+    try {
+      const saved = await WorkflowsApi.saveGraph(savedDraftRef.current?.id ?? workflow.id, payload, revisionGuardRef.current);
+      if (isDraft) savedDraftRef.current = saved;
+      return saved;
+    } catch (error) {
+      handleEditConflict(error, workflow.id);
+      throw error;
+    }
+  }, [handleEditConflict, isDraft, qc, workflow.id]);
 
   const bumpCanvasHistory = useCallback(() => {
     setCanvasHistoryVersion((version) => version + 1);
@@ -776,6 +832,14 @@ function FlowEditorInner({
     const nextPayload = flowToPayload(initial.nodes, initial.edges, initial.canvasNotes);
     const nextSignature = graphSignature(nextPayload);
     const workflowChanged = loadedWorkflowIdRef.current !== workflow.id;
+    const remoteRevision = workflow.graph_revision ?? 0;
+    if (!workflowChanged && (revisionGuardRef.current.conflicted || remoteRevision < revisionGuardRef.current.revision)) return;
+    if (workflowChanged) {
+      revisionGuardRef.current = new WorkflowRevisionGuard(remoteRevision);
+      editConflictShownRef.current = false;
+      setHasEditConflict(false);
+      setEditConflictOpen(false);
+    }
     const currentSignature = graphSignature(flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current));
     const hasPendingLocalSave =
       autoSaveInFlightRef.current ||
@@ -789,16 +853,21 @@ function FlowEditorInner({
       currentSignature !== nextSignature &&
       (currentSignature !== savedGraphSignatureRef.current ||
         structureTouchedRef.current ||
+        editingNodeId !== null ||
+        activeSuperNodeId !== null ||
         hasPendingLocalSave);
     if (hasLocalUnsavedGraph) {
       lastRemoteGraphSignatureRef.current = nextSignature;
+      lastRemoteGraphRevisionRef.current = remoteRevision;
       return;
     }
+    revisionGuardRef.current.adopt(remoteRevision);
     if (!workflowChanged && currentSignature === nextSignature) {
       savedGraphSignatureRef.current = nextSignature;
       savedGraphStructureSignatureRef.current = graphStructureSignature(nextPayload);
       savedCanvasNotesSignatureRef.current = canvasNotesSignature(nextPayload.canvas_notes);
       lastRemoteGraphSignatureRef.current = nextSignature;
+      lastRemoteGraphRevisionRef.current = remoteRevision;
       setDirty(false);
       setStructureDirty(false);
       setNotesDirty(false);
@@ -838,7 +907,7 @@ function FlowEditorInner({
     setAutoSaveError(null);
     setPaletteCollapsed(false);
     clearCanvasHistory();
-  }, [clearCanvasHistory, initial, workflow.id]);
+  }, [activeSuperNodeId, clearCanvasHistory, editingNodeId, initial, workflow.id, workflow.graph_revision]);
 
   useSuperNodeNameAutofocus(superNodeCreateSelectionIds.length, superNodeNameInputRef);
 
@@ -859,9 +928,10 @@ function FlowEditorInner({
   }, [canvasNotes, edges, editorReadOnly, nodes, structureDirtyFromPayload]);
 
   const autoSaveCurrentGraph = useCallback(async () => {
-    if (editorReadOnly) return;
+    if (editorReadOnly || draftDiscardedRef.current || revisionGuardRef.current.conflicted) return;
 
     const payload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
+    if (isDraft && !savedDraftRef.current && payload.nodes.length === 0) return;
     const signature = graphSignature(payload);
     if (signature === savedGraphSignatureRef.current) {
       setAutoSaveStatus("saved");
@@ -873,6 +943,7 @@ function FlowEditorInner({
       return;
     }
     if (signature === lastRemoteGraphSignatureRef.current) {
+      revisionGuardRef.current.adopt(lastRemoteGraphRevisionRef.current);
       savedGraphSignatureRef.current = signature;
       savedGraphStructureSignatureRef.current = graphStructureSignature(payload);
       savedCanvasNotesSignatureRef.current = canvasNotesSignature(payload.canvas_notes);
@@ -897,7 +968,7 @@ function FlowEditorInner({
     setAutoSaveStatus("saving");
     setAutoSaveError(null);
     try {
-      const savedWorkflow = await WorkflowsApi.saveGraph(workflow.id, payload);
+      const savedWorkflow = await saveEditorGraph(payload);
       syncPersistedNodeIdsFromWorkflow(savedWorkflow);
       const latestPayload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
       const latestSignature = graphSignature(latestPayload);
@@ -948,10 +1019,17 @@ function FlowEditorInner({
         }, 150);
       }
     }
-  }, [editorReadOnly, qc, syncPersistedNodeIdsFromWorkflow, workflow.id]);
+  }, [editorReadOnly, isDraft, qc, saveEditorGraph, syncPersistedNodeIdsFromWorkflow, workflow.id]);
+
+  useEffect(() => {
+    if (onDraftSaved && savedDraftRef.current && !dirty && !editingNodeId && !activeSuperNodeId && autoSaveStatus === "saved") {
+      onDraftSaved(savedDraftRef.current);
+    }
+  }, [activeSuperNodeId, autoSaveStatus, dirty, editingNodeId, onDraftSaved]);
 
   const autoSaveCanvasNotes = useCallback(async () => {
-    if (editorReadOnly) return;
+    if (editorReadOnly || revisionGuardRef.current.conflicted) return;
+    if (isDraft) return autoSaveCurrentGraph();
 
     const payload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
     const signature = graphSignature(payload);
@@ -987,7 +1065,7 @@ function FlowEditorInner({
     setAutoSaveStatus("saving");
     setAutoSaveError(null);
     try {
-      await WorkflowsApi.saveCanvasNotes(workflow.id, { canvas_notes: payload.canvas_notes });
+      await WorkflowsApi.saveCanvasNotes(workflow.id, { canvas_notes: payload.canvas_notes }, revisionGuardRef.current);
       const latestPayload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
       const latestSignature = graphSignature(latestPayload);
       const latestNotesSignature = canvasNotesSignature(latestPayload.canvas_notes);
@@ -1011,6 +1089,7 @@ function FlowEditorInner({
       setDirty(currentStructureDirty || currentNotesDirty);
       setAutoSaveStatus("saved");
     } catch (error: any) {
+      handleEditConflict(error, workflow.id);
       setAutoSaveStatus("error");
       setAutoSaveError(friendlyErrorMessage(error, "No se pudieron guardar los comentarios."));
       setDirty(true);
@@ -1029,11 +1108,11 @@ function FlowEditorInner({
         }, 150);
       }
     }
-  }, [autoSaveCurrentGraph, editorReadOnly, qc, structureDirtyFromPayload, workflow.id]);
+  }, [autoSaveCurrentGraph, editorReadOnly, handleEditConflict, isDraft, qc, structureDirtyFromPayload, workflow.id]);
 
   const scheduleAutoSave = useCallback(
     (delay = 900) => {
-      if (editorReadOnly) return;
+      if (editorReadOnly || revisionGuardRef.current.conflicted) return;
       if (autoSaveTimeoutRef.current) window.clearTimeout(autoSaveTimeoutRef.current);
       autoSaveTimeoutRef.current = window.setTimeout(() => {
         autoSaveTimeoutRef.current = null;
@@ -1045,7 +1124,7 @@ function FlowEditorInner({
 
   const scheduleCanvasNoteAutoSave = useCallback(
     (delay = 500) => {
-      if (editorReadOnly) return;
+      if (editorReadOnly || revisionGuardRef.current.conflicted) return;
       if (noteAutoSaveTimeoutRef.current) window.clearTimeout(noteAutoSaveTimeoutRef.current);
       noteAutoSaveTimeoutRef.current = window.setTimeout(() => {
         noteAutoSaveTimeoutRef.current = null;
@@ -1084,7 +1163,7 @@ function FlowEditorInner({
       setAutoSaveStatus("saving");
       setAutoSaveError(null);
       try {
-        const savedWorkflow = await WorkflowsApi.saveGraph(workflow.id, payload);
+        const savedWorkflow = await saveEditorGraph(payload);
         syncPersistedNodeIdsFromWorkflow(savedWorkflow);
         const latestPayload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
         const latestSignature = graphSignature(latestPayload);
@@ -1132,7 +1211,7 @@ function FlowEditorInner({
         }
       }
     },
-    [autoSaveCurrentGraph, qc, syncPersistedNodeIdsFromWorkflow, workflow.id],
+    [autoSaveCurrentGraph, qc, saveEditorGraph, syncPersistedNodeIdsFromWorkflow, workflow.id],
   );
 
   useEffect(() => {
@@ -1150,15 +1229,16 @@ function FlowEditorInner({
         window.clearTimeout(noteAutoSaveTimeoutRef.current);
         noteAutoSaveTimeoutRef.current = null;
       }
-      if (editorReadOnly) return;
+      if (editorReadOnly || draftDiscardedRef.current || revisionGuardRef.current.conflicted) return;
       const payload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
+      if (isDraft && !savedDraftRef.current && payload.nodes.length === 0) return;
       const signature = graphSignature(payload);
       if (!graphPayloadRequiresPersistence(payload, savedGraphSignatureRef.current)) return;
       if (autoSaveInFlightRef.current || noteSaveInFlightRef.current) {
         autoSaveQueuedRef.current = true;
         return;
       }
-      void WorkflowsApi.saveGraph(workflow.id, payload)
+      void saveEditorGraph(payload)
         .then(() => {
           void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
           savedGraphSignatureRef.current = signature;
@@ -1169,7 +1249,7 @@ function FlowEditorInner({
         })
         .catch(() => undefined);
     };
-  }, [editorReadOnly, qc, workflow.id]);
+  }, [editorReadOnly, isDraft, qc, saveEditorGraph, workflow.id]);
 
   useCanvasUnsavedExitGuard({
     dirty,
@@ -1368,6 +1448,10 @@ function FlowEditorInner({
     refetchIntervalInBackground: false,
     retry: 1,
   });
+  const refreshLatestCanvasExecution = latestFlowExecutions.refetch;
+  useEffect(() => {
+    if (active && showExecutionCanvas) void refreshLatestCanvasExecution();
+  }, [active, refreshLatestCanvasExecution, showExecutionCanvas]);
   const workflowSchedules = useQuery({
     queryKey: ["workflow-schedules", workflow.id],
     queryFn: ({ signal }) => SchedulesApi.list(workflow.id, signal),
@@ -1431,6 +1515,9 @@ function FlowEditorInner({
     latestRecentSensorExecution?.id,
     latestReplayableFlowExecution?.id,
   );
+  // The review follows the latest run even if it belongs to an older graph
+  // revision. Live editor tracking deliberately prefers the current graph.
+  const latestCanvasExecutionId = newestExecutionId(latestFlowExecutions.data?.[0]?.id, trackedExecutionId);
   const concurrentlyPolledExecutionIds = useMemo(
     () => concurrentFlowExecutionIds.filter((executionId) => executionId !== trackedExecutionId),
     [concurrentFlowExecutionIds, trackedExecutionId],
@@ -2130,7 +2217,7 @@ function FlowEditorInner({
   }, [applySensorSummaryToNodes, workflowSensorSummary.data]);
   const toggleSensorState = useMutation({
     mutationFn: ({ nodeKey, enabled }: { nodeKey: string; enabled: boolean }) =>
-      WorkflowsApi.updateSensor(workflow.id, nodeKey, enabled),
+      WorkflowsApi.updateSensor(workflow.id, nodeKey, enabled, revisionGuardRef.current),
     onMutate: async ({ nodeKey, enabled }) => {
       await qc.cancelQueries({ queryKey: ["workflow-sensors", workflow.id] });
       const previousEnabled =
@@ -2156,6 +2243,7 @@ function FlowEditorInner({
       );
     },
     onError: (error: any, { nodeKey }, context) => {
+      handleEditConflict(error, workflow.id);
       patchSensorEnabled(nodeKey, context?.previousEnabled ?? true);
       const message = friendlyErrorMessage(error, "No se pudo cambiar el estado del sensor.");
       setSensorToggleErrors((current) => ({ ...current, [nodeKey]: message }));
@@ -2170,7 +2258,7 @@ function FlowEditorInner({
     },
   });
   const toggleAllSensorStates = useMutation({
-    mutationFn: ({ enabled }: { enabled: boolean }) => WorkflowsApi.updateSensors(workflow.id, enabled),
+    mutationFn: ({ enabled }: { enabled: boolean }) => WorkflowsApi.updateSensors(workflow.id, enabled, revisionGuardRef.current),
     onMutate: async ({ enabled }) => {
       await qc.cancelQueries({ queryKey: ["workflow-sensors", workflow.id] });
       const previousNodes = nodesRef.current;
@@ -2200,6 +2288,7 @@ function FlowEditorInner({
       );
     },
     onError: (error: any, _variables, context) => {
+      handleEditConflict(error, workflow.id);
       if (context?.previousNodes) {
         nodesRef.current = context.previousNodes;
         setNodes(context.previousNodes);
@@ -2526,7 +2615,7 @@ function FlowEditorInner({
 
   const clearNodeRuntimeCascade = useCallback(
     (nodeKey: string, resetCount = 0, graphSnapshot?: FlowSnapshot, includeDownstream = true) => {
-      if (!nodeKey) return;
+      if (!nodeKey || isDraft) return;
       void (async () => {
         if (graphSnapshot) {
           await persistGraphSnapshotImmediately(graphSnapshot);
@@ -2580,7 +2669,7 @@ function FlowEditorInner({
           );
         });
     },
-    [applyRuntimeResetToCanvas, persistGraphSnapshotImmediately, qc, toast, workflow.id],
+    [applyRuntimeResetToCanvas, isDraft, persistGraphSnapshotImmediately, qc, toast, workflow.id],
   );
 
   const hasKnownLiveFlowExecution = concurrentRenderableFlowExecutionDetails.some(
@@ -3873,6 +3962,10 @@ function FlowEditorInner({
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       if (isTypingTarget(event.target)) return;
+      if (showExecutionCanvas) {
+        if (active) event.preventDefault();
+        return;
+      }
       if (editorReadOnly || selectedNodeIds.length === 0) return;
       event.preventDefault();
       event.stopPropagation();
@@ -3880,7 +3973,7 @@ function FlowEditorInner({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [deleteSelectedNodes, editorReadOnly, selectedNodeIds.length]);
+  }, [active, deleteSelectedNodes, editorReadOnly, selectedNodeIds.length, showExecutionCanvas]);
 
   const applyDuplicatedCanvasGraph = useCallback((duplicated: DuplicatedGraphElements) => {
     if (activeSuperNodeId) {
@@ -3993,7 +4086,7 @@ function FlowEditorInner({
       const key = event.key.toLowerCase();
       const modifier = event.ctrlKey || event.metaKey;
       if (!modifier || event.altKey || event.shiftKey || event.repeat || (key !== "c" && key !== "v")) return;
-      if (isTypingTarget(event.target)) return;
+      if (isTypingTarget(event.target) || showExecutionCanvas) return;
 
       const handled = key === "c"
         ? copySelectedNodesToCanvasClipboard()
@@ -4004,7 +4097,7 @@ function FlowEditorInner({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [copySelectedNodesToCanvasClipboard, pasteNodesFromCanvasClipboard]);
+  }, [copySelectedNodesToCanvasClipboard, pasteNodesFromCanvasClipboard, showExecutionCanvas]);
 
   const applyAutoLayout = useCallback(() => {
     const activeNodes = activeSuperNodeId ? superNodeNodesRef.current : nodes;
@@ -4709,7 +4802,7 @@ function FlowEditorInner({
 
   const save = useMutation({
     mutationFn: () => {
-      return WorkflowsApi.saveGraph(workflow.id, flowToPayload(nodes, edges, canvasNotes));
+      return saveEditorGraph(flowToPayload(nodes, edges, canvasNotes));
     },
     onSuccess: (savedWorkflow) => {
       syncPersistedNodeIdsFromWorkflow(savedWorkflow);
@@ -4738,6 +4831,8 @@ function FlowEditorInner({
 
   const persistGraphForNodeOperation = useCallback(
     async (nodeKey: string, stateOverride?: NodeFormState) => {
+      if (isDraft) throw new Error(tr("Espera a que se guarde el flujo.", "Wait for the workflow to be saved."));
+      revisionGuardRef.current.beforeSave();
       const baseNodes = nodesRef.current;
       const currentEdges = edgesRef.current;
       if (!baseNodes.some((node) => node.id === nodeKey)) {
@@ -4755,7 +4850,17 @@ function FlowEditorInner({
       // when its exact payload changed; an unconditional PUT made every click
       // wait for graph versioning even when autosave had already committed it.
       if (!graphPayloadRequiresPersistence(payload, savedGraphSignatureRef.current)) return;
-      const savedWorkflow = await WorkflowsApi.saveGraph(workflow.id, payload);
+      let savedWorkflow: WorkflowDetail;
+      try {
+        savedWorkflow = await saveEditorGraph(payload);
+      } catch (error) {
+        if (stateOverride && isWorkflowEditConflict(error)) {
+          nodesRef.current = currentNodes;
+          setNodes(currentNodes);
+          markStructureDirty();
+        }
+        throw error;
+      }
       if (stateOverride || currentNodes !== baseNodes) {
         void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", workflow.id], refetchType: "none" });
         const patched = patchPersistedNodeIds(currentNodes, savedWorkflow);
@@ -4774,7 +4879,7 @@ function FlowEditorInner({
       setAutoSaveStatus("saved");
       setAutoSaveError(null);
     },
-    [qc, syncPersistedNodeIdsFromWorkflow, workflow.id],
+    [isDraft, markStructureDirty, qc, saveEditorGraph, syncPersistedNodeIdsFromWorkflow, tr, workflow.id],
   );
 
   type NodeRunRequest =
@@ -5048,7 +5153,7 @@ function FlowEditorInner({
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.key !== "Enter" || event.altKey || event.metaKey || event.shiftKey) return;
       if (isTypingTarget(event.target)) return;
-      if (editorReadOnly) return;
+      if (editorReadOnly || showExecutionCanvas) return;
       if (activeSuperNodeId) {
         event.preventDefault();
         if (launchTargetsArePending([activeSuperNodeId], localRunLaunchNodeKeys)) return;
@@ -5087,6 +5192,7 @@ function FlowEditorInner({
     selectedRunnableNodeId,
     selectedRunErrors.length,
     selectedRunUntilErrors.length,
+    showExecutionCanvas,
     t,
     toast,
   ]);
@@ -5097,7 +5203,7 @@ function FlowEditorInner({
       const modifier = event.ctrlKey || event.metaKey;
       if (!modifier || event.altKey || (key !== "z" && key !== "y")) return;
       if (isTypingTarget(event.target)) return;
-      if (editorReadOnly) return;
+      if (editorReadOnly || showExecutionCanvas) return;
       if (activeSuperNodeId) return;
       event.preventDefault();
       if (key === "y" || (key === "z" && event.shiftKey)) {
@@ -5108,7 +5214,7 @@ function FlowEditorInner({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeSuperNodeId, editorReadOnly, redoCanvas, undoCanvas]);
+  }, [activeSuperNodeId, editorReadOnly, redoCanvas, showExecutionCanvas, undoCanvas]);
 
   const resetNodeRuntime = useMutation({
     mutationFn: async ({ nodeKey, includeDownstream }: { nodeKey: string; includeDownstream: boolean }) => {
@@ -5311,12 +5417,16 @@ function FlowEditorInner({
   });
 
   const requestSave = useCallback(() => {
+    if (isDraft) {
+      void autoSaveCurrentGraph();
+      return;
+    }
     if (configurationIssues.length > 0) {
       setShowIncompleteSaveWarning(true);
       return;
     }
     save.mutate();
-  }, [configurationIssues.length, save]);
+  }, [autoSaveCurrentGraph, configurationIssues.length, isDraft, save]);
 
   const editingNode = useMemo(
     () => canvasNodesRaw.find((n) => n.id === editingNodeId) ?? null,
@@ -5940,6 +6050,65 @@ function FlowEditorInner({
     ? pendingDeletionNodes.find((node) => node.id === pendingDeletionPlan.bridge?.outgoing.target)
     : null;
 
+  const resolveEditConflict = useMutation({
+    mutationFn: async (action: "reload" | "copy") => {
+      const currentWorkflow = savedDraftRef.current ?? workflow;
+      if (action === "copy") {
+        const payload = flowToPayload(nodesRef.current, edgesRef.current, canvasNotesRef.current);
+        const suffix = ` (${tr("copia", "copy")})`;
+        const created = await WorkflowsApi.create({
+          name: `${currentWorkflow.name.slice(0, 255 - suffix.length)}${suffix}`,
+          description: currentWorkflow.description,
+          parameters: currentWorkflow.parameters,
+        });
+        try {
+          const copied = await WorkflowsApi.saveGraph(created.id, { ...payload, base_revision: created.graph_revision ?? 0 });
+          qc.setQueryData(["workflow", copied.id], copied);
+          setDirty(false);
+          setEditConflictOpen(false);
+          navigate(`/workflows/${copied.id}`);
+          toast.success(tr("Tu copia se guardó", "Your copy was saved"), copied.name);
+        } catch (error) {
+          await WorkflowsApi.remove(created.id).catch(() => undefined);
+          throw error;
+        }
+        return;
+      }
+      await qc.cancelQueries({ queryKey: ["workflow", currentWorkflow.id], exact: true });
+      const fresh = await WorkflowsApi.getFresh(currentWorkflow.id);
+      if (isDraft) savedDraftRef.current = fresh;
+      const next = workflowToFlow(fresh);
+      const payload = flowToPayload(next.nodes, next.edges, next.canvasNotes);
+      // Leave the old guard blocked: already queued writes still own it and
+      // must never be upgraded to the newly loaded revision.
+      revisionGuardRef.current = new WorkflowRevisionGuard(fresh.graph_revision ?? 0);
+      nodesRef.current = next.nodes;
+      edgesRef.current = next.edges;
+      canvasNotesRef.current = next.canvasNotes;
+      savedGraphSignatureRef.current = graphSignature(payload);
+      savedGraphStructureSignatureRef.current = graphStructureSignature(payload);
+      savedCanvasNotesSignatureRef.current = canvasNotesSignature(payload.canvas_notes);
+      lastRemoteGraphSignatureRef.current = null;
+      setNodes(next.nodes);
+      setEdges(next.edges);
+      setCanvasNotes(next.canvasNotes);
+      setEditingNodeId(null);
+      setActiveSuperNodeId(null);
+      clearCanvasHistory();
+      setDirty(false);
+      setStructureDirty(false);
+      setNotesDirty(false);
+      structureTouchedRef.current = false;
+      editConflictShownRef.current = false;
+      setHasEditConflict(false);
+      setEditConflictOpen(false);
+      setAutoSaveStatus("saved");
+      setAutoSaveError(null);
+      qc.setQueryData(["workflow", currentWorkflow.id], fresh);
+      void qc.invalidateQueries({ queryKey: ["workflow-editor-bootstrap", currentWorkflow.id], refetchType: "none" });
+    },
+  });
+
   return (
     <div
       className={
@@ -5949,48 +6118,52 @@ function FlowEditorInner({
           : "workflow-shell-viewport")
       }
     >
-      <div className="orchestration-topbar">
-        <div className="canvas-editor-identity flex min-w-0 items-center gap-3">
-          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-bg-input text-brand-500 shadow-sm">
-            <GitBranch className="h-3.5 w-3.5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex min-w-0 items-center gap-2">
+      <div className="orchestration-topbar"
+        data-mission={!showExecutionCanvas && Boolean(missionControlMetrics)}
+        data-selection={!showExecutionCanvas && (selectedNodeCount > 0 || isEditingSuperNode)}>
+        <div className="canvas-editor-status flex min-w-0 flex-wrap items-center gap-2">
+          <div className="canvas-editor-identity flex min-w-0 items-center gap-3">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line bg-bg-input text-brand-500 shadow-sm">
+              <GitBranch className="h-3.5 w-3.5" />
+            </div>
+            <div className="min-w-0">
               <div className="truncate text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">
-                {canvasTitle}
+                {showExecutionCanvas ? tr("Recorrido del flujo", "Execution path") : canvasTitle}
               </div>
-            </div>
-            <div className="mt-0.5 flex items-center gap-2 text-[10px] text-ink-muted">
-              <span>{canvasNodesRaw.length} {t("flow.nodesCount")}</span>
-              <span className="h-1 w-1 rounded-full bg-line-strong" />
-              <span>{canvasEdgesRaw.length} {t("flow.edgesCount")}</span>
-              {isEditingSuperNode ? (
-                <>
-                  <span className="h-1 w-1 rounded-full bg-line-strong" />
-                  <span>{canvasSubtitle}</span>
-                </>
-              ) : !(trackedExecutionIsActive || concurrentExecutionsActive) ? (
-                <>
-                  <span className="h-1 w-1 rounded-full bg-line-strong" />
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className={`h-1.5 w-1.5 rounded-full ${graphHealthTone}`} />
-                    {graphHealth.label}
-                  </span>
-                </>
-              ) : null}
+              {!showExecutionCanvas && <div className="mt-0.5 flex items-center gap-2 text-[10px] text-ink-muted">
+                <span>{canvasNodesRaw.length} {t("flow.nodesCount")}</span>
+                <span className="h-1 w-1 rounded-full bg-line-strong" />
+                <span>{canvasEdgesRaw.length} {t("flow.edgesCount")}</span>
+                {isEditingSuperNode ? (
+                  <>
+                    <span className="h-1 w-1 rounded-full bg-line-strong" />
+                    <span>{canvasSubtitle}</span>
+                  </>
+                ) : !(trackedExecutionIsActive || concurrentExecutionsActive) ? (
+                  <>
+                    <span className="h-1 w-1 rounded-full bg-line-strong" />
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className={`h-1.5 w-1.5 rounded-full ${graphHealthTone}`} />
+                      {graphHealth.label}
+                    </span>
+                  </>
+                ) : null}
+              </div>}
             </div>
           </div>
-        </div>
-        <span className="editor-toolbar-divider" aria-hidden="true" />
-        <div className="canvas-editor-actions flex min-w-0 flex-1 items-center justify-end gap-2">
-          {missionControlMetrics ? (
-            <FlowMissionControl
-              {...missionControlMetrics}
-              executions={missionControlExecutions}
-              onOpenExecution={openMissionControlExecution}
-            />
+          {!showExecutionCanvas && missionControlMetrics ? (
+            <>
+              <span className="editor-toolbar-divider" aria-hidden="true" />
+              <FlowMissionControl
+                {...missionControlMetrics}
+                executions={missionControlExecutions}
+                onOpenExecution={openMissionControlExecution}
+              />
+            </>
           ) : null}
-          {canvasCommandToolbar}
+        </div>
+        {!showExecutionCanvas && canvasCommandToolbar}
+        <div className="canvas-editor-actions flex min-w-0 items-center justify-end gap-2">
           <button
             type="button"
             className={isCanvasFullscreen ? "canvas-focus-button command-btn command-btn-active shrink-0" : "canvas-focus-button command-btn shrink-0"}
@@ -6008,6 +6181,8 @@ function FlowEditorInner({
             error={autoSaveError}
             notesDirty={notesDirty}
             structureDirty={structureDirty}
+            conflict={hasEditConflict}
+            onResolveConflict={() => { resolveEditConflict.reset(); setEditConflictOpen(true); }}
             onRetry={() => {
               if (notesDirty && !structureDirty) {
                 void autoSaveCanvasNotes();
@@ -6018,6 +6193,14 @@ function FlowEditorInner({
           />
         </div>
       </div>
+      {showExecutionCanvas ? (
+        <CanvasExecutionView workflowId={workflow.id} latestExecutionId={latestCanvasExecutionId}
+          recentExecutions={latestFlowExecutions.data ?? []} selectedExecution={selectedCanvasExecution}
+          onSelectExecution={setSelectedCanvasExecution} active={active}
+          loadingExecutions={latestFlowExecutions.isFetching} executionsError={latestFlowExecutions.error}
+          onRefreshExecutions={() => void latestFlowExecutions.refetch()}
+          theme={theme} showGrid={showGrid} showMiniMap={showMiniMap} />
+      ) : (
       <div className="relative flex min-h-0 flex-1">
       {/* Palette */}
       {!editorReadOnly && !immersiveMode && (
@@ -6182,6 +6365,7 @@ function FlowEditorInner({
         />
       </div>
       </div>
+      )}
 
       <QualityQueriesDialog
         nodeKey={qualityQueriesNodeId}
@@ -6384,7 +6568,7 @@ function FlowEditorInner({
               if (editingNodeId) requestNodeDeletion([editingNodeId]);
             }}
             onRunFromNode={
-              editingNodeId &&
+              !isDraft && editingNodeId &&
               !activeSuperNodeId &&
               !launchTargetsArePending([editingNodeId], localRunLaunchNodeKeys)
                 ? (options) => {
@@ -6418,6 +6602,35 @@ function FlowEditorInner({
         }}
         workflowToFlow={workflowToFlow}
       />
+
+      <Modal
+        open={editConflictOpen}
+        title={tr("El flujo cambió en otra pestaña", "The workflow changed in another tab")}
+        onClose={() => { if (!resolveEditConflict.isPending) setEditConflictOpen(false); }}
+        closeOnBackdrop={!resolveEditConflict.isPending}
+        closeOnEscape={!resolveEditConflict.isPending}
+        widthClassName="max-w-xl"
+        zIndexClassName="z-[170]"
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn-secondary" disabled={resolveEditConflict.isPending} onClick={() => setEditConflictOpen(false)}>
+              {tr("Seguir revisando", "Keep reviewing")}
+            </button>
+            <button type="button" className="btn-secondary" disabled={resolveEditConflict.isPending} onClick={() => resolveEditConflict.mutate("reload")}>
+              {tr("Cargar versión actual", "Load current version")}
+            </button>
+            <button type="button" className="btn-primary" disabled={resolveEditConflict.isPending} onClick={() => resolveEditConflict.mutate("copy")}>
+              {resolveEditConflict.isPending ? tr("Procesando...", "Processing...") : tr("Guardar mi copia", "Save my copy")}
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-sm leading-6 text-ink-secondary">
+          <p>{tr("Tus cambios siguen en esta pestaña y no reemplazaron la versión guardada. El autoguardado está detenido hasta que resuelvas este conflicto.", "Your changes remain in this tab and have not replaced the saved version. Autosave is paused until you resolve this conflict.")}</p>
+          <p>{tr("Puedes conservarlos como otro flujo. Si cargas la versión actual, se reemplazarán los cambios de esta pestaña.", "You can keep them as another workflow. Loading the current version replaces this tab's changes.")}</p>
+          {resolveEditConflict.isError && <p role="alert" className="text-rose-600 dark:text-rose-300">{friendlyErrorMessage(resolveEditConflict.error, tr("No se pudo completar la acción. Tus cambios siguen disponibles.", "Could not complete the action. Your changes are still available."))}</p>}
+        </div>
+      </Modal>
 
       <Modal
         open={showIncompleteSaveWarning}
@@ -6489,6 +6702,7 @@ function FlowEditorInner({
               className="btn-primary"
               onClick={() => {
                 const path = pendingNavigationPath;
+                if (isDraft) draftDiscardedRef.current = true;
                 setPendingNavigationPath(null);
                 if (path) navigate(path, { state: executionReturnState(workflow.id, "canvas") });
               }}
@@ -6554,6 +6768,7 @@ function FlowEditorInner({
 
 export function FlowEditor({
   workflow,
+  onDraftSaved,
   active = true,
   readOnly = false,
   onRunWorkflow,
@@ -6562,11 +6777,13 @@ export function FlowEditor({
   canRunWorkflow,
   compactChrome,
   activeExecutionId,
+  canvasView,
   resourceManagerOpen,
   onResourceManagerOpenChange,
   onCanvasResourceSummaryChange,
 }: {
   workflow: WorkflowDetail;
+  onDraftSaved?: DraftSaved;
   active?: boolean;
   readOnly?: boolean;
   onRunWorkflow?: () => void;
@@ -6575,6 +6792,7 @@ export function FlowEditor({
   canRunWorkflow?: boolean;
   compactChrome?: boolean;
   activeExecutionId?: number | null;
+  canvasView?: "design" | "execution";
   resourceManagerOpen?: boolean;
   onResourceManagerOpenChange?: (open: boolean) => void;
   onCanvasResourceSummaryChange?: (summary: CanvasResourceSummary) => void;
@@ -6583,6 +6801,7 @@ export function FlowEditor({
     <ReactFlowProvider>
       <FlowEditorInner
         workflow={workflow}
+        onDraftSaved={onDraftSaved}
         active={active}
         readOnly={readOnly}
         onRunWorkflow={onRunWorkflow}
@@ -6591,6 +6810,7 @@ export function FlowEditor({
         canRunWorkflow={canRunWorkflow}
         compactChrome={compactChrome}
         activeExecutionId={activeExecutionId}
+        canvasView={canvasView}
         resourceManagerOpen={resourceManagerOpen}
         onResourceManagerOpenChange={onResourceManagerOpenChange}
         onCanvasResourceSummaryChange={onCanvasResourceSummaryChange}

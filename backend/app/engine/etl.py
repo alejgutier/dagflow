@@ -192,6 +192,8 @@ def execute_etl_node(ctx: Any, node: Any) -> int:
             NodeType.ETL_WRITE_CSV, NodeType.ETL_WRITE_EXCEL, NodeType.ETL_WRITE_PARQUET,
         } else None,
     )
+    from ..services.input_contracts import assert_input_contracts
+    assert_input_contracts(config)
     _emit(ctx, "config_hash", config_hash)
     ctx.log("system", f"[dagflow] ETL node {node_type_value(node.type)} starting")
 
@@ -370,6 +372,14 @@ def _latest_input_path_from_xcom(ctx: Any, source_node_key: str) -> str:
     current_path = _coerce_xcom_path_value(current)
     if current_path:
         return current_path
+    # A producer that participated in this run owns its output, even when it
+    # published nothing. Historical data is only a fallback for untouched
+    # upstream producers in a partial run.
+    if db.execute(
+        text("SELECT 1 FROM node_executions WHERE execution_id = :execution_id AND node_key = :node_key LIMIT 1"),
+        {"execution_id": execution_id, "node_key": source_node_key},
+    ).scalar():
+        return ""
     if not workflow_id:
         return ""
     previous = db.execute(

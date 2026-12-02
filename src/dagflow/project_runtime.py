@@ -43,8 +43,8 @@ from .harbor_runtime import ensure_harbor_python
 
 
 PROJECT_KIND = "dagflow_project"
-LATEST_PROJECT_FORMAT_VERSION = "1.3"
-SUPPORTED_PROJECT_FORMATS = {"1.3"}
+LATEST_PROJECT_FORMAT_VERSION = "1.4"
+SUPPORTED_PROJECT_FORMATS = {"1.3", "1.4"}
 RESOURCE_PLACEHOLDER_RE = re.compile(r"^\$\{(project|connection|secret):([A-Za-z0-9_.-]+)\}$")
 SECRET_PLACEHOLDER_RE = re.compile(r"^\$\{secret:([A-Za-z0-9_.-]+)\}$")
 WORKFLOW_PARAMETER_RE = re.compile(r"\$([^\W\d][\w.-]*)", re.UNICODE)

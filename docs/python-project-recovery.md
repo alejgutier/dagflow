@@ -66,6 +66,16 @@ El efecto debe quedar realmente confirmado dentro del bloque; no deje el
 
 ## Garantías
 
+La huella del código omite el ambiente virtual configurado y las carpetas que
+contienen `pyvenv.cfg` o `conda-meta`, independientemente de su nombre. Cambiar
+paquetes en esas carpetas no se interpreta como una modificación del programa.
+Los archivos reales del proyecto siguen formando parte de la huella.
+
+Las huellas históricas se conservan. Si una ejecución anterior incluyó por
+error un entorno personalizado en su huella, la recuperación exacta puede
+seguir indicando diferencias: utiliza la recuperación con correcciones
+actuales después de revisar el plan, sin alterar la huella original.
+
 - Una escritura con cierre confirmado se omite al recuperar.
 - Una operación declarada que nunca inició aparece como `No iniciada` y puede
   ejecutarse en la recuperación.

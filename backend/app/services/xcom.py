@@ -173,6 +173,13 @@ def upsert_node_xcom(
     key: str,
     value: Any,
 ) -> NodeXCom:
+    # Sessions intentionally batch writes with autoflush disabled. Repeated
+    # pushes before the first flush must update the same pending object.
+    for pending in db.new:
+        if isinstance(pending, NodeXCom) and (pending.execution_id, pending.node_key, pending.key) == (execution_id, node_key, key):
+            pending.value = value
+            pending.created_at = datetime.utcnow()
+            return pending
     existing = db.scalar(
         select(NodeXCom)
         .where(NodeXCom.execution_id == execution_id)
@@ -252,10 +259,18 @@ def referenced_xcom_refs(value: Any) -> set[tuple[str, str]]:
 
 
 def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None) -> dict[tuple[str, str], Any]:
-    rows = db.scalars(
-        select(NodeXCom).where(NodeXCom.execution_id == execution_id)
+    rows = db.execute(
+        select(NodeXCom.node_key, NodeXCom.key, NodeXCom.value).where(NodeXCom.execution_id == execution_id)
     ).all()
     values = {(row.node_key, row.key): row.value for row in rows}
+    # Preserve this worker's uncommitted pushes without reusing stale values
+    # of otherwise clean ORM objects retained before another worker updated them.
+    for row in (*db.new, *db.dirty):
+        if isinstance(row, NodeXCom) and row.execution_id == execution_id:
+            values[(row.node_key, row.key)] = row.value
+    for row in db.deleted:
+        if isinstance(row, NodeXCom) and row.execution_id == execution_id:
+            values.pop((row.node_key, row.key), None)
     if workflow_id is None:
         return values
 
@@ -271,7 +286,7 @@ def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None
     )
 
     historical_rows = db.execute(
-        select(NodeXCom)
+        select(NodeXCom.node_key, NodeXCom.key, NodeXCom.value)
         .join(Execution, Execution.id == NodeXCom.execution_id)
         .join(
             NodeExecution,
@@ -282,7 +297,7 @@ def _xcoms_by_ref(db: Session, execution_id: int, workflow_id: int | None = None
         .where(NodeXCom.execution_id != execution_id)
         .where(NodeExecution.status == ExecutionStatus.SUCCESS)
         .order_by(Execution.id.desc(), NodeXCom.created_at.desc())
-    ).scalars().all()
+    ).all()
     for row in historical_rows:
         if row.node_key in current_node_keys:
             continue

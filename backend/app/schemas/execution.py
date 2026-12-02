@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -94,6 +94,14 @@ class NodeExecutionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ExecutionCanvasHistoryItem(BaseModel):
+    id: int
+    created_at: datetime
+    started_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class ExecutionLogRead(BaseModel):
     id: int
     node_key: Optional[str] = None
@@ -168,3 +176,39 @@ class ExecutionDetailRead(ExecutionRead):
     approval_requests: List[ApprovalRequestRead] = []
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ExecutionCanvasFailureRead(BaseModel):
+    category: str
+    action: str
+
+
+class ExecutionCanvasNodeRead(BaseModel):
+    node_key: str
+    name: str
+    type: Optional[str] = None
+    position_x: float
+    position_y: float
+    run: Optional[NodeExecutionRead] = None
+    decision: Optional[Literal["true", "false", "approved", "rejected"]] = None
+    failure: Optional[ExecutionCanvasFailureRead] = None
+
+
+class ExecutionCanvasEdgeRead(BaseModel):
+    source_node_key: str
+    target_node_key: str
+    condition: Literal["on_success", "on_failure", "always"]
+    route: Literal["used", "unused", "unknown"]
+
+
+class ExecutionCanvasRead(BaseModel):
+    id: int
+    workflow_id: int
+    status: ExecutionStatus
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    error_message: Optional[str] = None
+    graph_source: Literal["execution", "version", "unavailable"]
+    nodes: list[ExecutionCanvasNodeRead]
+    edges: list[ExecutionCanvasEdgeRead]

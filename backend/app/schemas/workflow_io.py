@@ -4,11 +4,50 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pathlib import PurePosixPath, PureWindowsPath
 
 from .workflow import CanvasNoteIn, EdgeIn, NodeIn
+from .project import ProjectBase
 
-EXPORT_VERSION = "1.4"
+EXPORT_VERSION = "1.5"
+
+
+class WorkflowExportOptions(BaseModel):
+    project_exclusions: dict[int, list[str]] = Field(default_factory=dict)
+
+    @field_validator("project_exclusions")
+    @classmethod
+    def validate_project_exclusions(cls, value: dict[int, list[str]]) -> dict[int, list[str]]:
+        normalized = {}
+        for project_id, paths in value.items():
+            if project_id < 1 or len(paths) > 25_000:
+                raise ValueError("Las exclusiones deben corresponder a un proyecto válido y hasta 25.000 rutas.")
+            selected = set()
+            for raw in paths:
+                path = raw.replace("\\", "/").rstrip("/")
+                parts = PurePosixPath(path)
+                if (not path or parts.as_posix() == "." or parts.is_absolute() or PureWindowsPath(path).drive
+                        or ".." in parts.parts or "\x00" in path or len(path) > 4096):
+                    raise ValueError("Indica archivos o carpetas relativos al proyecto, sin '..' ni rutas absolutas.")
+                selected.add(parts.as_posix())
+            normalized[project_id] = sorted(selected)
+        return normalized
+
+
+class WorkflowProjectFile(BaseModel):
+    path: str
+    content: str
+    sha256: str
+    executable: bool = False
+
+
+class WorkflowProjectExport(ProjectBase):
+    """Project definition and optional base64 source files, without credentials."""
+    alias: str
+    source_id: Optional[int] = None
+    files: list[WorkflowProjectFile] = Field(default_factory=list)
+    azure_pat: None = None
 
 
 class WorkflowMeta(BaseModel):
@@ -33,6 +72,7 @@ class WorkflowExport(BaseModel):
     edges: List[EdgeIn] = Field(default_factory=list)
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     versions: List["WorkflowVersionExport"] = Field(default_factory=list)
+    projects: list[WorkflowProjectExport] = Field(default_factory=list)
     mesh_handoff: Optional["WorkflowMeshHandoff"] = None
 
 
@@ -67,6 +107,7 @@ class WorkflowImport(BaseModel):
     edges: List[EdgeIn] = Field(default_factory=list)
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     versions: List[WorkflowVersionExport] = Field(default_factory=list)
+    projects: list[WorkflowProjectExport] = Field(default_factory=list)
     mesh_handoff: Optional[WorkflowMeshHandoff] = None
 
     model_config = ConfigDict(extra="ignore")

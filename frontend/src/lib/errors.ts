@@ -63,3 +63,16 @@ export function friendlyErrorMessage(error: unknown, fallback: string): string {
   }
   return message || fallback;
 }
+
+export async function normalizeDownloadError(error: unknown): Promise<unknown> {
+  const response = (error as { response?: { data?: unknown } } | null)?.response;
+  // Axios also wraps JSON error responses as blobs when downloading a ZIP.
+  // Decode only small error bodies, preserving the original error and status.
+  if (!response || typeof Blob === "undefined" || !(response.data instanceof Blob) || response.data.size > 1024 * 1024) return error;
+  try {
+    response.data = JSON.parse(await response.data.text());
+  } catch {
+    // HTML, interrupted downloads and other non-JSON failures keep their fallback.
+  }
+  return error;
+}

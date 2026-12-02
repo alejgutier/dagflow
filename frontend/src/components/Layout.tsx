@@ -1,3 +1,5 @@
+import { subscribeSecretChanges } from "../lib/secretChanges";
+import { invalidateSecretQueries } from "../lib/secretQueries";
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -21,6 +23,7 @@ import clsx from "clsx";
 
 import {
   AuthApi,
+  clearSecretReadCaches,
   DashboardApi,
   ExecutionsApi,
   IntegrationConnectionsApi,
@@ -74,10 +77,7 @@ function hydrateUiBootstrapCache(qc: QueryClient, payload: UiBootstrap) {
   qc.setQueryData(["schedules"], payload.schedules);
   qc.setQueryData(["executions", undefined], payload.executions);
   qc.setQueryData(["integration-connections"], payload.connections);
-  qc.setQueryData(["secrets"], payload.secrets);
   qc.setQueryData(["variables"], payload.variables ?? []);
-  qc.setQueryData(["secrets-vault-status"], payload.vault_status);
-  qc.setQueryData(["secrets-vault"], { secrets: payload.secrets, status: payload.vault_status });
 }
 
 function prefetchSectionData(qc: QueryClient, path: string, tunneledAccess: boolean) {
@@ -122,7 +122,7 @@ function prefetchSectionData(qc: QueryClient, path: string, tunneledAccess: bool
       return qc.prefetchQuery({
         queryKey: ["secrets-vault"],
         queryFn: SecretsApi.vault,
-        staleTime: tunneledAccess ? 10 * 60_000 : 30_000,
+        staleTime: 0,
       });
     case "/variables":
       return qc.prefetchQuery({
@@ -169,6 +169,10 @@ export function Layout() {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
+  useEffect(() => subscribeSecretChanges(() => {
+    clearSecretReadCaches();
+    void invalidateSecretQueries(qc);
+  }), [qc]);
   const warmNavigation = useCallback(
     (to: string) => {
       preloadRouteModule(to);
@@ -231,7 +235,7 @@ export function Layout() {
 
   useEffect(() => {
     const onFirstFlowGuideRequest = () => {
-      if (/^\/workflows\/\d+/.test(location.pathname)) {
+      if (/^\/workflows\/(?:\d+|new)(?:\/|$)/.test(location.pathname)) {
         window.dispatchEvent(new Event(FIRST_FLOW_GUIDE_OPEN_EVENT));
         return;
       }

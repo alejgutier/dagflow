@@ -414,6 +414,28 @@
   .dark .input {
     box-shadow: none;
   }
+  html[data-density="compact"] .input {
+    min-height: 30px;
+    padding-top: 5px;
+    padding-bottom: 5px;
+    font-size: 12px;
+  }
+  html[data-density="compact"] .label { font-size: 10px; margin-bottom: 3px; }
+  html[data-density="compact"] :is(.btn-primary, .btn-secondary, .btn-danger) {
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  html[data-density="compact"] .nav-item { min-height: 36px; padding: 6px 8px; gap: 2px; font-size: 11px; }
+  html[data-density="compact"] .canvas-palette-expanded { width: 210px; }
+  html[data-density="compact"] .canvas-palette-toggle.is-expanded { left: 210px; }
+  html[data-density="compact"] .canvas-palette-expanded { padding: 8px; }
+  html[data-density="compact"] .node-library-card { min-height: 28px; padding: 2px 6px !important; gap: 5px; }
+  html[data-density="compact"] .node-library-name { font-size: 11px; }
+  html[data-density="compact"] .canvas-palette section > .grid { gap: 4px; }
+  html[data-density="compact"] .node-config-drawer { --drawer-content-gap: 10px; }
+  html[data-density="compact"] .node-config-drawer .space-y-4 > :not([hidden]) ~ :not([hidden]) { margin-top: 10px; }
+  html[data-density="compact"] :is(th, td) { padding-top: 6px; padding-bottom: 6px; }
   .input:disabled {
     @apply cursor-not-allowed opacity-50;
   }
@@ -606,9 +628,11 @@
   }
 
   .first-flow-guide-empty {
-    @apply right-auto top-[86px] border-brand-500/30;
+    @apply top-[86px] border-brand-500/30;
     left: max(1rem, 22%);
-    width: min(1120px, calc(100% - 2rem));
+    right: 1rem;
+    width: auto;
+    max-width: 1120px;
   }
 
   .first-flow-guide-expanded.first-flow-guide-empty {
@@ -1526,7 +1550,8 @@
   .dagflow-node-compact .node-state-badge {
     display: inline-flex;
     min-width: 0;
-    max-width: 79px;
+    max-width: 82px;
+    flex-shrink: 0;
     height: 19px;
     align-items: center;
     gap: 2px;
@@ -2036,6 +2061,7 @@
   }
   .sidebar-footer-preferences {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 0.38rem;
@@ -2330,7 +2356,9 @@
   }
 
   .orchestration-topbar {
-    @apply flex min-h-11 shrink-0 flex-nowrap items-center gap-2 border-b bg-bg-panel/95 px-3 py-1;
+    @apply grid min-h-11 shrink-0 items-center gap-x-2 gap-y-1 border-b bg-bg-panel/95 px-3 py-1;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "status commands actions";
     border-color: rgb(var(--line) / 0.58);
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
@@ -2345,91 +2373,38 @@
     border-color: rgb(var(--line) / 0.83);
     box-shadow: 0 1px 0 rgb(255 255 255 / 0.055) inset;
   }
-  .orchestration-topbar .canvas-editor-identity { flex: 0 0 auto; }
+  .canvas-editor-status { grid-area: status; }
+  .canvas-editor-commands { grid-area: commands; }
+  .canvas-editor-actions { grid-area: actions; }
+  .canvas-editor-commands .command-group { max-width: 100%; flex-wrap: wrap; }
   .editor-toolbar-divider {
     width: 1px;
     height: 28px;
     flex: 0 0 1px;
     background: rgb(var(--line-strong) / 0.72);
   }
-  .orchestration-topbar .canvas-editor-actions {
-    display: flex;
-    flex: 1 1 0;
-    min-width: 0;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-  }
   .orchestration-topbar .flow-mission-control { margin-left: 0; flex: 0 0 auto; }
   .orchestration-topbar .canvas-focus-button { margin-left: 0; }
-  .orchestration-topbar .canvas-responsive-commands {
-    flex: 1 1 0;
-    min-width: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: thin;
-  }
-  .orchestration-topbar .canvas-all-actions.toolbar-surface,
-  html:not(.dark) .orchestration-topbar .canvas-all-actions.toolbar-surface,
-  .dark .orchestration-topbar .canvas-all-actions.toolbar-surface {
-    width: max-content;
-    min-width: 100%;
-    max-width: none;
-    min-height: 32px;
-    flex-wrap: nowrap;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    padding: 0;
-    backdrop-filter: none;
-  }
   .workflow-shell { container-type: inline-size; container-name: canvas-shell; }
-  .canvas-actions-popover {
-    position: fixed;
-    z-index: 160;
-    width: min(420px, calc(100vw - 16px));
-    max-height: min(520px, 70vh);
-    overflow-y: auto;
-    border: 1px solid rgb(var(--line));
-    border-radius: 12px;
-    background: rgb(var(--bg-panel));
-    box-shadow: 0 12px 32px rgb(var(--shadow-rgb) / 0.3);
-    padding: 6px;
-  }
-  .canvas-actions-popover .canvas-all-actions { box-shadow: none; }
-  .canvas-actions-popover .command-group { flex-wrap: wrap; max-width: 100%; }
-  .canvas-actions-popover .command-group > .absolute { position: static; flex-basis: 100%; }
-  .canvas-actions-popover .command-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-  .canvas-primary-icons .command-btn > span { display: none; }
-  @container canvas-shell (max-width: 1350px) {
-    .canvas-focus-label { display: none; }
-    .orchestration-topbar .flow-mission-control {
-      min-width: 430px;
-      grid-template-columns: minmax(110px, auto) minmax(140px, 1fr) auto auto;
-      gap: 13px;
+  @container canvas-shell (max-width: 1450px) {
+    .orchestration-topbar[data-mission="true"][data-selection="true"] {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "status actions" "commands commands";
     }
   }
   @container canvas-shell (max-width: 850px) {
-    .orchestration-topbar .flow-mission-control {
-      min-width: 350px;
-      grid-template-columns: minmax(100px, auto) minmax(105px, 1fr) auto auto;
+    .orchestration-topbar {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "status actions" "commands commands";
     }
+    .orchestration-topbar .editor-toolbar-divider { display: none; }
   }
-  @container canvas-shell (max-width: 620px) {
-    .orchestration-topbar .flow-mission-control {
-      min-width: 0;
-      max-width: 260px;
-    }
+  .orchestration-topbar:not(:has(.canvas-editor-commands)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "status actions";
   }
-  @container canvas-shell (max-width: 470px) {
-    .orchestration-topbar .flow-mission-control {
-      grid-template-columns: minmax(0, 1fr) auto auto;
-      gap: 7px;
-    }
-    .orchestration-topbar .flow-mission-progress {
-      grid-column: 1 / -1;
-      grid-row: 2;
-    }
+  @container canvas-shell (max-width: 1350px) {
+    .canvas-focus-label { display: none; }
   }
 
   .brand-chip {
@@ -3281,6 +3256,67 @@
 .dark .react-flow__minimap-mask {
   fill: rgb(var(--flow-canvas-alt) / 0.54);
 }
+.canvas-minimap-execution,
+.canvas-minimap-execution.is-runtime-active {
+  opacity: 1;
+  cursor: grab;
+}
+.canvas-minimap-execution:active { cursor: grabbing; }
+.canvas-minimap-execution .react-flow__minimap-mask {
+  vector-effect: non-scaling-stroke;
+  stroke: rgb(var(--color-accent) / 0.75);
+  stroke-width: 1px;
+}
+@container canvas-shell (max-width: 520px) {
+  .canvas-minimap-execution { top: 0; bottom: auto !important; }
+}
+
+.execution-review-card { --review-node-family: var(--review-node-light); }
+.dark .execution-review-card { --review-node-family: var(--review-node-dark); }
+.execution-review-node {
+  --review-node-tone: var(--review-node-family);
+  border-color: rgb(var(--line-strong));
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--review-node-tone) 8%, rgb(var(--bg-panel))), rgb(var(--bg-panel)) 72%);
+  box-shadow:
+    inset 0 3px 0 var(--review-node-tone),
+    0 5px 14px -8px rgb(var(--shadow-rgb) / 0.36);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.execution-review-node:is([data-state="failed"], [data-state="error"]) {
+  --review-node-tone: rgb(var(--color-node-error));
+  border-color: rgb(var(--color-node-error) / 0.48);
+}
+.execution-review-node:is([data-state="running"], [data-state="checking"]) {
+  --review-node-tone: rgb(var(--color-node-running));
+}
+.execution-review-node:is([data-state="skipped"], [data-state="cancelled"]) {
+  --review-node-tone: rgb(var(--ink-muted));
+}
+.execution-review-node:hover { border-color: var(--review-node-tone); }
+.execution-review-node[aria-pressed="true"],
+.execution-review-node:focus-visible {
+  outline: 2px solid rgb(var(--color-accent));
+  outline-offset: 2px;
+}
+.execution-review-node .badge {
+  min-width: 0;
+  white-space: normal;
+  font-size: 10px;
+  line-height: 1.12;
+}
+.execution-review-node .badge > svg { flex-shrink: 0; }
+.execution-review-icon {
+  color: var(--review-node-family);
+  background: color-mix(in srgb, var(--review-node-family) 11%, rgb(var(--bg-panel)));
+  border-color: color-mix(in srgb, var(--review-node-family) 28%, rgb(var(--line)));
+}
+.execution-review-port.react-flow__handle {
+  border-color: color-mix(in srgb, var(--review-node-family) 64%, rgb(var(--line-strong)));
+  background: rgb(var(--bg-panel));
+}
+.execution-review-node[aria-pressed="true"] .execution-review-chevron { color: rgb(var(--color-accent)); }
+
 .canvas-group-breadcrumb {
   display: inline-flex;
   max-width: min(520px, 54vw);
@@ -3987,6 +4023,46 @@ html[data-density="compact"] .canvas-minimap-detail { transform: scale(0.64); }
   }
 }
 
+/* Keep these outside @layer: the base mission rules above are unlayered too.
+   Otherwise their minimum width overrides container rules at every specificity. */
+@container canvas-shell (max-width: 1350px) {
+  .orchestration-topbar .flow-mission-control {
+    min-width: 430px;
+    grid-template-columns: minmax(110px, auto) minmax(140px, 1fr) auto auto;
+    gap: 13px;
+  }
+}
+@container canvas-shell (max-width: 850px) {
+  .orchestration-topbar .flow-mission-control {
+    min-width: 350px;
+    grid-template-columns: minmax(100px, auto) minmax(105px, 1fr) auto auto;
+  }
+}
+@container canvas-shell (max-width: 620px) {
+  .orchestration-topbar .flow-mission-control {
+    width: 190px;
+    min-width: 190px;
+    max-width: 190px;
+    grid-template-columns: minmax(0, 1fr) 48px;
+    gap: 8px;
+  }
+  .orchestration-topbar .flow-mission-metric,
+  .orchestration-topbar .flow-mission-progress-heading > span {
+    display: none;
+  }
+  .orchestration-topbar .flow-mission-progress-heading {
+    justify-content: flex-end;
+  }
+}
+@container canvas-shell (max-width: 470px) {
+  .orchestration-topbar .flow-mission-control {
+    width: 156px;
+    min-width: 156px;
+    max-width: 156px;
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+}
+
 @keyframes flow-mission-menu-enter {
   from {
     opacity: 0;
@@ -4354,3 +4430,10 @@ html:not(.dark) .border-yellow-500\/40 {
 @media (prefers-reduced-motion: reduce) {
   .atlas-launch-progress span { animation: none; width: 100%; }
 }
+
+/* Density does not scale the canvas coordinate system. */
+html[data-density="compact"] .node-config-drawer .input { min-height: 30px; padding-top: 5px; padding-bottom: 5px; font-size: 12px; }
+html[data-density="compact"] .node-config-drawer .label { font-size: 10px; }
+
+html[data-density="compact"] .canvas-palette .palette-group-button { min-height: 26px; padding-top: 3px; padding-bottom: 3px; }
+html[data-density="compact"] .canvas-palette .palette-header { margin-bottom: 6px; }
