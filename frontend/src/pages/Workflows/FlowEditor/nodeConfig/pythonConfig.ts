@@ -1,6 +1,7 @@
 import type { ExecutionLog, ExecutionStatus, LocalPythonCompileResult } from "../../../../lib/types";
-import { stripAnsiSequences, terminalLineRequestsRedraw } from "../../../../lib/terminal";
+import { terminalLineRequestsRedraw } from "../../../../lib/terminal";
 import type { PythonTerminalLine, PythonTerminalLineTone } from "../components/PythonRuntimePanels";
+import { consoleLogTone, executionLogLines } from "../nodeObservability";
 import type { InlineProjectForm, PythonScriptHubItem } from "./types";
 import { textInputValue } from "./etlConfig";
 
@@ -120,14 +121,7 @@ export function splitTerminalText(text: string | null | undefined, tone: PythonT
 }
 
 export function pythonTerminalLogLines(log: ExecutionLog): PythonTerminalLine[] {
-  const tone: PythonTerminalLineTone =
-    log.stream === "stderr" ? "stderr" : log.stream === "stdout" ? "stdout" : "system";
-  const raw = String(log.line ?? "").replace(/\r\n/g, "\n");
-  return raw.split("\n").map((line, index) => ({
-    id: `log:${log.id}:${index}`,
-    text: log.stream === "stderr" ? `[stderr] ${stripAnsiSequences(line)}` : stripAnsiSequences(line),
-    tone,
-  }));
+  return executionLogLines(log);
 }
 
 export function pythonTerminalLinesFromLogs(logs: ExecutionLog[]): PythonTerminalLine[] {
@@ -135,11 +129,10 @@ export function pythonTerminalLinesFromLogs(logs: ExecutionLog[]): PythonTermina
   const lastRowByTerminal = new Map<string, number>();
 
   const append = (log: ExecutionLog, text: string) => {
-    const tone: PythonTerminalLineTone = log.stream === "stderr" ? "stderr" : "stdout";
     rows.push({
       id: `log:${log.id}:${rows.length}`,
       text: log.stream === "stderr" ? `[stderr] ${text}` : text,
-      tone,
+      tone: consoleLogTone(text, log.stream),
     });
     lastRowByTerminal.set(`${log.node_key ?? "workflow"}:${log.stream}`, rows.length - 1);
   };
@@ -154,7 +147,7 @@ export function pythonTerminalLinesFromLogs(logs: ExecutionLog[]): PythonTermina
     rows[rowIndex] = {
       id: `log:${log.id}:${rowIndex}`,
       text: log.stream === "stderr" ? `[stderr] ${text}` : text,
-      tone: log.stream === "stderr" ? "stderr" : "stdout",
+      tone: consoleLogTone(text, log.stream),
     };
   };
 

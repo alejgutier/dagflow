@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 from pathlib import PurePosixPath, PureWindowsPath
 
 from .workflow import CanvasNoteIn, EdgeIn, NodeIn
@@ -57,6 +57,12 @@ class WorkflowMeta(BaseModel):
     is_active: bool = True
 
 
+class WorkflowPasswordSecret(BaseModel):
+    alias: str = Field(pattern=r"^[A-Za-z0-9_.-]+$")
+    name: Optional[str] = None
+    required_by: list[str] = Field(default_factory=list)
+
+
 class WorkflowExport(BaseModel):
     """Returned by GET /api/workflows/{id}/export."""
     dagflow_version: str = EXPORT_VERSION
@@ -73,6 +79,7 @@ class WorkflowExport(BaseModel):
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     versions: List["WorkflowVersionExport"] = Field(default_factory=list)
     projects: list[WorkflowProjectExport] = Field(default_factory=list)
+    python_password_secrets: list[WorkflowPasswordSecret] = Field(default_factory=list)
     mesh_handoff: Optional["WorkflowMeshHandoff"] = None
 
 
@@ -96,6 +103,8 @@ class WorkflowMeshHandoff(BaseModel):
 
 class WorkflowImport(BaseModel):
     """Body of POST /api/workflows/import."""
+
+    _batch_file_contents: dict[str, bytes] = PrivateAttr(default_factory=dict)
     dagflow_version: Optional[str] = None
     export_kind: Optional[str] = None
     source_workflow_id: Optional[int] = None
@@ -108,6 +117,8 @@ class WorkflowImport(BaseModel):
     canvas_notes: List[CanvasNoteIn] = Field(default_factory=list)
     versions: List[WorkflowVersionExport] = Field(default_factory=list)
     projects: list[WorkflowProjectExport] = Field(default_factory=list)
+    python_password_secrets: list[WorkflowPasswordSecret] = Field(default_factory=list)
+    secret_mappings: dict[str, Optional[int]] = Field(default_factory=dict)
     mesh_handoff: Optional[WorkflowMeshHandoff] = None
 
     model_config = ConfigDict(extra="ignore")

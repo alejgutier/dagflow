@@ -7,10 +7,12 @@
 - **Super nodos.** Ejecuta nodos internos por separado. Human Approval pausa y retoma la misma ejecución por la ruta elegida, conservando los pasos completados.
 - **Compartir flujos.** Elige qué archivos locales incluir en el ZIP. ZIP y JSON conservan la configuración de Azure DevOps, también en Super nodos. Clona al importar con tu PAT.
 - **Recorrido de ejecución.** Consulta la ruta seguida, los fallos y los logs de ejecuciones anteriores desde el canvas.
-- **Python Project.** Valida dependencias y punto de entrada en el entorno virtual elegido.
+- **Python Project.** Valida el entorno virtual y pide vincular la contraseña de Bóveda al importar.
+- **Consola.** Distingue información, advertencias y errores por color en todos los nodos.
 - **Editor.** Modo compacto, guardado al añadir el primer nodo y hasta cinco ramas en Flow Control.
 - **Variables, conexiones y secretos.** Las ejecuciones usan los valores vigentes.
 - **Atlas Generator.** Actualizado a 1.2.1.
+- **Shell.** Modos CMD, PowerShell y Bash. Selecciona varios archivos .bat y compártelos en el ZIP del flujo.
 
 ## Versión 1.0.3
 

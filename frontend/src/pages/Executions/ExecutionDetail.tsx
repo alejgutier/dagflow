@@ -67,6 +67,7 @@ import {
 import { StatusBadge } from "../../components/StatusBadge";
 import { PythonOperationMap } from "./PythonOperationMap";
 import { isRoutineExecutionLog } from "./executionLogVisibility";
+import { executionLogColor, executionLogSeverity } from "../../lib/executionLogSeverity";
 import { executionNodeProgressSummary } from "../Workflows/FlowEditor/executionState";
 import { useToast } from "../../components/Toast";
 import { formatDate, formatDuration, parseApiDate } from "../../lib/format";
@@ -213,7 +214,7 @@ function stripTerminalControlCodes(value: string) {
   return stripAnsiSequences(value);
 }
 
-function renderAnsiLine(value: string): ReactNode {
+function renderAnsiLine(value: string, useAnsiColor = true): ReactNode {
   value = stripTerminalMutationSequences(value);
   const pieces: ReactNode[] = [];
   let cursor = 0;
@@ -245,7 +246,7 @@ function renderAnsiLine(value: string): ReactNode {
           bold = true;
         } else if (code === 22) {
           bold = false;
-        } else if (ANSI_FG_CLASSES[code]) {
+        } else if (useAnsiColor && ANSI_FG_CLASSES[code]) {
           fgClass = ANSI_FG_CLASSES[code];
         }
       }
@@ -1278,8 +1279,9 @@ export function ExecutionDetail() {
         if (showOnlySelectedLogs && selectedNode && log.node_key !== selectedNode.node_key) {
           return false;
         }
-        if (showErrorLogsOnly && log.stream !== "stderr" && !/error|failed|exception|traceback/i.test(plainLine)) {
-          return false;
+        if (showErrorLogsOnly) {
+          const severity = executionLogSeverity(plainLine);
+          if (severity !== "error" && !(severity === "neutral" && log.stream === "stderr")) return false;
         }
         if (needle && !`${log.node_key ?? ""} ${log.stream} ${plainLine}`.toLowerCase().includes(needle)) {
           return false;
@@ -1349,7 +1351,7 @@ export function ExecutionDetail() {
     selectedNode?.error_message ||
     exec.error_message ||
     [...logs].reverse().find((log) => !isRoutineExecutionLog(log) &&
-      (log.stream === "stderr" || /error|failed|exception|traceback/i.test(log.line)))?.line ||
+      executionLogSeverity(log.line) === "error")?.line ||
     "";
   const logsPanel = (
     <>
@@ -1463,11 +1465,15 @@ export function ExecutionDetail() {
         <VirtualLogList rows={renderedTerminalLogs}
           className={(logsFullscreen ? "min-h-0 flex-1" : "h-[42vh]") + " overflow-auto bg-bg-sidebar p-3 font-mono text-xs text-ink-secondary"}
           empty={<div>{initialLogs.isPending ? tr("Cargando logs…", "Loading logs…") : tr("Sin logs para este filtro", "No logs for this filter")}</div>}
-          render={(log) => <button type="button" onClick={() => log.node_key && setSelectedNodeKey(log.node_key)}
-            title={`${log.timestamp} · ${log.node_key ?? ""}`}
-            className={"block h-6 min-w-full whitespace-pre px-1 text-left hover:bg-bg-hover " + (log.stream === "stderr" ? "text-sky-800 dark:text-sky-300" : log.stream === "system" ? "text-amber-800 dark:text-amber-300" : "text-ink-primary")}>
-            {renderAnsiLine(log.displayLine || " ")}
-          </button>} />
+          render={(log) => {
+            const severity = executionLogSeverity(log.displayLine);
+            const color = executionLogColor(severity) || (log.stream === "system" ? "text-ink-muted" : "text-ink-primary");
+            return <button type="button" onClick={() => log.node_key && setSelectedNodeKey(log.node_key)}
+              title={`${log.timestamp} · ${log.node_key ?? ""}`}
+              className={`block h-6 min-w-full whitespace-pre px-1 text-left hover:bg-bg-hover ${color}`}>
+              {renderAnsiLine(log.displayLine || " ", severity === "neutral" && log.stream !== "stderr")}
+            </button>;
+          }} />
       </div>
     </>
   );

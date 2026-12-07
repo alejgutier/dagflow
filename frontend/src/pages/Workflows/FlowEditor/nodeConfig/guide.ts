@@ -1,3 +1,4 @@
+import { shellBatchFiles, shellMode } from "./shellCommands";
 import type { NodeType } from "../../../../lib/types";
 import { pythonScriptHubItems } from "./pythonConfig";
 import { enabledEmailConfigs } from "./emailMessages";
@@ -144,7 +145,9 @@ export function guideRequiredItems(
     case "http_request":
       return [item("URL", "URL", guideHasText(config.url))];
     case "shell_command":
-      return [item("Sentencias seguras", "Safe statements", guideHasText(config.command))];
+      return shellMode(config) === "batch"
+        ? [item("Archivos .bat", ".bat files", shellBatchFiles(config).length > 0)]
+        : [item("Sentencias de terminal", "Terminal statements", guideHasText(config.command))];
     case "run_cdp_job":
       return [
         item("Dominio CML", "CML domain", guideHasText(config.cml_host)),
@@ -370,9 +373,9 @@ export function guideCopy(
       };
     case "shell_command":
       return {
-        purpose: tr("Ejecuta varias sentencias locales autorizadas, en orden y sin abrir un intérprete de shell.", "Runs several authorized local statements in order without opening a shell interpreter."),
-        firstStep: tr("Escribe una sentencia por línea y corrige cualquier bloqueo de seguridad.", "Write one statement per line and fix any security block."),
-        nextStep: tr("Guarda, ejecuta y revisa stdout/stderr paso por paso.", "Save, run, and review stdout/stderr step by step."),
+        purpose: tr("Ejecuta comandos o archivos .bat en el equipo ejecutor.", "Runs commands or .bat files on the execution host."),
+        firstStep: tr("Elige el modo y escribe las sentencias o selecciona los archivos.", "Choose the mode and enter statements or select files."),
+        nextStep: tr("Ejecuta y revisa la salida en la consola del nodo.", "Run and review the output in the node console."),
       };
     case "run_cdp_job":
       return {

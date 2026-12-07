@@ -3,14 +3,10 @@ import type { RefObject } from "react";
 import { Download, ListChecks, Loader2, RefreshCw, Search, Terminal } from "lucide-react";
 
 import type { PythonPackageInstallResult, PythonPackageListResult } from "../../../../lib/types";
+import { consoleLineClass, type ConsoleLine, type ConsoleLineTone } from "../nodeObservability";
 
-export type PythonTerminalLineTone = "command" | "system" | "stdout" | "stderr" | "muted" | "success" | "warning";
-
-export interface PythonTerminalLine {
-  id: string;
-  text: string;
-  tone: PythonTerminalLineTone;
-}
+export type PythonTerminalLineTone = ConsoleLineTone;
+export type PythonTerminalLine = ConsoleLine;
 
 type Tr = (es: string, en: string) => string;
 
@@ -47,22 +43,6 @@ interface PythonPackagesPanelProps {
   onListPackages: () => void;
   onInstallPackages: () => void;
   tr: Tr;
-}
-
-function pythonTerminalLineClass(tone: PythonTerminalLineTone) {
-  return tone === "stderr"
-    ? "text-rose-300"
-    : tone === "stdout"
-      ? "text-slate-100"
-      : tone === "success"
-        ? "text-emerald-300"
-        : tone === "warning"
-          ? "text-amber-300"
-          : tone === "command"
-            ? "text-slate-300"
-            : tone === "system"
-              ? "text-sky-200"
-              : "text-slate-500";
 }
 
 export function PythonTerminalPanel({
@@ -124,7 +104,7 @@ export function PythonTerminalPanel({
         {visibleLines.map((line) => (
           <div
             key={line.id}
-            className={`whitespace-pre-wrap break-words ${pythonTerminalLineClass(line.tone)}`}
+            className={`whitespace-pre-wrap break-words ${consoleLineClass(line.tone)}`}
           >
             {line.text || " "}
           </div>

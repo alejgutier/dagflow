@@ -62,6 +62,7 @@ class SystemInfoRead(BaseModel):
     enterprise_mode: bool = False
     enterprise_profile: str = "Local controlado"
     shell_commands_enabled: bool = False
+    shell_interpreters_enabled: bool = False
     shell_allowed_commands: list[str] = Field(default_factory=list)
     shell_max_steps: int = 0
 

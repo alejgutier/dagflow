@@ -121,6 +121,7 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="EXECUTION_ENABLE_SHELL_COMMANDS",
     )
+    execution_enable_shell_interpreters: bool | None = Field(default=None, validation_alias="EXECUTION_ENABLE_SHELL_INTERPRETERS")
     execution_shell_allowed_commands_raw: str = Field(
         default="hostname,whoami,uname,id,true,false,where,ipconfig,systeminfo,tasklist,aws",
         validation_alias="EXECUTION_SHELL_ALLOWED_COMMANDS",

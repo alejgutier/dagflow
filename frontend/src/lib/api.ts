@@ -867,12 +867,13 @@ export const ProjectsApi = {
     api
       .get<PythonPackageListResult>("/projects/python-packages", { timeout: 70_000 })
       .then((r) => r.data),
-  pickFile: (initialPath?: string | null, extensions?: string[]) =>
+  pickFile: (initialPath?: string | null, extensions?: string[], multiple = false) =>
     api
       .post<ProjectDirectoryPick>("/projects/pick-file", null, {
         params: {
           ...(initialPath ? { initial_path: initialPath } : {}),
           ...(extensions?.length ? { extensions: extensions.join(",") } : {}),
+          ...(multiple ? { multiple: true } : {}),
         },
         timeout: 310_000,
       })
@@ -1258,6 +1259,8 @@ export const WorkflowsApi = {
     api.post<WorkflowDetail>("/workflows/import", payload, {
       headers: importAzurePatHeaders(pat), timeout: 310_000,
     }).then((r) => r.data),
+  inspectJson: (payload: unknown) =>
+    api.post<DagflowProjectImportPreview>("/workflows/import/inspect", payload).then((r) => r.data),
   inspectProjectZip: (file: File, resource_mappings?: DagflowProjectResourceMappings) => {
     const body = new FormData();
     body.append("file", file);

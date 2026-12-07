@@ -173,3 +173,17 @@ export function checkShellCommands(
   }
   return { steps, errors: [...new Set(errors)] };
 }
+
+export const SHELL_MODES = ["protected", "cmd", "powershell", "bash", "batch"] as const;
+export const SHELL_MAX_BATCH_FILES = 25;
+export type ShellMode = typeof SHELL_MODES[number];
+
+export function shellMode(config: Record<string, unknown>): ShellMode {
+  return SHELL_MODES.find((mode) => mode === config.shell_mode) ?? "protected";
+}
+
+export function shellBatchFiles(config: Record<string, unknown>): string[] {
+  return Array.isArray(config.batch_files)
+    ? config.batch_files.filter((path): path is string => typeof path === "string" && /\.bat$/i.test(path))
+    : [];
+}

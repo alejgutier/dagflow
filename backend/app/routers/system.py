@@ -39,6 +39,7 @@ from ..schemas.operations import (
 )
 from ..services.secret_crypto import is_vault_configured, vault_key_count
 from ..services.runtime_security import SHELL_MAX_STEPS, available_shell_commands
+from ..services.shell_execution import interpreter_modes_enabled
 from ..services.support_bundle import build_support_bundle
 from ..services.dagflow_backup import (
     export_instance_backup,
@@ -71,6 +72,7 @@ def system_info(user: User = Depends(get_current_user)):
         enterprise_mode=settings.enterprise_mode_enabled,
         enterprise_profile=settings.enterprise_profile_name,
         shell_commands_enabled=settings.execution_enable_shell_commands,
+        shell_interpreters_enabled=interpreter_modes_enabled(),
         shell_allowed_commands=available_shell_commands(),
         shell_max_steps=SHELL_MAX_STEPS,
     )

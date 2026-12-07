@@ -166,7 +166,7 @@ def project_definition(project: Project) -> dict[str, Any]:
     return definition
 
 
-def _python_project_configs(nodes: Iterable[Node | NodeIn | dict]) -> Iterator[tuple[str, dict]]:
+def python_project_configs(nodes: Iterable[Node | NodeIn | dict]) -> Iterator[tuple[str, dict]]:
     for node in nodes:
         if isinstance(node, dict):
             kind, name, config = node.get("type"), node.get("name"), node.get("config")
@@ -178,12 +178,12 @@ def _python_project_configs(nodes: Iterable[Node | NodeIn | dict]) -> Iterator[t
         if kind == NodeType.PYTHON_PROJECT.value:
             yield name or "Python Project", config
         elif kind == NodeType.SUPER_NODE.value and isinstance(config.get("internal_nodes"), list):
-            yield from _python_project_configs(child for child in config["internal_nodes"] if isinstance(child, dict))
+            yield from python_project_configs(child for child in config["internal_nodes"] if isinstance(child, dict))
 
 
 def referenced_projects(db: Session, nodes: list[Any], *, owner_id: int | None) -> list[Project]:
     ids = set()
-    for name, config in _python_project_configs(nodes):
+    for name, config in python_project_configs(nodes):
         raw = config.get("project_id")
         if raw not in (None, ""):
             try:
@@ -249,7 +249,7 @@ def remap_project_nodes(
     nodes: Iterable[Node | NodeIn | dict], references: dict[str, Any], *, clear_unmapped: bool = False,
 ) -> set[str]:
     unlinked = set()
-    for name, config in _python_project_configs(nodes):
+    for name, config in python_project_configs(nodes):
         raw = config.get("project_id")
         if raw in (None, ""):
             continue
@@ -268,7 +268,7 @@ def remap_project_nodes(
 def prepare_imported_azure_sources(db: Session, workflow: Workflow, import_pat: str) -> list[str]:
     """Prepare the current graph's Azure projects after committing the import."""
     project_ids = set()
-    for _, config in _python_project_configs(workflow.nodes):
+    for _, config in python_project_configs(workflow.nodes):
         raw_id = str(config.get("project_id") or "")
         if raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 18:
             project_ids.add(int(raw_id))

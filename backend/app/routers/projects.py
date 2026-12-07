@@ -597,6 +597,7 @@ def pick_file(
     request: Request,
     initial_path: str | None = Query(default=None),
     extensions: str | None = Query(default=None),
+    multiple: bool = False,
     user: User = Depends(get_current_user),
 ):
     """Open the native OS file picker and return a local file path."""
@@ -619,6 +620,12 @@ def pick_file(
     patterns = " ".join(f"*.{ext}" for ext in allowed) if allowed else ""
     label = "Data files" if allowed else "All files"
 
+    def selection(output: str) -> dict:
+        if multiple:
+            paths = output.strip("\r\n").splitlines()
+            return {"path": paths[0], "paths": paths, "cancelled": False, "error": None}
+        return {"path": output.strip(), "cancelled": False, "error": None}
+
     tk_script = r"""
 import sys
 import tkinter as tk
@@ -636,10 +643,11 @@ options = dict(
 )
 if patterns:
     options["filetypes"] = [(label, patterns), ("All files", "*")]
-selected = filedialog.askopenfilename(**options)
+multiple = sys.argv[4] == "1"
+selected = filedialog.askopenfilenames(**options) if multiple else filedialog.askopenfilename(**options)
 root.destroy()
 if selected:
-    print(selected)
+    print("\n".join(selected) if multiple else selected)
     sys.exit(0)
 sys.exit(2)
 """
@@ -649,7 +657,7 @@ sys.exit(2)
         # on macOS. Do not route this generic action through Tk there.
         if can_spawn_python_tk_dialog() and system != "darwin":
             result = subprocess.run(
-                [sys.executable, "-c", tk_script, initial_arg, label, patterns],
+                [sys.executable, "-c", tk_script, initial_arg, label, patterns, "1" if multiple else "0"],
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -657,7 +665,7 @@ sys.exit(2)
                 **hidden_window_subprocess_kwargs(),
             )
             if result.returncode == 0 and (result.stdout or "").strip():
-                return {"path": (result.stdout or "").strip(), "cancelled": False, "error": None}
+                return selection(result.stdout)
             if result.returncode == 2:
                 return {"path": None, "cancelled": True, "error": None}
 
@@ -666,16 +674,25 @@ sys.exit(2)
             if allowed:
                 quoted = ", ".join(f'"{ext}"' for ext in allowed)
                 type_clause = f" of type {{{quoted}}}"
+            multiple_clause = " with multiple selections allowed" if multiple else ""
+            format_selection = """
+  set pathLines to {}
+  repeat with selectedItem in chosenFile
+    set end of pathLines to POSIX path of selectedItem
+  end repeat
+  set AppleScript's text item delimiters to ASCII character 10
+  return pathLines as text
+""" if multiple else "return POSIX path of chosenFile"
             script = f"""
 on run argv
   set thePrompt to item 1 of argv
   set initialPath to item 2 of argv
   if initialPath is not "" then
-    set chosenFile to choose file with prompt thePrompt default location (POSIX file initialPath){type_clause}
+    set chosenFile to choose file with prompt thePrompt default location (POSIX file initialPath){type_clause}{multiple_clause}
   else
-    set chosenFile to choose file with prompt thePrompt{type_clause}
+    set chosenFile to choose file with prompt thePrompt{type_clause}{multiple_clause}
   end if
-  return POSIX path of chosenFile
+  {format_selection}
 end run
 """
             result = subprocess.run(
@@ -695,12 +712,18 @@ $dialog = New-Object System.Windows.Forms.OpenFileDialog
 $dialog.Title = "Selecciona un archivo"
 $dialog.Filter = $env:DAGFLOW_DIALOG_FILTER
 $dialog.AutoUpgradeEnabled = $true
+$dialog.Multiselect = $env:DAGFLOW_DIALOG_MULTIPLE -eq "1"
 if ($env:DAGFLOW_DIALOG_INITIAL_DIRECTORY -and (Test-Path -LiteralPath $env:DAGFLOW_DIALOG_INITIAL_DIRECTORY -PathType Container)) {
   $dialog.InitialDirectory = $env:DAGFLOW_DIALOG_INITIAL_DIRECTORY
 }
 $result = Show-DagflowNativeDialog $dialog
 if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
-  Write-Output $dialog.FileName
+  if ($dialog.Multiselect) {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Write-Output $dialog.FileNames
+  } else {
+    Write-Output $dialog.FileName
+  }
   exit 0
 }
 exit 2
@@ -712,16 +735,20 @@ exit 2
                 [powershell, "-NoProfile", "-STA", "-Command", script],
                 capture_output=True,
                 text=True,
+                **({"encoding": "utf-8"} if multiple else {}),
                 timeout=300,
                 check=False,
                 env=windows_dialog_environment(
                     initial_directory=initial_arg,
                     filter=filter_text,
+                    multiple="1" if multiple else "",
                 ),
                 **hidden_window_subprocess_kwargs(),
             )
         elif shutil.which("zenity"):
             cmd = ["zenity", "--file-selection", f"--title={prompt}"]
+            if multiple:
+                cmd.extend(["--multiple", "--separator=\n"])
             if initial_arg:
                 cmd.append(f"--filename={initial_arg}")
             if allowed:
@@ -729,7 +756,7 @@ exit 2
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=False)
         elif shutil.which("kdialog"):
             result = subprocess.run(
-                ["kdialog", "--getopenfilename", initial_arg or str(Path.home()), patterns or "*"],
+                ["kdialog", "--getopenfilename", initial_arg or str(Path.home()), patterns or "*", *(["--multiple", "--separate-output"] if multiple else [])],
                 capture_output=True,
                 text=True,
                 timeout=300,
@@ -744,7 +771,7 @@ exit 2
 
     selected = (result.stdout or "").strip()
     if result.returncode == 0 and selected:
-        return {"path": selected, "cancelled": False, "error": None}
+        return selection(result.stdout)
     if is_native_dialog_cancelled(
         result.returncode,
         system=system,

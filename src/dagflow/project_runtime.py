@@ -40,6 +40,7 @@ import yaml
 from .external_python import is_packaged as is_packaged_runtime
 from .external_python import resolve as resolve_external_python
 from .harbor_runtime import ensure_harbor_python
+from .shell_runtime import batch_file_names, interpreter_command, shell_interpreter, shell_mode
 
 
 PROJECT_KIND = "dagflow_project"
@@ -885,8 +886,15 @@ def _project_lint_issues(root: Path, profile: str, *, skip_targets: list[str] | 
             issues.append(_lint_issue("warning", "adapter_unknown", "No hay adapter local conocido para este tipo de nodo.", step=step))
         if step.node_type in BACKEND_RUNTIME_TYPES:
             issues.append(_lint_issue("info", "backend_runtime", "Este nodo requiere el runtime completo de Dagflow.", step=step))
-        if step.node_type == "shell_command" and not str(config.get("command") or "").strip():
-            issues.append(_lint_issue("error", "config_required", "shell_command requiere config.command.", step=step))
+        if step.node_type == "shell_command":
+            try:
+                if shell_mode(config) == "batch":
+                    for name in batch_file_names(config):
+                        _project_batch_file(root, name)
+                elif not str(config.get("command") or "").strip():
+                    raise ValueError("shell_command requiere config.command.")
+            except ValueError as exc:
+                issues.append(_lint_issue("error", "config_required", str(exc), step=step))
         elif step.node_type == "python_project" and not (config.get("entry_point") or _extract_placeholder_alias(config.get("project_id") or config.get("project"), "project")):
             issues.append(_lint_issue("error", "config_required", "python_project requiere entry_point o project binding.", step=step))
         elif step.node_type == "python_script" and not (config.get("scripts") or config.get("script_path") or config.get("path")):
@@ -1143,13 +1151,16 @@ def _run_subprocess(
     env: dict[str, str] | None = None,
     shell: bool = False,
     step: ProjectStep | None = None,
+    log_command: bool = True,
 ) -> int:
-    ctx.log("system", "$ " + (cmd if isinstance(cmd, str) else " ".join(shlex.quote(part) for part in cmd)), step=step)
+    if log_command:
+        ctx.log("system", "$ " + (cmd if isinstance(cmd, str) else " ".join(shlex.quote(part) for part in cmd)), step=step)
     process = subprocess.Popen(
         cmd,
         cwd=str(cwd or ctx.root),
         env={**os.environ, **(env or {})},
         shell=shell,
+        stdin=None if log_command else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -1173,13 +1184,33 @@ def _adapter_wait(ctx: RunContext, step: ProjectStep) -> int:
     return 0
 
 
+def _project_batch_file(root: Path, name: str) -> Path:
+    path = (root / name).resolve()
+    if not path.is_relative_to(root.resolve() / "shell") or path.suffix.lower() != ".bat" or not path.is_file():
+        raise ValueError(f"No se encontró el archivo .bat dentro del proyecto: {name}.")
+    return path
+
+
 def _adapter_shell(ctx: RunContext, step: ProjectStep) -> int:
     config = _step_config(step, ctx)
     command = str(config.get("command") or "").strip()
-    if not command:
+    mode = shell_mode(config)
+    if mode != "batch" and not command:
         raise RuntimeError("shell_command sin config.command")
     cwd = _resolved_path(ctx.root, config.get("cwd"), base=ctx.root) if config.get("cwd") else ctx.root
-    return _run_subprocess(ctx, command, cwd=cwd, shell=True, step=step)
+    if mode == "protected":
+        return _run_subprocess(ctx, command, cwd=cwd, shell=True, step=step)
+
+    executable = shell_interpreter(mode)
+    scripts = [_project_batch_file(ctx.root, name) for name in batch_file_names(config)] if mode == "batch" else [None]
+    for script in scripts:
+        ctx.log("system", f"Shell: {script.name if script else mode}", step=step)
+        with interpreter_command(mode, executable, command=command, batch_file=script) as (invocation, env):
+            code = _run_subprocess(ctx, invocation, cwd=script.parent if script else cwd,
+                                   env=env, step=step, log_command=False)
+        if code:
+            return code
+    return 0
 
 
 def _adapter_python_script(ctx: RunContext, step: ProjectStep) -> int:

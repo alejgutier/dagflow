@@ -883,7 +883,7 @@ export function usePythonScriptController({
       lines.push({
         id: "run-finished",
         text: `Ejecución finalizada: ${pythonRunStatus}${returnCode}`,
-        tone: pythonRunStatus === "success" ? "success" : "stderr",
+        tone: pythonRunStatus === "success" ? "success" : pythonRunStatus === "failed" ? "stderr" : "muted",
       });
     }
     if (!lines.length) {

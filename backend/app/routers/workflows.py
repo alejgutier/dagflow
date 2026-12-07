@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 from uuid import uuid4
@@ -77,6 +78,7 @@ from ..services.etl_response_cache import clear_etl_response_caches
 from ..services.etl_cache import purge_managed_cache_for_nodes, purge_managed_cache_for_workflow
 from ..services.workflow_preflight import build_workflow_preflight
 from ..services.workflow_edit_revision import reserve_graph_revision
+from ..services.shell_project_files import restore_batch_files
 from ..services import dagflow_project, workflow_projects
 from ..services.failed_execution_recovery import (
     set_workflow_recovery_policy,
@@ -791,8 +793,8 @@ def _create_imported_workflow(
     if len(import_pat) > 4096:
         raise HTTPException(status_code=400, detail="El PAT de Azure DevOps supera la longitud permitida.")
     try:
-        with workflow_projects.restore_projects(
-            db, user, payload, project_references_prepared=project_references_prepared,
+        with restore_batch_files(payload, user.id) as with_files, workflow_projects.restore_projects(
+            db, user, with_files, project_references_prepared=project_references_prepared,
         ) as restored:
             workflow = _persist_imported_workflow(restored, db, user)
     except ValueError as exc:
@@ -879,6 +881,28 @@ def _persist_imported_workflow(
     return workflow
 
 
+@router.post("/import/inspect")
+def inspect_workflow_import(
+    payload: WorkflowImport,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    resources = dagflow_project.prepare_json_python_passwords(db, user, payload, inspect=True)
+    return {
+        "format": "workflow_json",
+        "format_version": payload.dagflow_version or EXPORT_VERSION,
+        "latest_format_version": EXPORT_VERSION,
+        "workflow": {"name": payload.workflow.name, "description": payload.workflow.description},
+        "summary": {
+            "nodes": len(payload.nodes),
+            "edges": len(payload.edges),
+            "resources": len(resources),
+            "pending": sum(item["status"] == "pending" for item in resources),
+        },
+        "resources": resources,
+    }
+
+
 @router.post(
     "/import",
     response_model=WorkflowImportRead,
@@ -891,6 +915,10 @@ def import_workflow(
     request: Request = None,
 ):
     """Create a new workflow + graph from an exported JSON."""
+    try:
+        dagflow_project.prepare_json_python_passwords(db, user, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _create_imported_workflow(payload, db, user, request)
 
 
@@ -1389,10 +1417,9 @@ def _build_workflow_export(
                 raise HTTPException(status_code=404, detail="Schedule not found for workflow")
         mesh_payload = _mesh_handoff_payload(db, workflow, schedule=schedule)
 
-    project_nodes = list(graph_payload.nodes)
-    if include_versions:
-        for version in versions:
-            project_nodes.extend(version.graph_snapshot.get("nodes") or [])
+    export_nodes = [node.model_copy(deep=True) for node in graph_payload.nodes]
+    version_snapshots = [deepcopy(version.graph_snapshot) for version in versions] if include_versions else []
+    project_nodes = [*export_nodes, *(node for snapshot in version_snapshots for node in snapshot.get("nodes") or [])]
     try:
         projects = workflow_projects.export_projects(
             db, project_nodes, owner_id=workflow.owner_id, project_exclusions=project_exclusions,
@@ -1401,6 +1428,7 @@ def _build_workflow_export(
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    password_secrets = dagflow_project.export_python_passwords(db, workflow.owner_id, project_nodes)
     return WorkflowExport(
         dagflow_version=EXPORT_VERSION,
         export_kind="mesh_handoff" if mesh_handoff else "workflow",
@@ -1416,10 +1444,11 @@ def _build_workflow_export(
             parameters=export_parameters,
             is_active=workflow.is_active,
         ),
-        nodes=graph_payload.nodes,
+        nodes=export_nodes,
         edges=graph_payload.edges,
         canvas_notes=graph_payload.canvas_notes,
         projects=projects,
+        python_password_secrets=password_secrets,
         mesh_handoff=mesh_payload,
         versions=[
             WorkflowVersionExport(
@@ -1429,10 +1458,10 @@ def _build_workflow_export(
                 comment=version.comment,
                 source=version.source,
                 checksum=version.checksum,
-                graph_snapshot=version.graph_snapshot,
+                graph_snapshot=snapshot,
             )
-            for version in versions
-        ] if include_versions else [],
+            for version, snapshot in zip(versions, version_snapshots)
+        ],
     )
 
 

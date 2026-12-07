@@ -1,8 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, ListOrdered, ShieldCheck, Terminal } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, FolderOpen, ListOrdered, ShieldCheck, Terminal, X } from "lucide-react";
 
-import { SystemApi } from "../../../../lib/api";
-import { checkShellCommands, SHELL_MAX_TOTAL_LENGTH } from "../nodeConfig/shellCommands";
+import { ProjectsApi, SystemApi } from "../../../../lib/api";
+import { checkShellCommands, shellBatchFiles, shellMode, SHELL_MAX_BATCH_FILES, SHELL_MAX_TOTAL_LENGTH } from "../nodeConfig/shellCommands";
 
 type Translate = (es: string, en: string) => string;
 
@@ -12,7 +12,111 @@ interface ShellCommandConfigProps {
   tr: Translate;
 }
 
-export function ShellCommandConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
+export function ShellCommandConfig(props: ShellCommandConfigProps) {
+  const { config, setCfg, tr } = props;
+  const mode = shellMode(config);
+  return (
+    <div className="space-y-4">
+      <label className="block">
+        <span className="label">{tr("Modo de ejecución", "Execution mode")}</span>
+        <select className="input mt-1" value={mode} onChange={(event) => setCfg("shell_mode", event.target.value)}>
+          <option value="protected">{tr("Comandos autorizados", "Approved commands")}</option>
+          <option value="cmd">CMD (Windows)</option>
+          <option value="powershell">PowerShell</option>
+          <option value="bash">Bash (Linux / macOS)</option>
+          <option value="batch">{tr("Archivos .bat (Windows)", ".bat files (Windows)")}</option>
+        </select>
+      </label>
+      {mode === "protected" ? <ProtectedShellConfig {...props} /> : <InterpreterConfig {...props} />}
+    </div>
+  );
+}
+
+function InterpreterConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
+  const mode = shellMode(config);
+  const files = shellBatchFiles(config);
+  const policy = useQuery({ queryKey: ["system-info"], queryFn: SystemApi.info, staleTime: 60_000 });
+  const pick = useMutation({
+    mutationFn: async () => {
+      const selected = await ProjectsApi.pickFile(files[files.length - 1], ["bat"], true);
+      if (selected.error) throw new Error(selected.error);
+      const paths = selected.paths ?? (selected.path ? [selected.path] : []);
+      if (paths.some((file) => !/\.bat$/i.test(file))) {
+        throw new Error(tr("Selecciona únicamente archivos .bat.", "Select only .bat files."));
+      }
+      const merged = [...new Set([...files, ...paths])];
+      if (merged.length > SHELL_MAX_BATCH_FILES) {
+        throw new Error(tr("Se admiten hasta 25 archivos .bat.", "Up to 25 .bat files are supported."));
+      }
+      return merged;
+    },
+    onSuccess: (paths) => setCfg("batch_files", paths),
+  });
+  const moveFile = (index: number, direction: number) => {
+    const next = [...files];
+    [next[index], next[index + direction]] = [next[index + direction], next[index]];
+    setCfg("batch_files", next);
+  };
+  const platform = policy.data?.platform?.toLowerCase();
+  const requiresWindows = mode === "cmd" || mode === "batch";
+  const wrongPlatform = platform && (requiresWindows ? platform !== "windows" : mode === "bash" && platform === "windows");
+
+  return (
+    <div className="space-y-3">
+      {mode === "batch" ? (
+        <div className="space-y-2">
+          <button type="button" className="btn-secondary" disabled={pick.isPending} onClick={() => pick.mutate()}>
+            <FolderOpen className="h-4 w-4" />
+            {pick.isPending ? tr("Seleccionando…", "Selecting…") : tr("Examinar .bat", "Browse .bat files")}
+          </button>
+          {pick.error && <p role="alert" className="text-sm text-rose-600">{String(pick.error.message)}</p>}
+          <ol className="space-y-1">
+            {files.map((path, index) => (
+              <li key={`${index}:${path}`} className="flex min-w-0 items-center gap-1 rounded-lg border border-line bg-bg-panel p-2">
+                <span className="text-xs text-ink-muted">{index + 1}</span>
+                <span title={path} className="min-w-0 flex-1 truncate font-mono text-xs">{path}</span>
+                <button type="button" className="btn-icon" disabled={pick.isPending || index === 0}
+                        aria-label={tr("Subir archivo", "Move file up")} onClick={() => moveFile(index, -1)}><ArrowUp className="h-4 w-4" /></button>
+                <button type="button" className="btn-icon" disabled={pick.isPending || index === files.length - 1}
+                        aria-label={tr("Bajar archivo", "Move file down")} onClick={() => moveFile(index, 1)}><ArrowDown className="h-4 w-4" /></button>
+                <button type="button" className="btn-icon" disabled={pick.isPending}
+                        aria-label={tr("Quitar archivo", "Remove file")} onClick={() => setCfg("batch_files", files.filter((_, i) => i !== index))}><X className="h-4 w-4" /></button>
+              </li>
+            ))}
+          </ol>
+          <p className="helper">{tr("Los archivos se ejecutan en este orden, cada uno desde su propia carpeta. Viajan con el flujo al exportar en ZIP.", "Files run in this order, each from its own folder. They are included in ZIP exports.")}</p>
+        </div>
+      ) : (
+        <>
+          <label className="block">
+            <span className="label">{tr("Sentencias de terminal", "Terminal statements")}</span>
+            <textarea className="input-mono mt-1 min-h-40 resize-y" spellCheck={false} maxLength={SHELL_MAX_TOTAL_LENGTH}
+                      value={String(config.command ?? "")} onChange={(event) => setCfg("command", event.target.value)}
+                      placeholder={mode === "powershell" ? "Get-Date" : mode === "cmd" ? "dir /b" : "pwd"} />
+          </label>
+          <label className="block">
+            <span className="label">{tr("Directorio de ejecución", "Working directory")}</span>
+            <input className="input-mono mt-1" value={String(config.cwd ?? "")}
+                   placeholder={tr("Vacío = workspace del backend", "Empty = backend workspace")}
+                   onChange={(event) => setCfg("cwd", event.target.value)} />
+          </label>
+        </>
+      )}
+      {wrongPlatform && (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          {tr("Configura este nodo para ejecutarlo en un equipo compatible.", "Configure this node for a compatible execution host.")}
+        </p>
+      )}
+      {policy.data?.shell_interpreters_enabled === false && (
+        <p className="text-xs text-amber-700 dark:text-amber-300">
+          {tr("La ejecución con intérpretes está deshabilitada en este equipo.", "Interpreter execution is disabled on this host.")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ProtectedShellConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
   const command = String(config.command ?? "");
   const cwd = String(config.cwd ?? "");
   const policy = useQuery({

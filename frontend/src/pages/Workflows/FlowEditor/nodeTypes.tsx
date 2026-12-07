@@ -1,3 +1,4 @@
+import { shellBatchFiles, shellMode } from "./nodeConfig/shellCommands";
 import { T, useTr } from "../../../lib/i18n";
 import { APP_TIME_ZONE } from "../../../lib/workflowParameters";
 import { formatNodeDurationMs as formatDurationMs } from "../../../lib/nodeReuse";
@@ -838,6 +839,14 @@ function summarize(
       return (config.script_path as string) || t("node.configure");
     case "shell_command":
       {
+        const mode = shellMode(config);
+        if (mode === "batch") {
+          const files = shellBatchFiles(config);
+          return files.length ? `${files.length} .bat · ${files[0].split(/[\\/]/).pop()}` : t("node.configure");
+        }
+        if (mode !== "protected") {
+          return String(config.command ?? "").trim() ? { cmd: "CMD", powershell: "PowerShell", bash: "Bash" }[mode] : t("node.configure");
+        }
         const steps = String(config.command ?? "")
           .split(/\r?\n/)
           .map((line) => line.trim())
