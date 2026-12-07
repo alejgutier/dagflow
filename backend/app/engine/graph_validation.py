@@ -18,10 +18,8 @@ from ..services.schedule_conditions import stats_expression_is_predicate
 from ..services.runtime_security import (
     RuntimeSecurityError,
     email_attachment_name_is_blocked,
-    parse_shell_commands,
-    resolve_shell_command,
-    shell_command_is_virtual,
 )
+from ..services.shell_execution import validate_shell_config
 from ..services.table_ingestion_stats import normalize_filters as normalize_ingestion_filters
 from ..services.table_ingestion_stats import normalize_table_list
 from ..services.data_quality_lz import validate_config as validate_quality_lz_config
@@ -497,29 +495,19 @@ def validate_graph_payload(
                     )
                 )
         elif node.type == NodeType.SHELL_COMMAND:
-            if not config.get("command"):
-                issues.append(
-                    GraphIssue(
-                        severity="error",
-                        code="shell_missing_command",
-                        node_key=node.node_key,
-                        message=f"El nodo '{node.name}' necesita al menos una sentencia.",
-                    )
-                )
+            if config.get("shell_mode", "protected") == "protected" and not config.get("command"):
+                issues.append(GraphIssue(
+                    severity="error", code="shell_missing_command", node_key=node.node_key,
+                    message=f"El nodo '{node.name}' necesita al menos una sentencia.",
+                ))
             else:
                 try:
-                    for command in parse_shell_commands(config.get("command")):
-                        if not shell_command_is_virtual(command):
-                            resolve_shell_command(command)
-                except RuntimeSecurityError as exc:
-                    issues.append(
-                        GraphIssue(
-                            severity="error",
-                            code="shell_invalid_command",
-                            node_key=node.node_key,
-                            message=f"El nodo '{node.name}' no es seguro: {exc}",
-                        )
-                    )
+                    validate_shell_config(config)
+                except (RuntimeSecurityError, ValueError) as exc:
+                    issues.append(GraphIssue(
+                        severity="error", code="shell_invalid_command", node_key=node.node_key,
+                        message=f"El nodo '{node.name}' tiene una configuración inválida: {exc}",
+                    ))
         elif node.type == NodeType.HTTP_REQUEST:
             if not config.get("url"):
                 issues.append(

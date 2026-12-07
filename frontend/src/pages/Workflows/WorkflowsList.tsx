@@ -33,7 +33,7 @@ import {
   XCircle,
 } from "lucide-react";
 
-import { EtlApi, WorkflowTemplatesApi, WorkflowsApi } from "../../lib/api";
+import { EtlApi, SecretsApi, WorkflowTemplatesApi, WorkflowsApi } from "../../lib/api";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { PageHeader } from "../../components/PageHeader";
 import { EmptyState } from "../../components/EmptyState";
@@ -144,6 +144,7 @@ function slugify(name: string): string {
 
 
 type ProjectImportSource =
+  | { kind: "json"; payload: Record<string, unknown>; azureProjects: string[] }
   | { kind: "zip"; file: File }
   | { kind: "folder"; files: File[] }
   | { kind: "azure"; repo_url: string; branch: string; project_path: string; azure_pat?: string };
@@ -178,6 +179,7 @@ function jsonAzureProjects(payload: unknown): string[] {
 
 function resolvedAzureProjects(resolution: ProjectImportResolution | null): string[] {
   if (!resolution) return [];
+  if (resolution.source.kind === "json") return resolution.source.azureProjects;
   return resolution.preview.resources.flatMap((item) => {
     if (item.kind !== "project") return [];
     const selected = resolution.mappings.projects?.[item.alias];
@@ -1479,10 +1481,22 @@ export function WorkflowsList() {
   const [azureImportOpen, setAzureImportOpen] = useState(false);
   const [azurePublishTarget, setAzurePublishTarget] = useState<Workflow | null>(null);
   const [projectImportResolution, setProjectImportResolution] = useState<ProjectImportResolution | null>(null);
-  const [jsonImportTarget, setJsonImportTarget] = useState<{ payload: unknown; projects: string[] } | null>(null);
-  const jsonImportPatRef = useRef<HTMLInputElement>(null);
   const projectImportPatRef = useRef<HTMLInputElement>(null);
   const projectImportAzureProjects = resolvedAzureProjects(projectImportResolution);
+  const importingJson = projectImportResolution?.source.kind === "json";
+  const mustResolveVault = projectImportResolution?.preview.resources.some((item) => item.required) ?? false;
+  const importVault = useQuery({
+    queryKey: ["secrets"],
+    queryFn: SecretsApi.list,
+    enabled: mustResolveVault,
+    refetchOnWindowFocus: "always",
+  });
+  const activeVaultSecrets = importVault.data?.filter((secret) => secret.is_active);
+  const pendingRequiredResources = projectImportResolution?.preview.resources.filter((item) => {
+    if (!item.required) return false;
+    const id = projectImportResolution.mappings.secrets?.[item.alias];
+    return !id || (activeVaultSecrets && !activeVaultSecrets.some((secret) => secret.id === id));
+  }).length ?? 0;
   const [azureSyncResult, setAzureSyncResult] = useState<null | {
     changed_files: string[];
     message: string;
@@ -1723,14 +1737,8 @@ export function WorkflowsList() {
   });
 
   const importMut = useMutation({
-    mutationFn: (payload: unknown) => {
-      const input = jsonImportPatRef.current;
-      const pat = input?.value.trim();
-      if (input) input.value = "";
-      return WorkflowsApi.importJson(payload, pat);
-    },
+    mutationFn: (payload: unknown) => WorkflowsApi.importJson(payload),
     onSuccess: (wf) => {
-      setJsonImportTarget(null);
       toast.success(t("workflows.imported"), wf.name);
       if (wf.azure_source_warnings?.length) {
         toast.warning(tr("Repositorios por preparar", "Repositories to prepare"), wf.azure_source_warnings.join("\n"));
@@ -1742,6 +1750,22 @@ export function WorkflowsList() {
     },
     onError: (e: any) =>
       toast.error(t("workflows.importErrorTitle"), friendlyErrorMessage(e, "No se pudo importar el flujo.")),
+  });
+
+  const inspectJsonMut = useMutation({
+    mutationFn: (payload: Record<string, unknown>) => WorkflowsApi.inspectJson(payload),
+    onSuccess: (preview, payload) => {
+      const azureProjects = jsonAzureProjects(payload);
+      if (preview.resources.length || azureProjects.length) {
+        setProjectImportResolution({
+          source: { kind: "json", payload, azureProjects }, preview, mappings: mappingsFromPreview(preview),
+        });
+      } else {
+        importMut.mutate(payload);
+      }
+    },
+    onError: (error) =>
+      toast.error(t("workflows.importErrorTitle"), friendlyErrorMessage(error, "No se pudo leer el flujo.")),
   });
 
   const inspectProjectZipMut = useMutation({
@@ -1801,6 +1825,9 @@ export function WorkflowsList() {
       const input = projectImportPatRef.current;
       const pat = input?.value.trim();
       if (input) input.value = "";
+      if (resolution.source.kind === "json") {
+        return WorkflowsApi.importJson({ ...resolution.source.payload, secret_mappings: resolution.mappings.secrets }, pat);
+      }
       if (resolution.source.kind === "zip") {
         return WorkflowsApi.importProjectZip(resolution.source.file, resolution.mappings, pat);
       }
@@ -1815,8 +1842,8 @@ export function WorkflowsList() {
         azure_pat: resolution.source.azure_pat,
       }, pat);
     },
-    onSuccess: (wf) => {
-      toast.success(tr("Proyecto Dagflow importado", "Dagflow Project imported"), wf.name);
+    onSuccess: (wf, resolution) => {
+      toast.success(resolution.source.kind === "json" ? t("workflows.imported") : tr("Proyecto Dagflow importado", "Dagflow Project imported"), wf.name);
       if (wf.azure_source_warnings?.length) {
         toast.warning(tr("Repositorios por preparar", "Repositories to prepare"), wf.azure_source_warnings.join("\n"));
       }
@@ -1909,9 +1936,7 @@ export function WorkflowsList() {
     try {
       const text = await file.text();
       const payload = JSON.parse(text);
-      const projects = jsonAzureProjects(payload);
-      if (projects.length) setJsonImportTarget({ payload, projects });
-      else importMut.mutate(payload);
+      inspectJsonMut.mutate(payload);
     } catch (e: any) {
       toast.error(t("workflows.invalidJson"), e.message);
     }
@@ -2152,6 +2177,7 @@ export function WorkflowsList() {
     workflows.isLoading && !workflows.data && stableWorkflowListRef.current.length === 0;
   const importBusy =
     importMut.isPending ||
+    inspectJsonMut.isPending ||
     inspectProjectZipMut.isPending ||
     inspectProjectFolderMut.isPending ||
     inspectAzureMut.isPending ||
@@ -2320,27 +2346,11 @@ export function WorkflowsList() {
         </div>
       </Modal>
 
-      {jsonImportTarget && (
-        <Modal open title={tr("Importar flujo con Azure DevOps", "Import workflow with Azure DevOps")}
-          onClose={() => { if (!importMut.isPending) setJsonImportTarget(null); }}
-          closeOnBackdrop={!importMut.isPending} closeOnEscape={!importMut.isPending}
-          footer={<>
-            <button type="button" className="btn-secondary" disabled={importMut.isPending} onClick={() => setJsonImportTarget(null)}>
-              {tr("Cancelar", "Cancel")}
-            </button>
-            <button type="button" className="btn-primary" disabled={importMut.isPending} onClick={() => importMut.mutate(jsonImportTarget.payload)}>
-              {importMut.isPending ? tr("Importando...", "Importing...") : tr("Importar flujo", "Import workflow")}
-            </button>
-          </>}>
-          <AzureImportPatField projects={jsonImportTarget.projects} inputRef={jsonImportPatRef} busy={importMut.isPending} />
-        </Modal>
-      )}
-
       <Modal
         open={Boolean(projectImportResolution)}
         onClose={() => { if (!importProjectMut.isPending) setProjectImportResolution(null); }}
         closeOnBackdrop={!importProjectMut.isPending} closeOnEscape={!importProjectMut.isPending}
-        title={tr("Resolver Proyecto Dagflow", "Resolve Dagflow Project")}
+        title={importingJson ? tr("Importar flujo", "Import workflow") : tr("Resolver Proyecto Dagflow", "Resolve Dagflow Project")}
         widthClassName="max-w-4xl"
         footer={
           <>
@@ -2350,11 +2360,11 @@ export function WorkflowsList() {
             <button
               type="button"
               className="btn-primary"
-              disabled={!projectImportResolution || importProjectMut.isPending}
+              disabled={!projectImportResolution || importProjectMut.isPending || pendingRequiredResources > 0}
               onClick={() => projectImportResolution && importProjectMut.mutate(projectImportResolution)}
             >
               <Boxes className="h-4 w-4" />
-              {importProjectMut.isPending ? tr("Importando...", "Importing...") : tr("Importar proyecto", "Import project")}
+              {importProjectMut.isPending ? tr("Importando...", "Importing...") : importingJson ? tr("Importar flujo", "Import workflow") : tr("Importar proyecto", "Import project")}
             </button>
           </>
         }
@@ -2398,6 +2408,14 @@ export function WorkflowsList() {
             {projectImportAzureProjects.length > 0 && (
               <AzureImportPatField projects={projectImportAzureProjects} inputRef={projectImportPatRef} busy={importProjectMut.isPending} />
             )}
+            {mustResolveVault && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-bg-base p-3 text-sm">
+                <p>{tr("Vincula cada contraseña de Python Project con un secreto activo de tu Bóveda.", "Link each Python Project password to an active secret in your Vault.")}</p>
+                <Link className="btn-secondary" to="/secrets" target="_blank" rel="noopener noreferrer">
+                  {tr("Abrir Bóveda", "Open Vault")}
+                </Link>
+              </div>
+            )}
             {projectImportResolution.preview.resources.length === 0 ? (
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-3 text-sm font-semibold text-emerald-700">
                 {tr("Este proyecto no requiere resolver recursos externos.", "This project does not require external resources.")}
@@ -2411,7 +2429,10 @@ export function WorkflowsList() {
                   const included = item.can_restore && !hasMapping;
                   const selectedValue = hasMapping
                     ? mappings[item.alias] : included ? "__included__" : item.resolved_id ?? "";
-                  const resolved = included || Boolean(selectedValue);
+                  const options = item.kind === "secret" && activeVaultSecrets
+                    ? activeVaultSecrets.map(({ id, name }) => ({ id, name, label: name }))
+                    : item.options;
+                  const resolved = included || options.some((option) => option.id === selectedValue);
                   return (
                     <div
                       key={`${item.kind}:${item.alias}`}
@@ -2420,14 +2441,16 @@ export function WorkflowsList() {
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="rounded-md border border-line bg-bg-panel px-2 py-1 text-xs font-bold uppercase tracking-wide text-ink-muted">
-                            {item.kind}
+                            {item.required ? tr("Bóveda", "Vault") : item.kind}
                           </span>
-                          <span className="truncate text-sm font-bold text-ink-primary">{item.name || item.alias}</span>
+                          <span className="truncate text-sm font-bold text-ink-primary">
+                            {item.name || (item.required ? tr("Contraseña de Python Project", "Python Project password") : item.alias)}
+                          </span>
                           <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${resolved ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
                             {included ? tr("Incluido", "Included") : resolved ? tr("Resuelto", "Resolved") : tr("Pendiente", "Pending")}
                           </span>
                         </div>
-                        <div className="mt-1 truncate text-xs font-mono text-ink-muted">{item.alias}</div>
+                        {!item.required && <div className="mt-1 truncate text-xs font-mono text-ink-muted">{item.alias}</div>}
                         {item.required_by.length > 0 ? (
                           <div className="mt-2 text-xs text-ink-secondary">
                             {tr("Usado por", "Used by")}: {item.required_by.slice(0, 5).join(", ")}
@@ -2436,21 +2459,22 @@ export function WorkflowsList() {
                         ) : null}
                       </div>
                       <div>
-                        <label className="form-label">{tr("Resolver con", "Resolve with")}</label>
+                        <label className="form-label" htmlFor={`import-${item.kind}-${item.alias}`}>{tr("Resolver con", "Resolve with")}</label>
                         <select
+                          id={`import-${item.kind}-${item.alias}`}
                           className="input"
-                          value={selectedValue ?? ""}
+                          value={included || resolved ? selectedValue ?? "" : ""}
                           onChange={(event) => {
                             const raw = event.target.value;
                             updateProjectImportMapping(item.kind, item.alias,
                               raw === "__included__" ? undefined : raw ? Number(raw) : null);
                           }}
                         >
-                          <option value="">{tr("Dejar pendiente", "Leave pending")}</option>
+                          <option value="">{item.required ? tr("Elige un secreto", "Choose a secret") : tr("Dejar pendiente", "Leave pending")}</option>
                           {item.can_restore && (
                             <option value="__included__">{tr("Usar proyecto incluido", "Use included project")}</option>
                           )}
-                          {item.options.map((option) => (
+                          {options.map((option) => (
                             <option key={option.id} value={option.id}>
                               {option.label || option.name}
                             </option>

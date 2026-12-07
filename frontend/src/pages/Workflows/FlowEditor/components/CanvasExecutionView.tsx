@@ -7,6 +7,7 @@ import { ChevronRight, Loader2, Terminal, Timer, Workflow, X } from "lucide-reac
 import { StatusBadge } from "../../../../components/StatusBadge";
 import { ExecutionsApi } from "../../../../lib/api";
 import { friendlyErrorMessage } from "../../../../lib/errors";
+import { executionLogColor, executionLogSeverity } from "../../../../lib/executionLogSeverity";
 import { formatDuration } from "../../../../lib/format";
 import { useLanguage, useTr } from "../../../../lib/i18n";
 import { pollInterval } from "../../../../lib/networkProfile";
@@ -219,9 +220,12 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
     enabled: showLogs,
     retry: 1,
   });
-  const lastError = needsErrorLog ? errors.data?.logs.slice().reverse().find(
-    (line) => line.stream === "stderr" && !line.line.startsWith("[dagflow] <<<"),
-  )?.line : undefined;
+  const diagnosticLogs = needsErrorLog ? errors.data?.logs.slice().reverse() ?? [] : [];
+  const lastError = diagnosticLogs.find(
+    (line) => executionLogSeverity(line.line) === "error" && !line.line.startsWith("[dagflow] <<<"),
+  )?.line ?? diagnosticLogs.find(
+    (line) => line.stream === "stderr" && executionLogSeverity(line.line) === "neutral",
+  )?.line;
   const incoming = node.run?.status === "skipped" && node.type !== "send_email" && node.type !== "flow_control"
     ? canvas.edges.filter((edge) => edge.target_node_key === node.node_key) : [];
   const upstream = incoming.length === 1 && incoming[0].condition === "on_success"
@@ -311,7 +315,7 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
             </button>
           )}
           {logs.isLoading ? tr("Cargando logs…", "Loading logs…") : lines.length ? lines.map((line) => (
-            <div key={line.id} className={`whitespace-pre-wrap break-words ${line.stream === "stderr" ? "text-[rgb(var(--color-error))]" : ""}`}>{line.line}</div>
+            <div key={line.id} className={`whitespace-pre-wrap break-words ${executionLogColor(executionLogSeverity(line.line))}`}>{line.line}</div>
           )) : !logs.hasNextPage && !logs.isError && tr("Este nodo no registró mensajes adicionales.", "This node recorded no additional messages.")}
         </div>
       )}

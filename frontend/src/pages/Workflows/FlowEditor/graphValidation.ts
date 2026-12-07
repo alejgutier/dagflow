@@ -11,7 +11,7 @@ import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
 import { unsafeEmailAttachmentExtension } from "./nodeConfig/email";
 import { enabledEmailConfigs } from "./nodeConfig/emailMessages";
 import { monthlyLoopPreview, usesMonthlyRange } from "./nodeConfig/loopPeriods";
-import { checkShellCommands } from "./nodeConfig/shellCommands";
+import { checkShellCommands, shellBatchFiles, shellMode, SHELL_MAX_BATCH_FILES } from "./nodeConfig/shellCommands";
 
 interface SfNodeData {
   label: string;
@@ -525,7 +525,18 @@ export function validateFlowGraph({
         message: `El nodo '${name}' necesita al menos un script .py activo.`,
       });
     }
-    if (data.type === "shell_command") {
+    if (data.type === "shell_command" && shellMode(config) === "batch") {
+      const files = shellBatchFiles(config);
+      if (!files.length || files.length !== (config.batch_files as unknown[]).length || files.length > SHELL_MAX_BATCH_FILES) {
+        issues.push({ severity: "error", code: "shell_invalid_command", node_key: node.id,
+          message: `El nodo '${name}' necesita entre 1 y 25 archivos .bat.` });
+      }
+    } else if (data.type === "shell_command" && shellMode(config) !== "protected") {
+      if (isBlank(config.command)) {
+        issues.push({ severity: "error", code: "shell_missing_command", node_key: node.id,
+          message: `El nodo '${name}' necesita al menos una sentencia.` });
+      }
+    } else if (data.type === "shell_command") {
       const shellCheck = checkShellCommands(config.command);
       if (shellCheck.steps.length === 0) {
         issues.push({

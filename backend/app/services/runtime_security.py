@@ -328,8 +328,12 @@ def resolve_shell_command(cmd: list[str]) -> list[str]:
     executable = str(cmd[0]).strip()
     extensions = [""]
     if os.name == "nt":
-        configured = [item.lower() for item in os.environ.get("PATHEXT", ".COM;.EXE").split(";") if item]
-        extensions = [""] if Path(executable).suffix else configured
+        suffix = Path(executable).suffix.lower()
+        if suffix and suffix not in {".com", ".exe"}:
+            raise RuntimeSecurityError("El modo de comandos autorizados solo abre ejecutables .exe o .com.")
+        configured = [item.lower() for item in os.environ.get("PATHEXT", ".COM;.EXE").split(";")
+                      if item.lower() in {".com", ".exe"}]
+        extensions = [""] if suffix else configured
     for root in settings.execution_shell_allowed_executable_roots:
         for extension in extensions:
             candidate = (root / f"{executable}{extension}").resolve()

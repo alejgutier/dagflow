@@ -39,6 +39,7 @@ export interface ProjectDirectoryBrowse {
 }
 
 export interface ProjectDirectoryPick {
+  paths?: string[];
   path: string | null;
   cancelled: boolean;
   error: string | null;
@@ -130,11 +131,12 @@ export interface DagflowProjectResourceRequirement {
   resolved_id: number | null;
   status: "resolved" | "pending" | "included";
   can_restore?: boolean;
+  required?: boolean;
   options: DagflowProjectResourceOption[];
 }
 
 export interface DagflowProjectImportPreview {
-  format: "dagflow_project";
+  format: "dagflow_project" | "workflow_json";
   format_version: string;
   latest_format_version: string;
   workflow: {
@@ -909,6 +911,7 @@ export interface SystemInfo {
   enterprise_mode: boolean;
   enterprise_profile: string;
   shell_commands_enabled: boolean;
+  shell_interpreters_enabled: boolean;
   shell_allowed_commands: string[];
   shell_max_steps: number;
 }

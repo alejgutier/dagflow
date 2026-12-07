@@ -1,5 +1,6 @@
 import type { ExecutionDetail, ExecutionLog, ExecutionStatus } from "../../../lib/types";
 import { stripAnsiSequences, terminalLineRequestsRedraw } from "../../../lib/terminal";
+import { executionLogSeverity } from "../../../lib/executionLogSeverity";
 
 export type ConsoleLineTone = "command" | "system" | "stdout" | "stderr" | "muted" | "success" | "warning";
 
@@ -60,14 +61,19 @@ export function splitConsoleText(
 }
 
 export function executionLogLines(log: ExecutionLog): ConsoleLine[] {
-  const tone: ConsoleLineTone =
-    log.stream === "stderr" ? "stderr" : log.stream === "stdout" ? "stdout" : "system";
   const raw = String(log.line ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   return raw.split("\n").map((line, index) => ({
     id: `log:${log.id}:${index}`,
     text: log.stream === "stderr" ? `[stderr] ${stripAnsiSequences(line)}` : stripAnsiSequences(line),
-    tone,
+    tone: consoleLogTone(line, log.stream),
   }));
+}
+
+export function consoleLogTone(line: string, stream: ExecutionLog["stream"]): ConsoleLineTone {
+  const severity = executionLogSeverity(line);
+  if (severity === "error") return "stderr";
+  if (severity === "warning") return "warning";
+  return stream === "system" ? "system" : "stdout";
 }
 
 export function mergeExecutionLogs(current: ExecutionLog[], incoming: ExecutionLog[]) {
@@ -282,7 +288,7 @@ export function buildNodeConsoleLines({
     lines.push({
       id: "node-console-finished",
       text: `Ejecución del nodo finalizada: ${status}${rc}`,
-      tone: status === "success" ? "success" : "stderr",
+      tone: status === "success" ? "success" : status === "failed" ? "stderr" : "muted",
     });
   }
   return lines;

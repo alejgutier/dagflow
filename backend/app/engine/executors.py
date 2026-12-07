@@ -71,6 +71,9 @@ from ..services.runtime_locks import (
     describe_runtime_lock,
     release_runtime_lock,
 )
+from dagflow.shell_runtime import interpreter_command, shell_mode
+
+from ..services.shell_execution import prepare_shell_interpreter
 from ..services.schedule_conditions import (
     dates_from_impala_table_stats,
     stats_expression_is_predicate,
@@ -6486,10 +6489,35 @@ def _execute_virtual_shell_step(
     raise RuntimeSecurityError(f"Comando integrado no soportado: {executable}")
 
 
+def _execute_shell_interpreter(ctx: ExecutionContext, node: Node, mode: str) -> int:
+    config = node.config or {}
+    workflow = _workflow_runtime_context(ctx) if mode == "batch" and ctx.db is not None else None
+    executable, scripts = prepare_shell_interpreter(config, owner_id=getattr(workflow, "owner_id", None))
+    timeout_seconds = float(node.timeout_seconds or 0)
+    deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
+    for index, script in enumerate(scripts, start=1):
+        if ctx.cancel_event.is_set():
+            return 130
+        remaining = deadline - time.monotonic() if deadline is not None else 0
+        if deadline is not None and remaining <= 0:
+            return 124
+        cwd = script.parent if script else ensure_optional_cwd_allowed(config.get("cwd") or settings.workspaces_dir)
+        label = script.name if script else mode
+        ctx.log("system", f"[dagflow] Shell {index}/{len(scripts)}: {label}")
+        with interpreter_command(mode, executable, command=str(config.get("command") or ""), batch_file=script) as (command, env):
+            result = run_subprocess(command, cwd=cwd, env=env, on_line=ctx.log, cancel_event=ctx.cancel_event,
+                                    timeout=remaining, log_command=False, stdin_disabled=True)
+        if result != 0:
+            return result
+    return 0
+
+
 def _execute_shell(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
-    command = config.get("command")
-    commands = parse_shell_commands(command)
+    mode = shell_mode(config)
+    if mode != "protected":
+        return _execute_shell_interpreter(ctx, node, mode)
+    commands = parse_shell_commands(config.get("command"))
     cwd = ensure_optional_cwd_allowed(config.get("cwd") or settings.workspaces_dir)
     if cwd is None:
         raise RuntimeSecurityError("No se pudo resolver el directorio protegido de Shell.")

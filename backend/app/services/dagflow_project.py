@@ -15,10 +15,11 @@ import json
 import re
 import shutil
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import yaml
@@ -43,13 +44,14 @@ from ..schemas.workflow import CanvasNoteIn, EdgeIn, NodeIn
 from ..schemas.workflow_io import WorkflowImport, WorkflowMeta, WorkflowProjectExport, WorkflowProjectFile
 from .admin_requests import detect_mesh_changes
 from .runtime_security import is_sensitive_config_key
-from . import workflow_projects
+from . import shell_project_files, workflow_projects
 
 
 PROJECT_FORMAT_VERSION = "1.4"
 SUPPORTED_PROJECT_FORMATS = {"1.3", "1.4"}
 PROJECT_EXPORT_KIND = "dagflow_project"
 RESOURCE_PLACEHOLDER_RE = re.compile(r"^\$\{(project|connection|secret):([A-Za-z0-9_.-]+)\}$")
+PYTHON_PASSWORD_KEY = "password_secret_id"
 IGNORED_PROJECT_DIRS = {".git", ".dagflow", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", "runs"}
 IGNORED_PROJECT_SUFFIXES = (".pyc", ".pkl", ".parquet", ".feather", ".xlsx", ".zip", ".png", ".jpg", ".jpeg")
 
@@ -215,6 +217,76 @@ def _secret_resource_payload(secret: Secret) -> dict[str, Any]:
     }
 
 
+def _python_password_alias(value: Any) -> str | None:
+    if str(value or "").isdigit():
+        return f"secret_python_password__{int(value)}"
+    if isinstance(value, str):
+        match = RESOURCE_PLACEHOLDER_RE.fullmatch(value.strip())
+        if match and match[1] == "secret":
+            return match[2]
+    return None
+
+
+def export_python_passwords(
+    db: Session, owner_id: int, nodes: list[Any], secret_resources: dict[int, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    refs = [
+        (name, config, int(config[PYTHON_PASSWORD_KEY]))
+        for name, config in workflow_projects.python_project_configs(nodes)
+        if str(config.get(PYTHON_PASSWORD_KEY) or "").isdigit()
+    ]
+    if not refs:
+        return []
+    ids = {secret_id for _, _, secret_id in refs}
+    names = dict(db.execute(select(Secret.id, Secret.name).where(
+        Secret.owner_id == owner_id, Secret.id.in_(ids),
+    )).all())
+    items: dict[int, dict[str, Any]] = {}
+    for node_name, config, secret_id in refs:
+        item = items.setdefault(secret_id, {
+            "alias": _python_password_alias(secret_id),
+            "name": names.get(secret_id),
+            "required_by": [],
+        })
+        if node_name not in item["required_by"]:
+            item["required_by"].append(node_name)
+        config[PYTHON_PASSWORD_KEY] = f"${{secret:{item['alias']}}}"
+    if secret_resources is not None:
+        secret_resources.update(items)
+    return list(items.values())
+
+
+def _python_password_requirements(
+    nodes: list[Any], historical_nodes: list[Any], resources: dict[str, Any],
+) -> set[str]:
+    """Recognize both exported aliases and sender-local IDs in older files."""
+    items = {item["alias"]: item for item in resources["secrets"] if isinstance(item, dict) and item.get("alias")}
+    required: set[str] = set()
+    for graph, is_current in ((nodes, True), (historical_nodes, False)):
+        for name, config in workflow_projects.python_project_configs(graph):
+            alias = _python_password_alias(config.get(PYTHON_PASSWORD_KEY))
+            if not alias:
+                continue
+            config[PYTHON_PASSWORD_KEY] = f"${{secret:{alias}}}"
+            item = items.get(alias)
+            if item is None:
+                item = {"alias": alias, "name": None, "required_by": []}
+                resources["secrets"].append(item)
+                items[alias] = item
+            if name not in item["required_by"]:
+                item["required_by"].append(name)
+            if is_current:
+                required.add(alias)
+    return required
+
+
+def _bind_python_passwords(nodes: list[Any], mappings: Mapping[str, int | None]) -> None:
+    for _, config in workflow_projects.python_project_configs(nodes):
+        alias = _python_password_alias(config.get(PYTHON_PASSWORD_KEY))
+        if alias:
+            config[PYTHON_PASSWORD_KEY] = mappings.get(alias)
+
+
 def _resource_maps(
     db: Session, workflow: Workflow, portable_projects: list[WorkflowProjectExport],
 ) -> dict[str, dict[int, dict[str, Any]]]:
@@ -358,6 +430,9 @@ def _redact_config(
         ]
     if key == "project_id" and node_type != "python_project":
         return value
+    if key == PYTHON_PASSWORD_KEY and node_type == "python_project" and isinstance(value, str):
+        if _python_password_alias(value) and not value.isdigit():
+            return value
     return _redact_config_value(
         value,
         key=key,
@@ -393,7 +468,7 @@ def _secret_resolution_section(secrets: list[dict[str, Any]], *, exported_at: st
         "secrets": [
             {
                 "alias": item["alias"],
-                "name": item.get("name") or item["alias"],
+                "name": item.get("name"),
                 "provider": "env",
                 "env": str(item["alias"]).upper(),
                 "required_by": list(item.get("required_by") or []),
@@ -749,7 +824,7 @@ def read_text(path: str, fallback: str = "") -> str:
 
 
 def project_files() -> list[str]:
-    roots = ["dagflow.yaml", "dagflow.lock", "secrets.resolve.yaml", "conf", "contracts", "profiles", "graph", "steps"]
+    roots = ["dagflow.yaml", "dagflow.lock", "secrets.resolve.yaml", "conf", "contracts", "profiles", "graph", "steps", "shell"]
     files: list[str] = []
     for item in roots:
         path = ROOT / item
@@ -818,6 +893,7 @@ recursive-include contracts *.yaml
 recursive-include profiles *.yaml
 recursive-include graph *.yaml *.json
 recursive-include steps *.yaml
+recursive-include shell *.[bB][aA][tT]
 recursive-include tests *.py
 recursive-include src/{slug} *.py *.typed
 '''
@@ -917,7 +993,7 @@ def workflow_to_project_bundle(
             node_key=node.node_key,
             name=node.name,
             type=_node_type_value(node.type),
-            config=node.config or {},
+            config=deepcopy(node.config or {}),
             position_x=node.position_x,
             position_y=node.position_y,
             max_retries=node.max_retries,
@@ -935,6 +1011,10 @@ def workflow_to_project_bundle(
         )
         for node in _ordered_nodes(list(workflow.nodes), list(workflow.edges))
     ]
+    version_snapshots = [deepcopy(version.graph_snapshot) for version in versions]
+    batch_nodes = [*node_models, *(node for snapshot in version_snapshots for node in snapshot.get("nodes") or [])]
+    export_python_passwords(db, workflow.owner_id, batch_nodes, resources["secret"])
+    shell_project_files.export_batch_files(batch_nodes, source_files, owner_id=workflow.owner_id)
     edge_models = [
         EdgeIn(source_node_key=edge.source_node_key, target_node_key=edge.target_node_key, condition=edge.condition, label=edge.label)
         for edge in workflow.edges
@@ -1105,9 +1185,9 @@ def workflow_to_project_bundle(
                             "comment": version.comment,
                             "source": version.source,
                             "checksum": version.checksum,
-                            "graph_snapshot": version.graph_snapshot,
+                            "graph_snapshot": snapshot,
                         }
-                        for version in versions
+                        for version, snapshot in zip(versions, version_snapshots)
                     ],
                     ensure_ascii=False,
                     indent=2,
@@ -1251,9 +1331,9 @@ def _auto_resource_maps(db: Session, user: User, resources: Mapping[str, Any]) -
         alias = str(item.get("alias") or "").strip()
         if not alias:
             continue
-        name = str(item.get("name") or alias)
-        stmt = select(Secret).where(Secret.name == name).where(Secret.owner_id == user.id)
-        secret = db.scalar(stmt)
+        name = item.get("name")
+        stmt = select(Secret).where(Secret.name == name, Secret.owner_id == user.id, Secret.is_active.is_(True))
+        secret = db.scalar(stmt) if name else None
         maps["secret"][alias] = secret.id if secret else None
     return maps
 
@@ -1324,7 +1404,9 @@ def _resource_options(db: Session, user: User, kind: str) -> list[dict[str, Any]
             for item in rows
         ]
     if kind == "secret":
-        rows = db.scalars(select(Secret).where(Secret.owner_id == user.id).order_by(Secret.name.asc())).all()
+        rows = db.scalars(
+            select(Secret).where(Secret.owner_id == user.id, Secret.is_active.is_(True)).order_by(Secret.name.asc())
+        ).all()
         return [
             {
                 "id": item.id,
@@ -1336,6 +1418,88 @@ def _resource_options(db: Session, user: User, kind: str) -> list[dict[str, Any]
             for item in rows
         ]
     return []
+
+
+def _resource_requirements(
+    db: Session,
+    user: User,
+    resources: Mapping[str, Any],
+    maps: Mapping[str, Mapping[str, int | None]],
+    required: set[str],
+    portable: Iterable[str] = (),
+    explicit_projects: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    requirements = []
+    for kind, section in (("project", "projects"), ("connection", "connections"), ("secret", "secrets")):
+        if not resources.get(section):
+            continue
+        options = _resource_options(db, user, kind)
+        valid_ids = {option["id"] for option in options}
+        for item in resources[section]:
+            if not isinstance(item, Mapping) or not item.get("alias"):
+                continue
+            alias = item["alias"]
+            resolved_id = maps[kind].get(alias)
+            if kind == "secret" and resolved_id not in valid_ids:
+                resolved_id = None
+            can_restore = kind == "project" and alias in portable
+            included = can_restore and alias not in explicit_projects
+            requirements.append({
+                "kind": kind,
+                "alias": alias,
+                "name": item.get("name"),
+                "provider": item.get("provider") or item.get("source"),
+                "required_by": list(item.get("required_by") or []),
+                "resolved_id": resolved_id,
+                "status": "included" if included else "resolved" if resolved_id else "pending",
+                "can_restore": can_restore,
+                "required": kind == "secret" and alias in required,
+                "options": options,
+            })
+    return requirements
+
+
+def _validate_python_password_mappings(
+    db: Session, user: User, resources: Mapping[str, Any], required: set[str],
+    mappings: Mapping[str, int | None],
+) -> dict[str, int | None]:
+    ids = {value for value in mappings.values() if value is not None}
+    available = set(db.scalars(select(Secret.id).where(
+        Secret.id.in_(ids), Secret.owner_id == user.id, Secret.is_active.is_(True),
+    ))) if ids else set()
+    resolved = {alias: value if value in available else None for alias, value in mappings.items()}
+    for item in resources["secrets"]:
+        if not isinstance(item, Mapping):
+            continue
+        alias = item.get("alias")
+        if alias in required and not resolved.get(alias):
+            names = ", ".join(item.get("required_by") or []) or "Python Project"
+            raise ValueError(f"Selecciona un secreto activo de tu Bóveda para la contraseña de {names}.")
+    return resolved
+
+
+def _snapshot_nodes(snapshots: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [node for snapshot in snapshots for node in snapshot.get("nodes") or [] if isinstance(node, dict)]
+
+
+def prepare_json_python_passwords(
+    db: Session, user: User, payload: WorkflowImport, *, inspect: bool = False,
+) -> list[dict[str, Any]]:
+    resources = {"secrets": [item.model_dump() for item in payload.python_password_secrets]}
+    history = _snapshot_nodes(version.graph_snapshot for version in payload.versions)
+    required = _python_password_requirements(payload.nodes, history, resources)
+    if not resources["secrets"]:
+        return []
+    maps = _apply_resource_mappings(_auto_resource_maps(db, user, resources), {"secrets": payload.secret_mappings})
+    if inspect:
+        return _resource_requirements(db, user, resources, maps, required)
+    mappings = _validate_python_password_mappings(db, user, resources, required, maps["secret"])
+    _bind_python_passwords([*payload.nodes, *history], mappings)
+    return []
+
+
+def _project_steps(files: Mapping[str, str | bytes], manifest: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [_load_yaml_file(files, str(path)) for path in manifest.get("steps") or []]
 
 
 def inspect_project_files(
@@ -1350,36 +1514,15 @@ def inspect_project_files(
     if manifest.get("format") != PROJECT_EXPORT_KIND:
         raise ValueError("El archivo no es un Proyecto Dagflow valido.")
     resources = _load_project_resources(files, manifest)
+    steps = _project_steps(files, manifest)
+    versions = json.loads(files.get("graph/versions.json") or "[]")
+    history = _snapshot_nodes(version.get("graph_snapshot") or {} for version in versions)
+    required = _python_password_requirements(steps, history, resources)
     maps = _apply_resource_mappings(_auto_resource_maps(db, user, resources), resource_mappings)
     portable = {project.alias for project in _portable_projects(files, resources)}
     explicit_projects = _normalise_resource_mappings(resource_mappings)["project"]
-    requirements: list[dict[str, Any]] = []
-    for kind, section in (("project", "projects"), ("connection", "connections"), ("secret", "secrets")):
-        options = _resource_options(db, user, kind)
-        for item in resources.get(section) or []:
-            if not isinstance(item, Mapping):
-                continue
-            alias = str(item.get("alias") or "").strip()
-            if not alias:
-                continue
-            resolved_id = maps.get(kind, {}).get(alias)
-            can_restore = kind == "project" and alias in portable
-            included = can_restore and alias not in explicit_projects
-            requirements.append(
-                {
-                    "kind": kind,
-                    "alias": alias,
-                    "name": item.get("name"),
-                    "provider": item.get("provider") or item.get("source"),
-                    "required_by": list(item.get("required_by") or []),
-                    "resolved_id": resolved_id,
-                    "status": "included" if included else "resolved" if resolved_id else "pending",
-                    "can_restore": can_restore,
-                    "options": options,
-                }
-            )
-    step_paths = [str(path) for path in manifest.get("steps") or []]
-    steps = [_load_yaml_file(files, path) for path in step_paths if path in files]
+    requirements = _resource_requirements(db, user, resources, maps, required, portable, explicit_projects)
+    shell_project_files.imported_batch_files(steps, files)
     graph_path = str(((manifest.get("graph") or {}).get("edges")) or "graph/edges.yaml")
     edge_payload = _load_yaml_file(files, graph_path) if graph_path in files else {}
     workflow_meta = manifest.get("workflow") or {}
@@ -1491,7 +1634,13 @@ def workflow_import_from_project_files(
     if manifest.get("format") != PROJECT_EXPORT_KIND:
         raise ValueError("El archivo no es un Proyecto Dagflow valido.")
     resources = _load_project_resources(files, manifest)
+    steps = _project_steps(files, manifest)
+    versions = json.loads(files.get("graph/versions.json") or "[]")
+    history = _snapshot_nodes(version.get("graph_snapshot") or {} for version in versions)
+    required = _python_password_requirements(steps, history, resources)
     maps = _apply_resource_mappings(_auto_resource_maps(db, user, resources), resource_mappings)
+    maps["secret"] = _validate_python_password_mappings(db, user, resources, required, maps["secret"])
+    _bind_python_passwords(history, maps["secret"])
     explicit_projects = _normalise_resource_mappings(resource_mappings)["project"]
     projects = []
     for project in _portable_projects(files, resources):
@@ -1519,12 +1668,6 @@ def workflow_import_from_project_files(
     for item in resources.get("projects") or []:
         if item.get("source_id") is not None and item.get("alias") in maps["project"]:
             project_references[str(item["source_id"])] = maps["project"][item["alias"]]
-
-    steps: list[dict[str, Any]] = []
-    for raw_path in manifest.get("steps") or []:
-        path = str(raw_path)
-        step = _load_yaml_file(files, path)
-        steps.append(step)
 
     unresolved_projects: set[str] = set()
     nodes: list[NodeIn] = []
@@ -1569,7 +1712,6 @@ def workflow_import_from_project_files(
             if isinstance(note, dict)
         ]
 
-    versions = json.loads(files.get("graph/versions.json") or "[]")
     for version in versions:
         workflow_projects.remap_project_nodes(
             (version.get("graph_snapshot") or {}).get("nodes") or [], project_references, clear_unmapped=True,
@@ -1605,7 +1747,9 @@ def workflow_import_from_project_files(
     workflow_meta = manifest.get("workflow") or {}
     parameters_path = str(manifest.get("parameters") or "conf/parameters.yaml")
     parameters = _load_yaml_file(files, parameters_path) if parameters_path in files else {}
-    return WorkflowImport(
+    batch_nodes = [*nodes, *(node for version in versions for node in (version.get("graph_snapshot") or {}).get("nodes") or [])]
+    batch_files = shell_project_files.imported_batch_files(batch_nodes, files)
+    payload = WorkflowImport(
         dagflow_version=str(manifest.get("dagflow_version") or PROJECT_FORMAT_VERSION),
         export_kind=PROJECT_EXPORT_KIND,
         source_workflow_id=workflow_meta.get("source_workflow_id"),
@@ -1622,6 +1766,8 @@ def workflow_import_from_project_files(
         projects=projects,
         versions=versions,
     )
+    payload._batch_file_contents = batch_files
+    return payload
 
 
 def _safe_repo_project_path(project_path: str, workflow_name: str) -> str:

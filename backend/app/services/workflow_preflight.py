@@ -12,6 +12,7 @@ from ..engine.graph_validation import is_configuration_issue, validate_graph_pay
 from ..engine.email_messages import email_dependency_config
 from ..engine.sensor_contract import normalize_sensor_output_mode
 from ..engine.source_manager import get_project_workdir
+from ..engine.super_nodes import iter_workflow_nodes
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..models.execution import Execution, ExecutionStatus
 from ..models.node import NodeType
@@ -21,6 +22,8 @@ from ..models.workflow import Workflow
 from ..schemas.operations import WorkflowPreflightItem, WorkflowPreflightRead
 from ..schemas.workflow import EdgeIn, GraphPayload, NodeIn
 from .workflow_parameters import effective_workflow_parameters
+from .shell_execution import prepare_shell_interpreter
+from .runtime_security import RuntimeSecurityError
 from .python_project_diagnostics import inspect_project_environment
 
 
@@ -732,6 +735,20 @@ def build_workflow_preflight(
             ),
         )
 
+    for node in iter_workflow_nodes(scoped_nodes):
+        if node.type != NodeType.SHELL_COMMAND:
+            continue
+        if not server_local_resources_allowed:
+            _add(items, key=f"node_remote_shell_blocked:{node.node_key}", category="execution", status="error",
+                 label="Comando local fuera de alcance", message=f"El nodo '{node.name}' ejecuta comandos del sistema operativo.",
+                 node_key=node.node_key, action="Ejecuta desde el motor local o solicita malla/admin.")
+        elif (node.config or {}).get("shell_mode", "protected") != "protected":
+            try:
+                prepare_shell_interpreter(node.config, owner_id=workflow.owner_id)
+            except (ValueError, RuntimeSecurityError, OSError) as exc:
+                _add(items, key=f"shell_runtime:{node.node_key}", category="configuration", status="error",
+                     label="Shell requiere atención", message=str(exc), node_key=node.node_key)
+
     for node in scoped_nodes:
         from .input_contracts import contract_requirements, InputContractError
         try:
@@ -749,17 +766,6 @@ def build_workflow_preflight(
                     status="error",
                     label="Script local fuera de alcance",
                     message=f"El nodo '{node.name}' ejecuta un script local y no puede correr en el servidor por una sesion remota.",
-                    node_key=node.node_key,
-                    action="Ejecuta desde el motor local o solicita malla/admin.",
-                )
-            elif node.type == NodeType.SHELL_COMMAND:
-                _add(
-                    items,
-                    key=f"node_remote_shell_blocked:{node.node_key}",
-                    category="execution",
-                    status="error",
-                    label="Comando local fuera de alcance",
-                    message=f"El nodo '{node.name}' ejecuta comandos del sistema operativo.",
                     node_key=node.node_key,
                     action="Ejecuta desde el motor local o solicita malla/admin.",
                 )

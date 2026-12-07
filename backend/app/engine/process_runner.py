@@ -66,7 +66,7 @@ def _process_group_kwargs() -> dict:
 
 
 def run_subprocess(
-    cmd: List[str],
+    cmd: List[str] | str,
     *,
     cwd: Optional[Path] = None,
     env: Optional[Dict[str, str]] = None,
@@ -77,6 +77,7 @@ def run_subprocess(
     on_line: Optional[LogFn] = None,
     cancel_event: Optional[threading.Event] = None,
     log_command: bool = True,
+    stdin_disabled: bool = False,
 ) -> int:
     """Run `cmd` and stream its output to `on_line`. Returns the exit code.
 
@@ -126,7 +127,8 @@ def run_subprocess(
         return delivered
 
     if on_line and log_command:
-        _log("system", f"[dagflow] $ {' '.join(cmd)}")
+        rendered = cmd if isinstance(cmd, str) else " ".join(cmd)
+        _log("system", f"[dagflow] $ {rendered}")
         if cwd:
             _log("system", f"[dagflow] cwd: {cwd}")
 
@@ -134,7 +136,7 @@ def run_subprocess(
         popen_kwargs = {
             "cwd": str(cwd) if cwd else None,
             "env": full_env,
-            "stdin": subprocess.PIPE if stdin_text is not None else None,
+            "stdin": subprocess.DEVNULL if stdin_disabled else (subprocess.PIPE if stdin_text is not None else None),
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": False,
