@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import stat
 import tempfile
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 from git import GitError
@@ -20,9 +20,11 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..engine.source_manager import get_project_workdir, prepare_imported_azure_source
+from ..models.node import Node, NodeType, node_type_value
 from ..models.project import Project, ProjectSource
 from ..models.user import User
 from ..models.workflow import Workflow
+from ..schemas.workflow import NodeIn
 from ..schemas.workflow_io import WorkflowImport, WorkflowProjectExport, WorkflowProjectFile
 from .project_source_snapshot import _IGNORED_DIRECTORIES, _IGNORED_FILES
 
@@ -164,18 +166,30 @@ def project_definition(project: Project) -> dict[str, Any]:
     return definition
 
 
+def _python_project_configs(nodes: Iterable[Node | NodeIn | dict]) -> Iterator[tuple[str, dict]]:
+    for node in nodes:
+        if isinstance(node, dict):
+            kind, name, config = node.get("type"), node.get("name"), node.get("config")
+        else:
+            kind, name, config = node.type, node.name, node.config
+        if not isinstance(config, dict):
+            continue
+        kind = node_type_value(kind)
+        if kind == NodeType.PYTHON_PROJECT.value:
+            yield name or "Python Project", config
+        elif kind == NodeType.SUPER_NODE.value and isinstance(config.get("internal_nodes"), list):
+            yield from _python_project_configs(child for child in config["internal_nodes"] if isinstance(child, dict))
+
+
 def referenced_projects(db: Session, nodes: list[Any], *, owner_id: int | None) -> list[Project]:
     ids = set()
-    for node in nodes:
-        data = node if isinstance(node, dict) else node.model_dump()
-        if str(data.get("type")) != "python_project":
-            continue
-        raw = (data.get("config") or {}).get("project_id")
+    for name, config in _python_project_configs(nodes):
+        raw = config.get("project_id")
         if raw not in (None, ""):
             try:
                 ids.add(int(raw))
             except (ValueError, TypeError) as exc:
-                raise ValueError(f"El nodo '{data.get('name')}' no tiene un proyecto válido.") from exc
+                raise ValueError(f"El nodo '{name}' no tiene un proyecto válido.") from exc
     projects = []
     for project_id in sorted(ids):
         project = db.get(Project, project_id)
@@ -231,22 +245,31 @@ def decoded_source(project: WorkflowProjectExport) -> list[tuple[Path, bytes, bo
     return result
 
 
-def remap_project_nodes(nodes: list[dict], references: dict[str, Any]) -> None:
-    for node in nodes:
-        if node.get("type") == "python_project":
-            config = node.get("config") or {}
-            reference = str(config.get("project_id"))
-            if reference in references:
-                config["project_id"] = references[reference]
+def remap_project_nodes(
+    nodes: Iterable[Node | NodeIn | dict], references: dict[str, Any], *, clear_unmapped: bool = False,
+) -> set[str]:
+    unlinked = set()
+    for name, config in _python_project_configs(nodes):
+        raw = config.get("project_id")
+        if raw in (None, ""):
+            continue
+        reference = str(raw).strip()
+        if reference.isascii() and reference.isdecimal():
+            reference = reference.lstrip("0") or "0"
+        if reference in references:
+            config["project_id"] = references[reference]
+        elif clear_unmapped:
+            # Database IDs from the sender carry no identity on the receiving machine.
+            config["project_id"] = None
+            unlinked.add(name)
+    return unlinked
 
 
 def prepare_imported_azure_sources(db: Session, workflow: Workflow, import_pat: str) -> list[str]:
     """Prepare the current graph's Azure projects after committing the import."""
     project_ids = set()
-    for node in workflow.nodes:
-        if node.type != "python_project":
-            continue
-        raw_id = str((node.config or {}).get("project_id") or "")
+    for _, config in _python_project_configs(workflow.nodes):
+        raw_id = str(config.get("project_id") or "")
         if raw_id.isascii() and raw_id.isdecimal() and len(raw_id) <= 18:
             project_ids.add(int(raw_id))
     if not project_ids:
@@ -290,7 +313,9 @@ def prepare_imported_azure_sources(db: Session, workflow: Workflow, import_pat: 
 
 
 @contextmanager
-def restore_projects(db: Session, user: User, payload: WorkflowImport) -> Iterator[WorkflowImport]:
+def restore_projects(
+    db: Session, user: User, payload: WorkflowImport, *, project_references_prepared: bool = False,
+) -> Iterator[WorkflowImport]:
     """Flush projects in the workflow's transaction and clean files on failure."""
     created_dirs: list[Path] = []
     references: dict[str, int] = {}
@@ -339,10 +364,10 @@ def restore_projects(db: Session, user: User, payload: WorkflowImport) -> Iterat
                 existing = project
             references.update({key: existing.id for key in keys})
         restored = payload.model_dump()
-        remap_project_nodes(restored["nodes"], references)
+        remap_project_nodes(restored["nodes"], references, clear_unmapped=not project_references_prepared)
         for version in restored["versions"]:
             snapshot = deepcopy(version["graph_snapshot"])
-            remap_project_nodes(snapshot.get("nodes") or [], references)
+            remap_project_nodes(snapshot.get("nodes") or [], references, clear_unmapped=not project_references_prepared)
             version["graph_snapshot"] = snapshot
         yield WorkflowImport.model_validate(restored)
     except BaseException:

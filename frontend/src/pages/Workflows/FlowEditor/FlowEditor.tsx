@@ -435,6 +435,8 @@ function FlowEditorInner({
   const [superNodeNodes, setSuperNodeNodes] = useState<Node[]>([]);
   const [superNodeEdges, setSuperNodeEdges] = useState<Edge[]>([]);
   const [superNodeNotes, setSuperNodeNotes] = useState<CanvasNote[]>([]);
+  const canvasNodesRaw = activeSuperNodeId ? superNodeNodes : nodes;
+  const canvasEdgesRaw = activeSuperNodeId ? superNodeEdges : edges;
   const [superNodeNameDraft, setSuperNodeNameDraft] = useState("");
   const [superNodeCreateSelectionIds, setSuperNodeCreateSelectionIds] = useState<string[]>([]);
   const canvasSettings = userSettings.data?.settings.canvas;
@@ -589,7 +591,7 @@ function FlowEditorInner({
     resetInteractiveState: resetEtlPreviewState,
   } = useEtlPreviewController({
     workflowId: workflow.id,
-    nodes,
+    nodes: canvasNodesRaw,
     pageSize: etlPreviewPageSize,
   });
   const {
@@ -1271,8 +1273,8 @@ function FlowEditorInner({
     scheduleAutoSave();
   }, [editorReadOnly, scheduleAutoSave, structureDirty]);
   const etlSourceNodes = useMemo(
-    () => etlSourcesForSelection(nodes, edges, editingNodeId),
-    [nodes, edges, editingNodeId],
+    () => etlSourcesForSelection(canvasNodesRaw, canvasEdgesRaw, editingNodeId),
+    [canvasNodesRaw, canvasEdgesRaw, editingNodeId],
   );
   const etlSourceSignature = useMemo(
     () =>
@@ -1336,7 +1338,8 @@ function FlowEditorInner({
   const etlRuntimeStates = useQuery({
     queryKey: ["etl-runtime-states", workflow.id],
     queryFn: () => EtlApi.state(workflow.id),
-    enabled: active && nodes.some((node) => isDatasetProducerNodeType((node.data as SfNodeData).type)),
+    enabled: active && (nodes.some((node) => isDatasetProducerNodeType((node.data as SfNodeData).type)) ||
+      superNodeNodes.some((node) => isDatasetProducerNodeType((node.data as SfNodeData).type))),
     staleTime: 120_000,
     refetchInterval: !active || tunneledAccess ? false : pollInterval(120_000, 300_000),
     refetchIntervalInBackground: false,
@@ -1411,8 +1414,8 @@ function FlowEditorInner({
     [etlRuntimeSchemas, etlSourceSchemas.data],
   );
   const etlSchemaByNodeId = useMemo(
-    () => inferEtlSchemas(nodes, edges, etlSchemaSources),
-    [edges, etlSchemaSources, nodes],
+    () => inferEtlSchemas(canvasNodesRaw, canvasEdgesRaw, etlSchemaSources),
+    [canvasNodesRaw, canvasEdgesRaw, etlSchemaSources],
   );
   const hasSensorNodes = useMemo(
     () => nodes.some((node) => (node.data as SfNodeData).type === "sensor"),
@@ -1885,15 +1888,10 @@ function FlowEditorInner({
         });
         return changed ? { ...current, nodes: runtimeNodes } : current;
       });
-      qc.setQueryData<Execution[]>(
-        ["workflow-executions", workflow.id],
-        (current) => (current ? current.filter((execution) => execution.id > resetFloor) : current),
-      );
       qc.setQueriesData<ExecutionDetail | undefined>(
         { queryKey: ["flow-execution-detail"] },
         (current) => {
-          if (!current) return current;
-          if (current.id <= resetFloor) return undefined;
+          if (!current || current.workflow_id !== workflow.id || current.id > resetFloor) return current;
           const previousNodeExecutions = current.node_executions ?? [];
           const nextNodeExecutions = previousNodeExecutions.filter(
             (nodeExecution) => !resetKeys.has(nodeExecution.node_key),
@@ -2373,7 +2371,7 @@ function FlowEditorInner({
   });
   const handleHumanApprovalDecision = useCallback(
     (nodeKey: string, decision: "approve" | "reject") => {
-      if (editorReadOnly || isEditingSuperNode || humanApprovalDecisionByNode[nodeKey]) return;
+      if (editorReadOnly || humanApprovalDecisionByNode[nodeKey]) return;
       const request = pendingApprovalByNodeKey.get(nodeKey);
       if (!request) {
         toast.info(
@@ -2399,7 +2397,6 @@ function FlowEditorInner({
       decideHumanApproval,
       editorReadOnly,
       humanApprovalDecisionByNode,
-      isEditingSuperNode,
       pendingApprovalByNodeKey,
       toast,
       tr,
@@ -2426,8 +2423,6 @@ function FlowEditorInner({
     resolveFlowNodeTiming,
     toggleSensorEnabled,
   });
-  const canvasNodesRaw = isEditingSuperNode ? superNodeNodes : nodes;
-  const canvasEdgesRaw = isEditingSuperNode ? superNodeEdges : edges;
   const canvasNodesWithValidation = isEditingSuperNode ? superNodeNodesWithValidation : nodesWithValidation;
   const selectedNodeIds = useMemo(
     () => canvasNodesRaw.filter((node) => node.selected).map((node) => node.id),
@@ -3449,8 +3444,8 @@ function FlowEditorInner({
   );
 
   const openEtlPreview = useCallback((nodeId: string, pathKey: EtlPreviewPathKey = null) => {
-    if (activeSuperNodeId) return;
-    const node = nodesRef.current.find((item) => item.id === nodeId);
+    const scopedNodes = activeSuperNodeId ? superNodeNodesRef.current : nodesRef.current;
+    const node = scopedNodes.find((item) => item.id === nodeId);
     const data = node?.data as SfNodeData | undefined;
     if (!node || !data || !isDatasetProducerNodeType(data.type)) return;
     setNodeMenu(null);
@@ -4886,6 +4881,7 @@ function FlowEditorInner({
     | string
     | {
         nodeKey: string;
+        superNodeKey?: string;
         keepEditorOpen?: boolean;
         stateOverride?: NodeFormState;
         runtimeStateOverride?: NodeFormState;
@@ -4895,11 +4891,11 @@ function FlowEditorInner({
     (
       execution: Execution,
       nodeKeys: string[],
-      options: { preserveResolvedNodes?: boolean } = {},
+      options: { preserveResolvedNodes?: boolean; graphNodes?: Node[] } = {},
     ) => {
       const keySet = new Set(nodeKeys);
       const preserveResolvedNodes = options.preserveResolvedNodes ?? true;
-      const optimisticNodes = nodesRef.current
+      const optimisticNodes = (options.graphNodes ?? nodesRef.current)
         .filter(
           (node) =>
             keySet.has(node.id) &&
@@ -4936,6 +4932,27 @@ function FlowEditorInner({
       const stateOverride = typeof request === "string" ? undefined : request.stateOverride;
       const runtimeStateOverride = typeof request === "string" ? undefined : request.runtimeStateOverride;
       const forceRerunTarget = typeof request === "string" ? false : Boolean(request.forceRerunTarget);
+      const superNodeKey = typeof request === "string" ? undefined : request.superNodeKey;
+      if (superNodeKey) {
+        const internalNodes = superNodeNodesRef.current;
+        if (!internalNodes.some((node) => node.id === nodeKey)) {
+          throw new Error(tr("El nodo interno ya no existe.", "The internal node no longer exists."));
+        }
+        const internalEdges = superNodeEdgesRef.current;
+        const editedNodes = stateOverride
+          ? internalNodes.map((node) => node.id === nodeKey ? applyNodeFormStateToFlowNode(node, stateOverride) : node)
+          : internalNodes;
+        const preparedNodes = hydrateMissingEtlDatasetInputs(editedNodes, internalEdges);
+        if (preparedNodes !== internalNodes) setSuperNodeGraph(preparedNodes, internalEdges);
+        await persistGraphForNodeOperation(superNodeKey);
+        return WorkflowsApi.run(workflow.id, {
+          super_node_key: superNodeKey,
+          internal_target_node_key: nodeKey,
+          run_config: runtimeStateOverride ? {
+            dagflow_node_config_overrides: { [nodeKey]: { config: runtimeStateOverride.config } },
+          } : undefined,
+        });
+      }
       const validationOverride = runtimeStateOverride ?? stateOverride;
       const scope = branchAwareRunUntilNodeKeys(nodeKey, nodesRef.current, edgesRef.current);
       if (!scope.includes(nodeKey)) scope.push(nodeKey);
@@ -4981,17 +4998,20 @@ function FlowEditorInner({
     },
     onMutate: (request) => {
       const nodeKey = typeof request === "string" ? request : request.nodeKey;
-      const scope = branchAwareRunUntilNodeKeys(nodeKey, nodesRef.current, edgesRef.current);
-      const forceRerunTarget =
+      const internal = typeof request !== "string" && Boolean(request.superNodeKey);
+      const launchNodes = internal ? superNodeNodesRef.current : nodesRef.current;
+      const launchEdges = internal ? superNodeEdgesRef.current : edgesRef.current;
+      const scope = internal ? upstreamNodeKeys(nodeKey, launchEdges) : branchAwareRunUntilNodeKeys(nodeKey, launchNodes, launchEdges);
+      const forceRerunTarget = internal || (
         typeof request !== "string" &&
-        (Boolean(request.forceRerunTarget) || Boolean(request.runtimeStateOverride));
+        (Boolean(request.forceRerunTarget) || Boolean(request.runtimeStateOverride)));
       const preparingKeys = manualLaunchPreparingNodeKeys({
-        edges: edgesRef.current,
+        edges: launchEdges,
         etlRuntimeStateByNode,
         flowExecutionNodeByKey,
         forceNodeKeys: forceRerunTarget ? [nodeKey] : [],
         nodeKeys: scope,
-        nodes: nodesRef.current,
+        nodes: launchNodes,
       });
       setLocalRunLaunchNodeKeys((current) => new Set([...current, ...scope]));
       setLocalRunPreparingNodeKeys(
@@ -5003,6 +5023,7 @@ function FlowEditorInner({
         scope,
         preparingKeys: [...preparingKeys],
         preserveResolvedNodes: !forceRerunTarget,
+        graphNodes: internal ? launchNodes : undefined,
       };
     },
     onSuccess: (execution, request, context) => {
@@ -5014,7 +5035,7 @@ function FlowEditorInner({
       seedOptimisticFlowExecution(
         execution,
         context?.preparingKeys ?? [nodeKey],
-        { preserveResolvedNodes: context?.preserveResolvedNodes ?? true },
+        { preserveResolvedNodes: context?.preserveResolvedNodes ?? true, graphNodes: context?.graphNodes },
       );
       const completedPreparation = new Set(context?.preparingKeys ?? [nodeKey]);
       setLocalRunPreparingNodeKeys(
@@ -5051,8 +5072,8 @@ function FlowEditorInner({
     },
   });
   runNodeActionRef.current = (nodeId: string) => {
-    if (editorReadOnly || launchTargetsArePending([nodeId], localRunLaunchNodeKeys)) return;
-    runUntilNode.mutate(nodeId);
+    if (editorReadOnly || launchTargetsArePending([nodeId, ...(activeSuperNodeId ? [activeSuperNodeId] : [])], localRunLaunchNodeKeys)) return;
+    runUntilNode.mutate(activeSuperNodeId ? { nodeKey: nodeId, superNodeKey: activeSuperNodeId } : nodeId);
   };
 
   const runSelectedNodes = useMutation({
@@ -5156,6 +5177,10 @@ function FlowEditorInner({
       if (editorReadOnly || showExecutionCanvas) return;
       if (activeSuperNodeId) {
         event.preventDefault();
+        if (selectedNodeIds.length === 1) {
+          runNodeActionRef.current(selectedNodeIds[0]);
+          return;
+        }
         if (launchTargetsArePending([activeSuperNodeId], localRunLaunchNodeKeys)) return;
         if (activeSuperNodeRunUntilErrors.length > 0) {
           toast.error(tr("No se pudo ejecutar hasta este super nodo", "Could not run up to this super node"), t("flow.fixBeforeRun"));
@@ -5188,6 +5213,7 @@ function FlowEditorInner({
     localRunLaunchNodeKeys,
     runUntilNode,
     runSelectedNodes,
+    selectedNodeIds,
     selectedRunnableNodeIds,
     selectedRunnableNodeId,
     selectedRunErrors.length,
@@ -5217,8 +5243,8 @@ function FlowEditorInner({
   }, [activeSuperNodeId, editorReadOnly, redoCanvas, showExecutionCanvas, undoCanvas]);
 
   const resetNodeRuntime = useMutation({
-    mutationFn: async ({ nodeKey, includeDownstream }: { nodeKey: string; includeDownstream: boolean }) => {
-      await persistGraphForNodeOperation(nodeKey);
+    mutationFn: async ({ nodeKey, includeDownstream, superNodeKey }: { nodeKey: string; includeDownstream: boolean; superNodeKey?: string }) => {
+      await persistGraphForNodeOperation(superNodeKey ?? nodeKey);
       const pendingApprovalExecutionIds = concurrentRenderableFlowExecutionDetails
         .filter((detail) => LIVE_EXECUTION_STATUSES.has(detail.status) &&
           detail.approval_requests?.some((request) => request.node_key === nodeKey && request.status === "pending"))
@@ -5231,12 +5257,13 @@ function FlowEditorInner({
       const result = await WorkflowsApi.resetNodeRuntime(workflow.id, nodeKey, {
         include_downstream: includeDownstream,
         delete_cache: true,
+        super_node_key: superNodeKey,
       });
       return { result, pendingApprovalExecutionIds };
     },
-    onMutate: ({ nodeKey, includeDownstream }) => {
+    onMutate: ({ nodeKey, includeDownstream, superNodeKey }) => {
       const optimisticKeys = includeDownstream
-        ? downstreamNodeKeys(nodeKey, edgesRef.current, true)
+        ? downstreamNodeKeys(nodeKey, superNodeKey ? superNodeEdgesRef.current : edgesRef.current, true)
         : [nodeKey];
       setLocalRuntimeResetNodeKeys((current) => new Set([...current, ...optimisticKeys]));
       return { optimisticKeys };
@@ -5282,7 +5309,7 @@ function FlowEditorInner({
   });
   resetNodeActionRef.current = (nodeId: string) => {
     if (editorReadOnly || resetNodeRuntime.isPending) return;
-    resetNodeRuntime.mutate({ nodeKey: nodeId, includeDownstream: true });
+    resetNodeRuntime.mutate({ nodeKey: nodeId, includeDownstream: true, superNodeKey: activeSuperNodeId ?? undefined });
   };
 
   const resetSelectedNodesRuntime = useMutation({
@@ -5590,7 +5617,7 @@ function FlowEditorInner({
           (detail.node_executions ?? []).map((nodeExecution) => nodeExecution.node_key),
         );
         for (const nodeKey of targetNodeKeys) {
-          if (scopedNodeKeys.has(nodeKey) || materializedNodeKeys.has(nodeKey)) {
+          if (scopedNodeKeys.has(nodeKey) || materializedNodeKeys.has(nodeKey) || detail.run_config?._dagflow_super_node_key === nodeKey) {
             executionIds.add(detail.id);
             break;
           }
@@ -6199,7 +6226,7 @@ function FlowEditorInner({
           onSelectExecution={setSelectedCanvasExecution} active={active}
           loadingExecutions={latestFlowExecutions.isFetching} executionsError={latestFlowExecutions.error}
           onRefreshExecutions={() => void latestFlowExecutions.refetch()}
-          theme={theme} showGrid={showGrid} showMiniMap={showMiniMap} />
+          theme={theme} showGrid={showGrid} showMiniMap={showMiniMap} initialSuperNodeKey={activeSuperNodeId} />
       ) : (
       <div className="relative flex min-h-0 flex-1">
       {/* Palette */}
@@ -6295,11 +6322,11 @@ function FlowEditorInner({
           }}
           onRunNode={(nodeId) => {
             setNodeMenu(null);
-            runUntilNode.mutate(nodeId);
+            runNodeActionRef.current(nodeId);
           }}
           onResetNode={(nodeId) => {
             setNodeMenu(null);
-            resetNodeRuntime.mutate({ nodeKey: nodeId, includeDownstream: true });
+            resetNodeActionRef.current(nodeId);
           }}
           onDeleteNode={deleteNodeFromMenu}
           onAddCanvasNote={addCanvasNote}
@@ -6569,11 +6596,11 @@ function FlowEditorInner({
             }}
             onRunFromNode={
               !isDraft && editingNodeId &&
-              !activeSuperNodeId &&
               !launchTargetsArePending([editingNodeId], localRunLaunchNodeKeys)
                 ? (options) => {
                     return runUntilNode.mutateAsync({
                       nodeKey: editingNodeId,
+                      superNodeKey: activeSuperNodeId ?? undefined,
                       keepEditorOpen: Boolean(options?.keepEditorOpen),
                       stateOverride: options?.stateOverride,
                       runtimeStateOverride: options?.runtimeStateOverride,

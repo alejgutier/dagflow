@@ -185,10 +185,11 @@ const DEFAULT_LOG_PANEL_HEIGHT = 32;
 const MIN_LOG_PANEL_HEIGHT = 20;
 const MAX_LOG_PANEL_HEIGHT = 82;
 
-function ExecutionNodeDetails({ canvas, node, onClose, height, onHeightChange }: {
+function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, onHeightChange }: {
   canvas: ExecutionCanvas;
   node: ExecutionCanvasNode;
   onClose: () => void;
+  onOpenInternal?: () => void;
   height: number;
   onHeightChange: (height: number) => void;
 }) {
@@ -272,6 +273,9 @@ function ExecutionNodeDetails({ canvas, node, onClose, height, onHeightChange }:
         <NodeRunBadge node={node} status={canvas.status} />
         {duration && <span className="text-xs tabular-nums text-ink-secondary">{duration}</span>}
         <div className="ml-auto flex gap-1">
+          {onOpenInternal && <button className="btn-secondary" type="button" onClick={onOpenInternal}>
+            {tr("Ver recorrido interno", "View internal path")} <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>}
           <button className="btn-ghost" type="button" onClick={() => setShowLogs(!showLogs)} aria-expanded={showLogs} aria-controls={showLogs ? logsId : undefined}>
             <Terminal className="h-3.5 w-3.5" />
             {showLogs ? tr("Ocultar logs", "Hide logs") : tr("Ver logs", "View logs")}
@@ -316,7 +320,7 @@ function ExecutionNodeDetails({ canvas, node, onClose, height, onHeightChange }:
 }
 
 export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecutions, selectedExecution, onSelectExecution,
-  active, loadingExecutions, executionsError, onRefreshExecutions, theme, showGrid, showMiniMap }: {
+  active, loadingExecutions, executionsError, onRefreshExecutions, theme, showGrid, showMiniMap, initialSuperNodeKey }: {
   workflowId: number;
   latestExecutionId: number | null;
   recentExecutions: CanvasRunSummary[];
@@ -329,12 +333,13 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
   theme: string;
   showGrid: boolean;
   showMiniMap: boolean;
+  initialSuperNodeKey?: string | null;
 }) {
   const tr = useTr();
   const executionId = selectedExecution?.id ?? latestExecutionId;
-  const [selection, setSelection] = useState<{ runId: number | null; nodeKey: string | null }>();
+  const [selection, setSelection] = useState<{ scope: string; nodeKey: string | null }>();
+  const [navigation, setNavigation] = useState<{ runId: number | null; path: string[] }>();
   const [logPanelHeight, setLogPanelHeight] = useState(DEFAULT_LOG_PANEL_HEIGHT);
-  const selectNode = useCallback((nodeKey: string | null) => setSelection({ runId: executionId, nodeKey }), [executionId]);
   const query = useQuery({
     queryKey: ["canvas-execution", executionId],
     queryFn: async ({ signal }) => {
@@ -359,11 +364,31 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
     refetchIntervalInBackground: false,
     retry: 1,
   });
-  const canvas = query.data?.canvas.workflow_id === workflowId ? query.data.canvas : undefined;
-  const selected = selection?.runId === executionId ? selection.nodeKey
+  const rootCanvas = query.data?.canvas.workflow_id === workflowId ? query.data.canvas : undefined;
+  const path = navigation && navigation.runId === executionId ? navigation.path : initialSuperNodeKey ? [initialSuperNodeKey] : [];
+  const trail: ExecutionCanvasNode[] = [];
+  let canvas = rootCanvas;
+  for (const key of path) {
+    const container = canvas?.nodes.find((node) => node.node_key === key);
+    if (!canvas || !container?.internal_graph) break;
+    trail.push(container);
+    canvas = { ...canvas, ...container.internal_graph };
+  }
+  const scope = JSON.stringify([executionId, trail.map((node) => node.node_key)]);
+  const selectNode = useCallback((nodeKey: string | null) => setSelection({ scope, nodeKey }), [scope]);
+  const selected = selection?.scope === scope ? selection.nodeKey
     : canvas?.nodes.find((node) => node.failure !== null)?.node_key ?? null;
   const graph = useMemo(() => canvas ? reviewGraph(canvas, selected, selectNode) : null, [canvas, selected, selectNode]);
   const selectedNode = canvas?.nodes.find((node) => node.node_key === selected);
+  const navigate = (nextPath: string[]) => {
+    setNavigation({ runId: executionId, path: nextPath });
+    setSelection(undefined);
+  };
+  const openInternal = (key: string) => {
+    if (canvas?.nodes.some((node) => node.node_key === key && node.internal_graph)) {
+      navigate([...trail.map((node) => node.node_key), key]);
+    }
+  };
   const runPicker = <CanvasExecutionPicker workflowId={workflowId} latestId={latestExecutionId} recent={recentExecutions}
     selected={selectedExecution} onSelect={onSelectExecution} active={active} />;
   const headerClass = "flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-bg-panel px-3 py-1.5 text-xs text-ink-secondary";
@@ -406,6 +431,16 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
         {query.isFetching && !isTerminalExecutionStatus(canvas.status) && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
         <span className="ml-auto tabular-nums">{tr(`${finished} con éxito`, `${finished} succeeded`)}</span>
       </div>
+      {trail.length > 0 && <nav className={headerClass} aria-label={tr("Nivel del recorrido", "Execution path level")}>
+        <button className="btn-ghost" type="button" onClick={() => navigate([])}>{tr("Flujo principal", "Main workflow")}</button>
+        {trail.map((node, index) => (
+          <span className="flex items-center gap-2" key={node.node_key}>
+            <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            {index === trail.length - 1 ? <span className="font-semibold" aria-current="location">{node.name}</span>
+              : <button className="btn-ghost" type="button" onClick={() => navigate(path.slice(0, index + 1))}>{node.name}</button>}
+          </span>
+        ))}
+      </nav>}
       {query.data?.compatibility && (
         <p className="border-b border-line px-3 py-1.5 text-xs text-ink-secondary">
           {tr("Se muestran los estados y logs del historial. El recorrido se confirma cuando el servidor carga la actualización.",
@@ -424,21 +459,23 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
           {hasUnknownRoutes && <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dotted border-ink-muted" />{tr("Indeterminada", "Undetermined")}</span>}
         </div>
       )}
-      {canvas.error_message && !canvas.nodes.some((node) => node.failure) && (
+      {trail.length === 0 && canvas.error_message && !canvas.nodes.some((node) => node.failure) && (
         <p className="max-h-20 shrink-0 overflow-auto break-words border-b border-line px-3 py-1.5 text-xs text-[rgb(var(--color-error))]">{canvas.error_message}</p>
       )}
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="relative min-h-0 flex-1">
-          <ReactFlowProvider key={canvas.id}>
-            <CanvasFlowSurface workflowId={workflowId} canvasId={`execution-${canvas.id}`}
+          <ReactFlowProvider key={scope}>
+            <CanvasFlowSurface workflowId={workflowId} canvasId={`execution-${scope}`}
               nodes={graph.nodes} edges={graph.edges} nodeTypes={REVIEW_NODE_TYPES} readOnly executionReview
               showGrid={showGrid} showMiniMap={showMiniMap} showEdgeLabels showStatusSummary={false}
               theme={theme} defaultEdgeType={SMART_EDGE_TYPE}
-              onNodeClick={(_, node) => selectNode(node.id)} onPaneClick={() => selectNode(null)} />
+              onNodeClick={(_, node) => selectNode(node.id)} onNodeDoubleClick={(_, node) => openInternal(node.id)}
+              onPaneClick={() => selectNode(null)} />
           </ReactFlowProvider>
         </div>
         {selectedNode && <ExecutionNodeDetails key={`${canvas.id}:${selectedNode.node_key}`} canvas={canvas} node={selectedNode}
-          onClose={() => selectNode(null)} height={logPanelHeight} onHeightChange={setLogPanelHeight} />}
+          onClose={() => selectNode(null)} height={logPanelHeight} onHeightChange={setLogPanelHeight}
+          onOpenInternal={selectedNode.internal_graph ? () => openInternal(selectedNode.node_key) : undefined} />}
       </div>
     </div>
   );

@@ -74,11 +74,14 @@ export function remapNodeReferences(value: unknown, nodeKeyMap: Map<string, stri
     );
   }
   if (typeof value !== "string") return value;
-  let next = nodeKeyMap.get(value) ?? value;
-  for (const [from, to] of nodeKeyMap) {
-    next = next.split(`xcom.${from}.output_path`).join(`xcom.${to}.output_path`);
-  }
-  return next;
+  if (nodeKeyMap.has(value)) return nodeKeyMap.get(value);
+  return value
+    .replace(/(\{\{\s*xcom\.)([A-Za-z0-9_-]+)(?=\.|\s*\}\})/g,
+      (reference, prefix, key) => nodeKeyMap.has(key) ? `${prefix}${nodeKeyMap.get(key)}` : reference)
+    .replace(/\bxcom\.([A-Za-z0-9_-]+)\.output_path\b/g,
+      (reference, key) => nodeKeyMap.has(key) ? `xcom.${nodeKeyMap.get(key)}.output_path` : reference)
+    .replace(/\$([A-Za-z0-9_-]+)(\.(?:true|false))(?![A-Za-z0-9_.-])/g,
+      (reference, key, route) => nodeKeyMap.has(key) ? `$${nodeKeyMap.get(key)}${route}` : reference);
 }
 
 export function normalizeForStableStringify(value: unknown): unknown {

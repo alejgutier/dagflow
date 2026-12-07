@@ -1,6 +1,6 @@
 # Dagflow
 
-**Versión 1.0.4 · Fecha de producción: 2 de diciembre de 2026.**
+**Versión 1.0.4 · Fecha de producción: 7 de diciembre de 2026.**
 
 Consulta las novedades, correcciones y limitaciones conocidas en
 **Ayuda → Novedades** o en el [changelog completo](CHANGELOG.md).
@@ -95,7 +95,7 @@ python -m pip install sparky-bc==2.11.7
   que contengan Sparky.
 - Harbor prepara y reutiliza un entorno aislado con `harbor-transporter==1.0.4`.
   Si ya tienes un entorno compatible, indica su Python en el nodo y desactiva la instalación automática.
-- `atlas-generator==1.2.0` queda disponible desde la instalación inicial de dependencias.
+- `atlas-generator==1.2.1` queda disponible desde la instalación inicial de dependencias.
 - El nodo Atlas Generator puede abrir la interfaz PyQt6 de `atlas` en un
   proceso separado y proponer automaticamente el YAML nuevo o modificado.
   El entry point `atlas` debe estar instalado en el Python externo usado por

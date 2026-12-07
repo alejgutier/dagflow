@@ -16,6 +16,8 @@ class ExecutionTriggerRequest(BaseModel):
     start_node_key: Optional[str] = None
     # Optional explicit node scope. Mostly for future UI/API consumers.
     node_keys: Optional[List[str]] = None
+    super_node_key: Optional[str] = Field(default=None, min_length=1)
+    internal_target_node_key: Optional[str] = Field(default=None, min_length=1)
     # DAG Run identity/config. Used by backfill, catchup, API runs and reruns.
     run_id: Optional[str] = None
     logical_date: Optional[datetime] = None
@@ -192,6 +194,7 @@ class ExecutionCanvasNodeRead(BaseModel):
     run: Optional[NodeExecutionRead] = None
     decision: Optional[Literal["true", "false", "approved", "rejected"]] = None
     failure: Optional[ExecutionCanvasFailureRead] = None
+    internal_graph: Optional[ExecutionCanvasGraphRead] = None
 
 
 class ExecutionCanvasEdgeRead(BaseModel):
@@ -201,7 +204,12 @@ class ExecutionCanvasEdgeRead(BaseModel):
     route: Literal["used", "unused", "unknown"]
 
 
-class ExecutionCanvasRead(BaseModel):
+class ExecutionCanvasGraphRead(BaseModel):
+    nodes: list[ExecutionCanvasNodeRead]
+    edges: list[ExecutionCanvasEdgeRead]
+
+
+class ExecutionCanvasRead(ExecutionCanvasGraphRead):
     id: int
     workflow_id: int
     status: ExecutionStatus
@@ -210,5 +218,3 @@ class ExecutionCanvasRead(BaseModel):
     finished_at: Optional[datetime] = None
     error_message: Optional[str] = None
     graph_source: Literal["execution", "version", "unavailable"]
-    nodes: list[ExecutionCanvasNodeRead]
-    edges: list[ExecutionCanvasEdgeRead]

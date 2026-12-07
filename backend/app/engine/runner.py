@@ -91,10 +91,12 @@ from ..services.xcom import (
     resolve_xcom_references,
     upsert_node_xcom,
 )
+from .super_nodes import iter_workflow_nodes, super_node_children, super_node_edges
 from .executors import (
     CANCELLED_RETURN_CODE,
     EmailSubmissionUncertain,
     ExecutionContext,
+    SuperNodeApprovalPending,
     SENSOR_BOTH_RETURN_CODE,
     SENSOR_DISABLED_RETURN_CODE,
     SENSOR_NO_OUTPUT_RETURN_CODE,
@@ -112,7 +114,7 @@ _LOOP_RUNTIME_TOTAL_KEY = "_dagflow_loop_total"
 _LOOP_RUNTIME_LABEL_KEY = "_dagflow_loop_label"
 _LOOP_RUNTIME_ACTIVE_KEY = "_dagflow_loop_active"
 from .etl import ETL_NODE_TYPES, etl_config_hash, etl_report_html_is_usable
-from .execution_events import NODE_EVENT_LOG_PREFIX
+from .execution_events import encode_node_event
 from .execution_state import (
     EXECUTION_TERMINAL_STATUSES,
     InvalidExecutionTransition,
@@ -144,6 +146,7 @@ _MAX_ALLOWED_CONCURRENT_NODES = 64
 _WORKFLOW_NODE_LOCK_TTL_SECONDS = 24 * 60 * 60
 _DISPATCH_CONFIG_KEY = "_dagflow_dispatch"
 _EXECUTION_GRAPH_SNAPSHOT_KEY = "_dagflow_execution_graph_snapshot"
+_RESUME_HUMAN_APPROVAL_KEY = "dagflow_resume_human_approval"
 _CANCEL_REQUESTED_KEY = "_dagflow_cancel_requested"
 _MAX_LOG_LINE_LENGTH = 20000
 _VALID_LOG_STREAMS = {"stdout", "stderr", "system"}
@@ -290,7 +293,7 @@ def _log_node_runtime_event(
         execution_id,
         node_key=node_key,
         stream="system",
-        line=NODE_EVENT_LOG_PREFIX + json.dumps(payload, sort_keys=True),
+        line=encode_node_event(payload),
     )
 
 
@@ -394,8 +397,9 @@ def _config_bool(value: Any, default: bool = True) -> bool:
 
 def _forced_node_keys_for_run_config(run_config: Mapping[str, Any]) -> Set[str]:
     scope = str(run_config.get("dagflow_scope") or "").strip()
+    run_until = scope in {"run_until_node", "run_until_super_node_child"}
     keys: Set[str] = set()
-    if scope == "run_until_node":
+    if run_until:
         key = str(run_config.get("target_node_key") or "").strip()
         if key:
             keys.add(key)
@@ -422,7 +426,7 @@ def _forced_node_keys_for_run_config(run_config: Mapping[str, Any]) -> Set[str]:
         )
     )
     force_run_until_target = (
-        scope == "run_until_node"
+        run_until
         and not _config_bool(run_config.get("dagflow_skip_successful_target"), True)
     )
     if force_all_targets or force_selected_targets or force_run_until_target:
@@ -1634,6 +1638,37 @@ def _visible_upstream_keys_for_scope(
     return upstream - selected_keys
 
 
+def _internal_node_run_graph(
+    nodes: Sequence[Any], edges: Sequence[Any], super_node_key: str, target_key: str,
+) -> Tuple[List[Any], List[Any], List[str]]:
+    parent = next((node for node in nodes if node.node_key == super_node_key), None)
+    if parent is None or coerce_node_type(parent.type) != NodeType.SUPER_NODE:
+        raise ValueError("El Super nodo ya no existe en el flujo.")
+
+    children = super_node_children(parent)
+    child_keys = {child.node_key for child in children}
+    if target_key not in child_keys:
+        raise ValueError("El nodo seleccionado ya no pertenece al Super nodo.")
+    root_keys = {node.node_key for node in nodes}
+    if len(child_keys) != len(children) or child_keys & root_keys:
+        raise ValueError("El Super nodo contiene identificadores de nodo duplicados.")
+
+    internal_edges = [edge for edge in super_node_edges(parent)
+                      if edge.source_node_key in child_keys and edge.target_node_key in child_keys]
+    # Explicit references from a child to an outer producer still need to be
+    # satisfied. The container's own incoming edges gate a full group run only.
+    candidate_nodes = [*children, *(node for node in nodes if node.node_key != super_node_key)]
+    candidate_edges = [*internal_edges, *(edge for edge in edges
+                       if super_node_key not in (edge.source_node_key, edge.target_node_key))]
+    dependency_edges = _graph_edges_with_xcom_dependencies(candidate_nodes, candidate_edges)
+    scope = {target_key} | _visible_upstream_keys_for_scope(candidate_nodes, dependency_edges, {target_key})
+    graph_keys = child_keys | scope
+    graph_nodes = [node for node in candidate_nodes if node.node_key in graph_keys]
+    graph_edges = [edge for edge in dependency_edges
+                   if edge.source_node_key in graph_keys and edge.target_node_key in graph_keys]
+    return graph_nodes, graph_edges, sorted(scope)
+
+
 @dataclass(frozen=True)
 class LoopRegion:
     start_key: str
@@ -2453,6 +2488,10 @@ def _validate_loop_region_shape(
         node = nodes_by_key.get(key)
         if _node_is_type(node, NodeType.LOOP_START) or _node_is_type(node, NodeType.LOOP_END):
             return "Los loops anidados todavía no están soportados en esta versión."
+        if node is not None and any(
+            _node_is_type(child, NodeType.HUMAN_APPROVAL) for child in iter_workflow_nodes([node])
+        ):
+            return "La aprobación humana debe estar fuera del cuerpo del Loop."
     for edge in _edges_without_loop_back_edges(list(nodes_by_key.values()), edges):
         source = edge.source_node_key
         target = edge.target_node_key
@@ -3308,14 +3347,18 @@ def resume_paused_approval_execution(execution_id: int) -> bool:
             workflow_info,
             execution.run_config or {},
         )
-        terminal_keys = set(
-            db.scalars(
+        graph_keys = {node.node_key for node in graph_nodes}
+        remaining_keys = [
+            key for key in db.scalars(
                 select(NodeExecution.node_key)
                 .where(NodeExecution.execution_id == execution.id)
-                .where(NodeExecution.status.in_(tuple(NODE_TERMINAL_STATUSES)))
+                .where(NodeExecution.status.notin_(tuple(NODE_TERMINAL_STATUSES)))
             ).all()
-        )
-        remaining_keys = [node.node_key for node in graph_nodes if node.node_key not in terminal_keys]
+            if key in graph_keys
+        ]
+        super_node_key = (execution.run_config or {}).get("_dagflow_super_node_key")
+        if isinstance(super_node_key, str) and super_node_key:
+            remaining_keys.append(super_node_key)
         try:
             ensure_workflow_node_locks_for_execution(
                 db,
@@ -3335,7 +3378,7 @@ def resume_paused_approval_execution(execution_id: int) -> bool:
         payload = _read_dispatch_payload(execution)
         if not settings.execution_uses_embedded_dispatcher:
             resume_config = dict(execution.run_config or {})
-            resume_config["dagflow_resume_human_approval"] = True
+            resume_config[_RESUME_HUMAN_APPROVAL_KEY] = True
             execution.run_config = resume_config
             transition_execution(
                 execution,
@@ -3550,6 +3593,8 @@ def trigger_workflow_run(
     root_execution_id: Optional[int] = None,
     recovery_attempt: int = 0,
     defer_embedded_dispatch: bool = False,
+    super_node_key: Optional[str] = None,
+    internal_target_node_key: Optional[str] = None,
 ) -> Execution:
     """Create an Execution and dispatch it asynchronously. Returns the row immediately."""
     workflow_info = _load_workflow_runtime_info(db, workflow_id)
@@ -3571,7 +3616,24 @@ def trigger_workflow_run(
             raise ValueError("root_execution_id does not belong to this workflow")
 
     incoming_run_config = dict(run_config or {})
-    if _requires_fresh_full_run(
+    # Recovery can copy the source configuration, but a new execution has
+    # no approval checkpoint to resume.
+    incoming_run_config.pop(_RESUME_HUMAN_APPROVAL_KEY, None)
+    internal_run = super_node_key is not None or internal_target_node_key is not None
+    if internal_run:
+        if not super_node_key or not internal_target_node_key or start_node_key or node_keys:
+            raise ValueError("Selecciona un Super nodo y un único nodo interno para ejecutar.")
+        if workflow_version_id is not None or incoming_run_config.get("workflow_version_id") is not None:
+            raise ValueError("Para ejecutar un nodo interno utiliza el diseño guardado del flujo.")
+        trigger = "manual_partial"
+        incoming_run_config.pop(_EXECUTION_GRAPH_SNAPSHOT_KEY, None)
+        incoming_run_config.update({
+            "dagflow_scope": "run_until_super_node_child",
+            "target_node_key": internal_target_node_key,
+            "dagflow_skip_successful_target": False,
+            "_dagflow_super_node_key": super_node_key,
+        })
+    if not internal_run and _requires_fresh_full_run(
         trigger=trigger,
         schedule_id=schedule_id,
         start_node_key=start_node_key,
@@ -3601,6 +3663,10 @@ def trigger_workflow_run(
     if workflow_version:
         graph_run_config["workflow_version_id"] = workflow_version.id
     preflight_nodes, preflight_edges, _ = _load_execution_graph(db, workflow_info, graph_run_config)
+    if internal_run:
+        preflight_nodes, preflight_edges, node_keys = _internal_node_run_graph(
+            preflight_nodes, preflight_edges, super_node_key, internal_target_node_key,
+        )
     # Validate the graph actually selected for this run, including saved
     # versions. The live draft may have different nodes and parameters.
     preflight_workflow = SimpleNamespace(
@@ -3655,15 +3721,17 @@ def trigger_workflow_run(
         node_keys=node_keys,
     )
 
-    reserved_node_keys = sorted(
-        _execution_request_node_keys(
-            preflight_nodes,
-            _graph_edges_with_xcom_dependencies(preflight_nodes, preflight_edges),
-            start_node_key=start_node_key,
-            requested_node_keys=list(node_keys or []),
-            run_config=effective_run_config,
-        )
+    reserved_scope = _execution_request_node_keys(
+        preflight_nodes,
+        _graph_edges_with_xcom_dependencies(preflight_nodes, preflight_edges),
+        start_node_key=start_node_key,
+        requested_node_keys=list(node_keys or []),
+        run_config=effective_run_config,
     )
+    parent_key = effective_run_config.get("_dagflow_super_node_key")
+    if isinstance(parent_key, str) and parent_key:
+        reserved_scope.add(parent_key)
+    reserved_node_keys = sorted(reserved_scope)
     execution: Execution | None = None
     try:
         # A manual partial run initially reserves its complete dependency
@@ -4207,6 +4275,7 @@ def _execute_node_in_worker(
                 line=line,
             )
 
+        resuming_super_node = node.type == NodeType.SUPER_NODE and ne.status == ExecutionStatus.PAUSED
         transition_node_execution(
             ne,
             ExecutionStatus.RUNNING,
@@ -4247,6 +4316,7 @@ def _execute_node_in_worker(
             override_args=override_args,
             email_outcome=email_outcome,
             node_invocation_scope=node_invocation_scope,
+            resuming_super_node=resuming_super_node,
         )
 
         # ``NodeExecution.attempt`` is a durable, monotonic revision across
@@ -4255,7 +4325,10 @@ def _execute_node_in_worker(
         # attempt 1 and could make clients reject the fresh lifecycle.
         durable_attempt_base = max(0, int(ne.attempt or 1) - 1)
         local_attempt = 0
-        max_retries = node.max_retries or 0
+        # Completed children and decisions belong to this invocation. Retry
+        # policies on individual children still apply after the approval.
+        max_retries = 0 if resuming_super_node else (node.max_retries or 0)
+        paused_for_approval = False
         last_error: Optional[str] = None
         return_code: Optional[int] = None
         non_retryable_failure = False
@@ -4279,6 +4352,9 @@ def _execute_node_in_worker(
                 try:
                     return_code = execute_node(ctx, node)
                     last_error = None
+                except SuperNodeApprovalPending:
+                    paused_for_approval = True
+                    break
                 except Exception as exc:
                     return_code = -1
                     non_retryable_failure = isinstance(exc, (PythonProjectRecoveryBlocked, EmailSubmissionUncertain))
@@ -4333,6 +4409,21 @@ def _execute_node_in_worker(
             progress_stop_event.set()
             if progress_thread is not None:
                 progress_thread.join(timeout=0.2)
+
+        if paused_for_approval:
+            db.refresh(ne)
+            if ne.status == ExecutionStatus.CANCELLED:
+                return (node.node_key, ne.status, None)
+            transition_node_execution(ne, ExecutionStatus.PAUSED)
+            db.commit()
+            _log_node_runtime_event(
+                execution_id,
+                node_key=node.node_key,
+                status=ExecutionStatus.PAUSED,
+                node_run_id=int(ne.id),
+                message="Un nodo interno espera aprobación humana.",
+            )
+            return (node.node_key, ExecutionStatus.PAUSED, None)
 
         finished_at = datetime.utcnow()
         duration_seconds = _elapsed_seconds(ne.started_at, finished_at)
@@ -4537,6 +4628,49 @@ def _execute_node_in_worker(
 # --------------------------------------------------------------------------- #
 # Orchestrator
 # --------------------------------------------------------------------------- #
+def _request_human_approval(db: Session, workflow: Any, node: Any, ne: NodeExecution) -> None:
+    """Commit the request and its paused node state in the same transaction."""
+    execution_id = ne.execution_id
+    parameters = _workflow_parameters_for_execution(db, workflow, execution_id)
+    config = resolve_workflow_parameters(dict(node.config or {}), parameters)
+    if workflow.owner_id is not None:
+        config = resolve_variables(config, db=db, owner_id=workflow.owner_id, parameters=parameters)
+    if contains_xcom_reference(config):
+        config = resolve_xcom_references(config, db=db, execution_id=execution_id, workflow_id=workflow.id)
+
+    request = create_approval_request(
+        db,
+        execution_id=execution_id,
+        node=SimpleNamespace(node_key=node.node_key, name=node.name, config=config),
+    )
+    now = datetime.utcnow()
+    if ne.status != ExecutionStatus.RUNNING:
+        transition_node_execution(ne, ExecutionStatus.RUNNING, now=now)
+    transition_node_execution(
+        ne,
+        ExecutionStatus.PAUSED,
+        progress_percent=50,
+        error_message=None,
+        finished_at=None,
+        now=now,
+    )
+    db.add(ExecutionLog(
+        execution_id=execution_id,
+        node_key=node.node_key,
+        stream="system",
+        line=f"[dagflow] Aprobación humana solicitada (request #{request.id}).",
+    ))
+    db.commit()
+    _log_node_runtime_event(
+        execution_id,
+        node_key=node.node_key,
+        status=ExecutionStatus.PAUSED,
+        node_run_id=int(ne.id),
+        progress_percent=50,
+        message="Esperando aprobación humana.",
+    )
+
+
 def _run_execution(
     db: Session,
     execution_id: int,
@@ -4548,10 +4682,12 @@ def _run_execution(
     execution = db.get(Execution, execution_id)
     if not execution:
         return
-    resuming_human_approval = (
-        execution.status == ExecutionStatus.PAUSED
-        or _config_bool((execution.run_config or {}).get("dagflow_resume_human_approval"), False)
-    )
+    dispatch_config = dict(execution.run_config or {})
+    resume_from_queue = _config_bool(dispatch_config.get(_RESUME_HUMAN_APPROVAL_KEY), False)
+    resuming_human_approval = execution.status == ExecutionStatus.PAUSED or resume_from_queue
+    if _RESUME_HUMAN_APPROVAL_KEY in dispatch_config:
+        dispatch_config.pop(_RESUME_HUMAN_APPROVAL_KEY)
+        execution.run_config = dispatch_config
 
     def _release_reserved_locks() -> None:
         release_workflow_node_instance_lock(db, execution_id=execution_id)
@@ -4627,6 +4763,13 @@ def _run_execution(
         db.commit()
         _release_reserved_locks()
         return
+    resumed_node_status = {
+        key: status
+        for key, status in db.execute(
+            select(NodeExecution.node_key, NodeExecution.status)
+            .where(NodeExecution.execution_id == execution_id)
+        ).all()
+    } if resuming_human_approval else {}
     original_node_count = len(nodes)
     edges = _graph_edges_with_xcom_dependencies(nodes, edges)
     if workflow_version:
@@ -4683,7 +4826,8 @@ def _run_execution(
     )
     if fresh_full_run:
         disable_etl_cache_reuse = True
-        sys_log("[dagflow] Fresh full run: all nodes start pending and historical cache reuse is disabled.")
+        if not resuming_human_approval:
+            sys_log("[dagflow] Fresh full run: all nodes start pending and historical cache reuse is disabled.")
     frozen_upstream_node_keys: Set[str] = set()
     required_artifact_rerun_node_keys: Set[str] = set()
     graph_node_by_key = {node.node_key: node for node in nodes}
@@ -4796,7 +4940,11 @@ def _run_execution(
         if fresh_full_run
         else _config_bool(run_config.get("dagflow_freeze_successful_upstream"), True)
     )
-    if (
+    if resuming_human_approval:
+        # The first dispatch already planned the scope and copied any reused
+        # results. Include those rows and keep their outputs pinned to this run.
+        allowed = node_keys & resumed_node_status.keys()
+    elif (
         (execution_kind == "manual" or source_pinned_recovery)
         and freeze_successful_upstream
         and not force_rerun_successful
@@ -4868,7 +5016,7 @@ def _run_execution(
                     for node_key in sorted(frozen_upstream_node_keys)
                 )
             )
-    if source_pinned_recovery:
+    if source_pinned_recovery and not resuming_human_approval:
         missing_reuse_node_keys = required_reuse_node_keys - frozen_upstream_node_keys
         if missing_reuse_node_keys:
             message = (
@@ -4890,6 +5038,7 @@ def _run_execution(
         set(freeze_candidate_node_keys) - frozen_upstream_node_keys
         if (
             not source_pinned_recovery
+            and not resuming_human_approval
             and execution_kind == "manual"
             and freeze_successful_upstream
             and not force_rerun_successful
@@ -4915,11 +5064,19 @@ def _run_execution(
                 f"[dagflow] Incremental manual run scope: {len(nodes)}/{original_node_count} node(s) need execution"
             )
 
+    scheduled_keys = {
+        node.node_key
+        for node in nodes
+        if resumed_node_status.get(node.node_key) not in NODE_TERMINAL_STATUSES
+    }
+    super_node_key = run_config.get("_dagflow_super_node_key")
+    if isinstance(super_node_key, str) and super_node_key:
+        scheduled_keys.add(super_node_key)
     try:
         ensure_workflow_node_locks_for_execution(
             db,
             workflow_id=workflow.id,
-            node_keys=sorted({node.node_key for node in nodes}),
+            node_keys=sorted(scheduled_keys),
             execution_id=execution_id,
             trigger=execution.trigger,
             run_id=execution.run_id or f"execution-{execution_id}",
@@ -5136,12 +5293,14 @@ def _run_execution(
     pending: Set[str] = {
         node.node_key
         for node in scheduler_nodes
-        if not resuming_human_approval
-        or current_node_executions.get(node.node_key) is None
-        or current_node_executions[node.node_key].status
-        not in (NODE_TERMINAL_STATUSES | {ExecutionStatus.PAUSED})
+        if node.node_key not in parent_status
+        and (
+            resumed_node_status.get(node.node_key) != ExecutionStatus.PAUSED
+            or node.type == NodeType.SUPER_NODE
+        )
     }
     futures: Dict[Future, Node] = {}
+    suspended_super_node = False
     approval_node_keys = {
         node.node_key
         for node in scheduler_nodes
@@ -5330,71 +5489,7 @@ def _run_execution(
                             )
                             submitted_or_skipped = True
                             continue
-                        approval_config = resolve_workflow_parameters(
-                            dict(node.config or {}),
-                            _workflow_parameters_for_execution(db, workflow, execution_id),
-                        )
-                        if workflow.owner_id is not None:
-                            approval_config = resolve_variables(
-                                approval_config,
-                                db=db,
-                                owner_id=workflow.owner_id,
-                                parameters=_workflow_parameters_for_execution(db, workflow, execution_id),
-                            )
-                        if contains_xcom_reference(approval_config):
-                            approval_config = resolve_xcom_references(
-                                approval_config,
-                                db=db,
-                                execution_id=execution_id,
-                                workflow_id=workflow.id,
-                            )
-                        approval_node = SimpleNamespace(
-                            node_key=node.node_key,
-                            name=node.name,
-                            config=approval_config,
-                        )
-                        request = create_approval_request(
-                            db,
-                            execution_id=execution_id,
-                            node=approval_node,
-                        )
-                        now = datetime.utcnow()
-                        if ne.status != ExecutionStatus.RUNNING:
-                            transition_node_execution(
-                                ne,
-                                ExecutionStatus.RUNNING,
-                                allow_same=True,
-                                started_at=ne.started_at or now,
-                                now=now,
-                            )
-                        transition_node_execution(
-                            ne,
-                            ExecutionStatus.PAUSED,
-                            progress_percent=50,
-                            error_message=None,
-                            finished_at=None,
-                            now=now,
-                        )
-                        db.add(
-                            ExecutionLog(
-                                execution_id=execution_id,
-                                node_key=node.node_key,
-                                stream="system",
-                                line=(
-                                    f"[dagflow] Aprobación humana solicitada (request #{request.id}). "
-                                    "La rama queda en espera sin ocupar un worker."
-                                ),
-                            )
-                        )
-                        db.commit()
-                        _log_node_runtime_event(
-                            execution_id,
-                            node_key=node.node_key,
-                            status=ExecutionStatus.PAUSED,
-                            node_run_id=int(ne.id),
-                            progress_percent=50,
-                            message="Esperando aprobación humana.",
-                        )
+                        _request_human_approval(db, workflow, node, ne)
                         submitted_or_skipped = True
                         continue
                     region = loop_region_by_start.get(node.node_key)
@@ -5439,6 +5534,7 @@ def _run_execution(
                         continue
                     if (
                         not disable_etl_cache_reuse
+                        and not resuming_human_approval
                         and node.node_key not in forced_node_keys
                         and ne
                         and _safe_reuse_etl_cache_if_available(
@@ -5461,7 +5557,8 @@ def _run_execution(
                         override_args,
                         cancel_event,
                     )
-                    if ne:
+                    continuing_node = ne is not None and ne.status == ExecutionStatus.PAUSED
+                    if ne and not continuing_node:
                         ne.queued_at = datetime.utcnow()
                     db.add(
                         ExecutionLog(
@@ -5472,13 +5569,14 @@ def _run_execution(
                         )
                     )
                     db.commit()
-                    _log_node_runtime_event(
-                        execution_id,
-                        node_key=node.node_key,
-                        status=ExecutionStatus.PENDING,
-                        node_run_id=int(ne.id) if ne else None,
-                        progress_percent=0,
-                    )
+                    if not continuing_node:
+                        _log_node_runtime_event(
+                            execution_id,
+                            node_key=node.node_key,
+                            status=ExecutionStatus.PENDING,
+                            node_run_id=int(ne.id) if ne else None,
+                            progress_percent=0,
+                        )
                     email_kwargs = {}
                     if coerce_node_type(node.type) == NodeType.SEND_EMAIL and uses_result_messages(node.config or {}):
                         email_kwargs["email_outcome"] = email_result_for_node(
@@ -5498,7 +5596,7 @@ def _run_execution(
                         .where(ApprovalRequest.status == APPROVAL_PENDING)
                         .limit(1)
                     )
-                    if pending_approval is not None:
+                    if suspended_super_node or pending_approval is not None:
                         break
                     unresolved = ", ".join(
                         node_by_key[key].name
@@ -5538,6 +5636,9 @@ def _run_execution(
                         key,
                     )
                 db.expire_all()
+                if status == ExecutionStatus.PAUSED:
+                    suspended_super_node = True
+                    continue
                 _commit_worker_terminal_state(node, key, status, _err)
                 _record_worker_result(node, key, status, _err)
 
@@ -5550,7 +5651,9 @@ def _run_execution(
         .where(ApprovalRequest.status == APPROVAL_PENDING)
         .limit(1)
     )
-    if pending_approval is not None and not cancel_event.is_set():
+    # A decision can arrive while other workers are still draining. Persist
+    # the pause even then, so the coordinator can dispatch the suspended group.
+    if (suspended_super_node or pending_approval is not None) and not cancel_event.is_set():
         transition_execution(
             execution,
             ExecutionStatus.PAUSED,

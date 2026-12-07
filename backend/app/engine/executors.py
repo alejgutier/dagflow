@@ -94,7 +94,14 @@ from ..services.corporate_identity import (
     parse_email_recipients,
 )
 from .sensor_contract import normalize_sensor_output_mode
-from .execution_state import reset_node_execution_attempt, transition_node_execution, update_node_execution_progress
+from .super_nodes import super_node_children, super_node_edges
+from .execution_events import encode_node_event
+from .execution_state import (
+    NODE_TERMINAL_STATUSES,
+    reset_node_execution_attempt,
+    transition_node_execution,
+    update_node_execution_progress,
+)
 from ..services.etl_cache import safe_cache_part
 from ..services.variable_resolver import (
     contains_variable_reference,
@@ -163,8 +170,12 @@ from .etl import (
 
 LogFn = Callable[[str, str], None]
 CANCELLED_RETURN_CODE = 130
-ATLAS_GENERATOR_MIN_VERSION = "1.2.0"
+ATLAS_GENERATOR_MIN_VERSION = "1.2.1"
 ATLAS_GENERATOR_PACKAGE_SPEC = f"atlas-generator=={ATLAS_GENERATOR_MIN_VERSION}"
+
+
+class SuperNodeApprovalPending(Exception):
+    """Return control to the workflow scheduler while a gate is unresolved."""
 
 
 @dataclass
@@ -181,6 +192,7 @@ class ExecutionContext:
     # only retries of the same invocation, never that durable UI counter.
     node_retry_attempt: int = 1
     node_invocation_scope: str = ""
+    resuming_super_node: bool = False
 
 
 def _workflow_runtime_context(ctx: ExecutionContext) -> SimpleNamespace | None:
@@ -1677,43 +1689,6 @@ def _execute_branch(ctx: ExecutionContext, node: Node) -> int:
     return 1
 
 
-def _super_node_child_from_payload(payload: Mapping[str, Any], parent: Node, ordinal: int) -> SimpleNamespace:
-    node_key = str(payload.get("node_key") or payload.get("id") or f"{parent.node_key}__child_{ordinal + 1}")
-    return SimpleNamespace(
-        id=-(ordinal + 1),
-        workflow_id=parent.workflow_id,
-        node_key=node_key,
-        name=str(payload.get("name") or node_key),
-        type=coerce_node_type(payload.get("type")),
-        config=dict(payload.get("config") or {}),
-        position_x=float(payload.get("position_x") or 0.0),
-        position_y=float(payload.get("position_y") or 0.0),
-        max_retries=int(payload.get("max_retries") or 0),
-        retry_delay_seconds=int(payload.get("retry_delay_seconds") or 0),
-        retry_backoff_multiplier=float(payload.get("retry_backoff_multiplier") or 1.0),
-        retry_max_delay_seconds=int(payload.get("retry_max_delay_seconds") or 0),
-        retry_jitter_seconds=int(payload.get("retry_jitter_seconds") or 0),
-        pool_id=payload.get("pool_id"),
-        pool_slots=int(payload.get("pool_slots") or 1),
-        queue_id=payload.get("queue_id"),
-        timeout_seconds=int(payload.get("timeout_seconds") or 0),
-        sla_seconds=int(payload.get("sla_seconds") or 0),
-        deadline_seconds=int(payload.get("deadline_seconds") or 0),
-        description=payload.get("description"),
-    )
-
-
-def _super_node_edge_from_payload(payload: Mapping[str, Any], parent: Node, ordinal: int) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=-(ordinal + 1),
-        workflow_id=parent.workflow_id,
-        source_node_key=str(payload.get("source_node_key") or payload.get("source") or ""),
-        target_node_key=str(payload.get("target_node_key") or payload.get("target") or ""),
-        condition=str(payload.get("condition") or "on_success"),
-        label=payload.get("label"),
-    )
-
-
 def _super_node_edges_with_xcom_dependencies(
     parent: Node,
     children: list[SimpleNamespace],
@@ -1766,12 +1741,7 @@ def _create_super_node_child_executions(
             else None
         )
         if existing is not None:
-            if existing.status in {
-                ExecutionStatus.SUCCESS,
-                ExecutionStatus.FAILED,
-                ExecutionStatus.CANCELLED,
-                ExecutionStatus.SKIPPED,
-            }:
+            if not getattr(ctx, "resuming_super_node", False) and existing.status in NODE_TERMINAL_STATUSES:
                 reset_node_execution_attempt(existing)
             existing.node_name = child.name
             rows[child.node_key] = existing
@@ -1834,6 +1804,23 @@ def _mark_super_node_child_execution(
     transition_node_execution(row, status, **transition_kwargs)
     db = getattr(ctx, "db", None)
     if db is not None:
+        timestamp = now.isoformat()
+        db.add(ExecutionLog(
+            execution_id=ctx.execution_id,
+            node_key=node_key,
+            stream="system",
+            line=encode_node_event({
+                "execution_id": ctx.execution_id,
+                "node_key": node_key,
+                "node_run_id": row.id,
+                "status": status.value,
+                "event_timestamp": timestamp,
+                "updated_at": timestamp,
+                "progress_percent": row.progress_percent,
+                "return_code": return_code,
+                "message": sanitize_log_line(error_message) if error_message else None,
+            }),
+        ))
         db.commit()
 
 
@@ -1852,8 +1839,9 @@ def _write_super_node_child_log(
     line: str,
 ) -> None:
     db = getattr(ctx, "db", None)
+    fallback_log = getattr(ctx, "_super_node_fallback_log", None) or ctx.log
     if db is None:
-        ctx.log(stream, line)
+        fallback_log(stream, line)
         return
     try:
         db.add(
@@ -1867,11 +1855,7 @@ def _write_super_node_child_log(
         db.commit()
     except Exception:
         db.rollback()
-        fallback_log = getattr(ctx, "_super_node_fallback_log", None)
-        if callable(fallback_log):
-            fallback_log(stream, line)
-        else:
-            ctx.log(stream, line)
+        fallback_log(stream, line)
 
 
 def _record_super_node_xcom(
@@ -1944,22 +1928,8 @@ def _super_node_child_log(
 
 def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
-    raw_nodes = config.get("internal_nodes")
-    raw_edges = config.get("internal_edges")
-    if not isinstance(raw_nodes, list) or not raw_nodes:
-        ctx.log("system", "[dagflow] Super nodo sin flujo interno guardado.")
-        return 0
-    children = [
-        _super_node_child_from_payload(payload, node, index)
-        for index, payload in enumerate(raw_nodes)
-        if isinstance(payload, Mapping)
-    ]
-    edges = [
-        _super_node_edge_from_payload(payload, node, index)
-        for index, payload in enumerate(raw_edges if isinstance(raw_edges, list) else [])
-        if isinstance(payload, Mapping)
-    ]
-    edges = _super_node_edges_with_xcom_dependencies(node, children, edges)
+    children = super_node_children(node)
+    edges = _super_node_edges_with_xcom_dependencies(node, children, super_node_edges(node))
     if not children:
         ctx.log("system", "[dagflow] Super nodo sin nodos internos válidos.")
         return 0
@@ -1983,7 +1953,6 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
     parent_return_codes: dict[str, int | None] = {}
     parent_node_types = {child.node_key: child.type for child in order}
     parent_node_configs = {child.node_key: dict(child.config or {}) for child in order}
-    parent_passthrough_xcom: dict[str, Any] = {}
     child_xcom: dict[str, dict[str, Any]] = {}
     any_failure = False
     order_index = {child.node_key: index for index, child in enumerate(order)}
@@ -1997,6 +1966,43 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
         }
         for child in order
     }
+
+    def record_result(key: str, status: ExecutionStatus, return_code: int | None, error: str | None) -> None:
+        nonlocal any_failure
+        parent_status[key] = (
+            ExecutionStatus.SUCCESS
+            if status == ExecutionStatus.SKIPPED and return_code == SENSOR_DISABLED_RETURN_CODE
+            else status
+        )
+        parent_return_codes[key] = return_code
+        kind = coerce_node_type(child_by_key[key].type)
+        if status == ExecutionStatus.FAILED and not (kind == NodeType.HUMAN_APPROVAL and not error) and not (
+            kind == NodeType.BRANCH and return_code == 1 and not error
+        ):
+            any_failure = True
+
+    if getattr(ctx, "resuming_super_node", False):
+        # Terminal children are the checkpoint for the suspended invocation.
+        # The human decision is already stored on the approval child and in XCom.
+        xcom_sources: dict[str, str] = {}
+        for key in child_by_key:
+            region = regions_by_start.get(key)
+            row = child_execution_rows[key]
+            if row.status in NODE_TERMINAL_STATUSES:
+                record_result(key, row.status, row.return_code, row.error_message)
+                if row.status != ExecutionStatus.SKIPPED:
+                    xcom_sources[region.end_key if region else key] = key
+        if xcom_sources:
+            # The checkpoint is already committed. Avoid taking SQLite's
+            # write lock through autoflush before dispatching child workers.
+            with ctx.db.no_autoflush:
+                for xcom in ctx.db.scalars(
+                    select(NodeXCom)
+                    .where(NodeXCom.execution_id == ctx.execution_id)
+                    .where(NodeXCom.node_key.in_(xcom_sources))
+                    .where(NodeXCom.key != "quality_progress")
+                ).all():
+                    child_xcom.setdefault(xcom_sources[xcom.node_key], {})[xcom.key] = xcom.value
 
     # Every concurrent child owns a SQLAlchemy session. Sharing the super
     # node's session across worker threads can corrupt ORM state even when the
@@ -2026,7 +2032,9 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
         f"[dagflow] Super nodo '{node.name}': paralelismo interno max_workers={max_workers}.",
     )
 
-    def run_child(child: SimpleNamespace, email_outcome: str | None = None) -> tuple[str, ExecutionStatus, int, str | None, dict[str, Any]]:
+    def run_child(child: SimpleNamespace, email_outcome: str | None = None) -> tuple[
+        str, ExecutionStatus, int | None, str | None, dict[str, Any], Exception | None,
+    ]:
         worker_db = child_session_factory() if child_session_factory is not None else parent_db
         owns_db = child_session_factory is not None
         local_xcom: dict[str, Any] = {}
@@ -2040,6 +2048,11 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 worker_rows = {child.node_key: row} if row is not None else {}
             else:
                 worker_rows = child_execution_rows
+            kind = coerce_node_type(child.type)
+            row = worker_rows.get(child.node_key)
+            resuming_child = (
+                kind == NodeType.SUPER_NODE and row is not None and row.status == ExecutionStatus.PAUSED
+            )
             worker_ctx = ExecutionContext(
                 db=worker_db,
                 workflow_id=ctx.workflow_id,
@@ -2057,6 +2070,7 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 email_outcome=email_outcome,
                 node_retry_attempt=getattr(ctx, "node_retry_attempt", 1),
                 node_invocation_scope=getattr(ctx, "node_invocation_scope", ""),
+                resuming_super_node=resuming_child,
             )
             # Avoid recursively re-entering the child DB logger if that
             # session fails while persisting a log line.
@@ -2067,6 +2081,13 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 child.node_key,
                 ExecutionStatus.RUNNING,
             )
+            if kind == NodeType.HUMAN_APPROVAL:
+                workflow = runner_module._load_workflow_runtime_info(worker_db, ctx.workflow_id)
+                if row is None or workflow is None:
+                    raise RuntimeError("No se pudo registrar la aprobación del nodo interno.")
+                runner_module._request_human_approval(worker_db, workflow, child, row)
+                return child.node_key, ExecutionStatus.PAUSED, None, None, {}, None
+
             region = regions_by_start.get(child.node_key)
             if region is not None:
                 workflow = runner_module._load_workflow_runtime_info(worker_db, ctx.workflow_id)
@@ -2116,31 +2137,61 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 ).all():
                     local_xcom[xcom.key] = xcom.value
                 return_code = 0 if region_status == ExecutionStatus.SUCCESS else 130 if region_status == ExecutionStatus.CANCELLED else 1
-                return child.node_key, region_status, return_code, None, local_xcom
+                return child.node_key, region_status, return_code, None, local_xcom, None
 
+            sensor_decisions = {SENSOR_WAITING_RETURN_CODE, SENSOR_NO_OUTPUT_RETURN_CODE,
+                                SENSOR_DISABLED_RETURN_CODE, SENSOR_BOTH_RETURN_CODE}
+            attempt_base = max(0, int(row.attempt or 1) - 1) if row is not None else 0
+            max_attempts = 1 if resuming_child else max(0, child.max_retries) + 1
+            return_code = CANCELLED_RETURN_CODE
             execution_error: str | None = None
-            try:
-                return_code = execute_node(worker_ctx, child)
-            except Exception as exc:
-                return_code = -1
-                execution_error = f"{type(exc).__name__}: {exc}"
-                _write_super_node_child_log(
-                    worker_ctx,
-                    child.node_key,
-                    "stderr",
-                    f"[dagflow] Super nodo '{node.name}': {execution_error}",
-                )
+            blocked_retry: Exception | None = None
+            for attempt in range(1, max_attempts + 1):
+                if worker_ctx.cancel_event.is_set():
+                    break
+                worker_ctx.node_retry_attempt = max(attempt, getattr(ctx, "node_retry_attempt", 1))
+                if row is not None:
+                    row.attempt = attempt_base + attempt
+                    worker_db.commit()
+                try:
+                    return_code = execute_node(worker_ctx, child)
+                    execution_error = None
+                except SuperNodeApprovalPending:
+                    if row is not None:
+                        worker_db.refresh(row)
+                    if row is not None and row.status == ExecutionStatus.CANCELLED:
+                        return child.node_key, row.status, CANCELLED_RETURN_CODE, None, {}, None
+                    _mark_super_node_child_execution(worker_ctx, worker_rows, child.node_key, ExecutionStatus.PAUSED)
+                    return child.node_key, ExecutionStatus.PAUSED, None, None, {}, None
+                except Exception as exc:
+                    return_code = -1
+                    execution_error = f"{type(exc).__name__}: {exc}"
+                    if isinstance(exc, (PythonProjectRecoveryBlocked, EmailSubmissionUncertain)):
+                        blocked_retry = exc
+                    _write_super_node_child_log(worker_ctx, child.node_key, "stderr", f"[dagflow] {execution_error}")
 
-            if return_code in {0, SENSOR_BOTH_RETURN_CODE}:
+                if (return_code in {0, CANCELLED_RETURN_CODE} or blocked_retry is not None
+                        or (kind == NodeType.BRANCH and return_code == 1 and execution_error is None)
+                        or (kind == NodeType.SENSOR and return_code in sensor_decisions and execution_error is None)
+                        or attempt == max_attempts or worker_ctx.cancel_event.is_set()):
+                    break
+                delay = runner_module._retry_delay_seconds(child, attempt)
+                _write_super_node_child_log(worker_ctx, child.node_key, "system",
+                                           f"[dagflow] Reintento {attempt + 1}/{max_attempts} en {delay:.1f}s.")
+                if runner_module._wait_for_retry(worker_ctx.cancel_event, delay):
+                    break
+
+            if return_code == 0 or (kind == NodeType.SENSOR and return_code == SENSOR_BOTH_RETURN_CODE):
                 status = ExecutionStatus.SUCCESS
-            elif coerce_node_type(child.type) == NodeType.SENSOR and return_code in {
-                SENSOR_WAITING_RETURN_CODE,
-                SENSOR_NO_OUTPUT_RETURN_CODE,
-                SENSOR_DISABLED_RETURN_CODE,
-            }:
+            elif kind == NodeType.SENSOR and return_code in sensor_decisions:
                 status = ExecutionStatus.SKIPPED
+            elif return_code == CANCELLED_RETURN_CODE or worker_ctx.cancel_event.is_set():
+                status = ExecutionStatus.CANCELLED
+                return_code = CANCELLED_RETURN_CODE
             else:
                 status = ExecutionStatus.FAILED
+                if not (kind == NodeType.BRANCH and return_code == 1) and not execution_error:
+                    execution_error = f"Node failed with return code {return_code}."
             _mark_super_node_child_execution(
                 worker_ctx,
                 worker_rows,
@@ -2149,20 +2200,31 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                 return_code=return_code,
                 error_message=execution_error,
             )
-            return child.node_key, status, return_code, execution_error, local_xcom
+            if kind == NodeType.SUPER_NODE and status == ExecutionStatus.SUCCESS and worker_db is not None:
+                # Super nodes persist their passthrough outputs locally rather
+                # than printing them. Collect those outputs for the outer group.
+                for xcom in worker_db.scalars(
+                    select(NodeXCom)
+                    .where(NodeXCom.execution_id == ctx.execution_id)
+                    .where(NodeXCom.node_key == child.node_key)
+                ).all():
+                    local_xcom[xcom.key] = xcom.value
+            return child.node_key, status, return_code, execution_error, local_xcom, blocked_retry
         finally:
             if owns_db:
                 worker_db.close()
 
-    pending = {child.node_key for child in order}
+    pending = set(child_by_key) - parent_status.keys()
+    paused_for_approval = False
     futures: dict[Future, SimpleNamespace] = {}
     cancelled = False
+    blocked_group_retry: Exception | None = None
     with ThreadPoolExecutor(
         max_workers=max_workers,
         thread_name_prefix=f"dagflow-super-{node.node_key}",
     ) as pool:
         while pending or futures:
-            if getattr(ctx.cancel_event, "is_set", lambda: False)():
+            if cancelled or ctx.cancel_event.is_set():
                 cancelled = True
                 for key in sorted(pending, key=lambda item: order_index[item]):
                     child = child_by_key[key]
@@ -2227,6 +2289,8 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
 
             if not futures:
                 if pending and not made_progress:
+                    if paused_for_approval:
+                        break
                     unresolved = ", ".join(sorted(pending, key=lambda item: order_index[item]))
                     raise RuntimeError(
                         f"Super nodo '{node.name}' tiene dependencias internas sin resolver: {unresolved}"
@@ -2241,8 +2305,11 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
             for future in done:
                 child = futures.pop(future)
                 try:
-                    key, status, return_code, execution_error, local_xcom = future.result()
+                    key, status, return_code, execution_error, local_xcom, blocked_retry = future.result()
+                    blocked_group_retry = blocked_group_retry or blocked_retry
                 except Exception as exc:
+                    if child_session_factory is not None:
+                        parent_db.expire_all()
                     key = child.node_key
                     status = ExecutionStatus.FAILED
                     return_code = -1
@@ -2256,12 +2323,15 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                         return_code=return_code,
                         error_message=execution_error,
                     )
-                parent_status[key] = status
-                parent_return_codes[key] = return_code
+                if status == ExecutionStatus.PAUSED:
+                    paused_for_approval = True
+                    continue
+                record_result(key, status, return_code, execution_error)
                 child_xcom[key] = local_xcom
                 if status == ExecutionStatus.SUCCESS:
                     ctx.log("system", f"[dagflow] Super nodo '{node.name}' <<< {child.name} OK")
-                elif coerce_node_type(child.type) == NodeType.BRANCH:
+                elif (coerce_node_type(child.type) == NodeType.BRANCH and status == ExecutionStatus.FAILED
+                      and return_code == 1 and execution_error is None):
                     ctx.log(
                         "system",
                         f"[dagflow] Super nodo '{node.name}': branch '{child.name}' evaluó FALSE.",
@@ -2271,23 +2341,27 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
                         "system",
                         f"[dagflow] Super nodo '{node.name}': sensor '{child.name}' terminó con rc={return_code}.",
                     )
+                elif status == ExecutionStatus.CANCELLED:
+                    cancelled = True
                 else:
-                    any_failure = True
                     ctx.log(
                         "stderr",
                         f"[dagflow] Super nodo '{node.name}' <<< {child.name} FAILED (rc={return_code}): "
                         f"{execution_error or 'sin detalle adicional'}",
                     )
 
-    # Preserve the previous deterministic passthrough rule: when two children
-    # publish the same key, the last one in topological order wins, regardless
-    # of which parallel branch happened to finish first.
+    if cancelled or ctx.cancel_event.is_set():
+        ctx.log("system", f"[dagflow] Super nodo '{node.name}' cancelado.")
+        return CANCELLED_RETURN_CODE
+    if paused_for_approval:
+        raise SuperNodeApprovalPending()
+    if blocked_group_retry is not None:
+        raise blocked_group_retry
+
+    # The last child in topological order wins when parallel children share an output key.
+    parent_passthrough_xcom: dict[str, Any] = {}
     for child in order:
         parent_passthrough_xcom.update(child_xcom.get(child.node_key, {}))
-
-    if cancelled:
-        ctx.log("system", f"[dagflow] Super nodo '{node.name}' cancelado.")
-        return 130
 
     for output_key, output_value in parent_passthrough_xcom.items():
         _record_super_node_xcom(ctx, node.node_key, output_key, output_value)

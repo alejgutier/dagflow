@@ -23,6 +23,7 @@ from ..config import settings
 from ..database import get_db
 from ..auth import get_current_user
 from ..engine.csv_options import csv_read_options
+from ..engine.super_nodes import iter_workflow_nodes
 from ..engine.etl import (
     diagnose_model_scoring,
     etl_config_hash,
@@ -694,7 +695,7 @@ def _etl_state_payload(
 
     etl_nodes = [
         node
-        for node in workflow.nodes
+        for node in iter_workflow_nodes(workflow.nodes)
         if node_type_value(node.type).startswith("etl_")
         or node_type_value(node.type) in {NodeType.QUERY_LZ.value, NodeType.TABLE_INGESTION_STATS.value, NodeType.DATA_QUALITY_LZ.value}
     ]

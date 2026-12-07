@@ -14,7 +14,9 @@ from ..engine.execution_events import NODE_EVENT_LOG_PREFIX, parse_node_event_li
 from ..engine.graph import should_node_run
 from ..engine.sensor_contract import SENSOR_DISABLED_RETURN_CODE, SENSOR_NO_OUTPUT_RETURN_CODE, SENSOR_WAITING_RETURN_CODE
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus
-from ..schemas.execution import ExecutionCanvasEdgeRead, ExecutionCanvasNodeRead, ExecutionCanvasRead, NodeExecutionRead
+from ..schemas.execution import (
+    ExecutionCanvasEdgeRead, ExecutionCanvasGraphRead, ExecutionCanvasNodeRead, ExecutionCanvasRead, NodeExecutionRead,
+)
 from ..schemas.workflow import EdgeIn, GraphPayload, NodeIn
 from .execution_diagnostics import failure_advice, recorded_execution_graph
 from .runtime_security import sanitize_log_line
@@ -71,8 +73,9 @@ def _recover_logged_runs(
             repeated.add(node_key)
         message = event.get("message")
         node = nodes[node_key]
-        return_code = None
-        if node.type == "branch":
+        code = event.get("return_code")
+        return_code = code if type(code) is int else None
+        if node.type == "branch" and return_code is None:
             # The worker supplies an error message for genuine branch failures.
             if status == ExecutionStatus.SUCCESS:
                 return_code = 0
@@ -164,7 +167,6 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
             graph_source = "unavailable"
 
     runs = {row.node_key: row for row in sorted(node_rows, key=lambda row: row.id)}
-    repeated: set[str] = set()
     if graph is None or not graph.nodes:
         graph_source = "unavailable"
         # Keep historic diagnostics available even when the saved wiring is missing.
@@ -173,18 +175,53 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
                    position_y=(index // 4) * 160)
             for index, (key, row) in enumerate(runs.items())
         ]
-        edges = []
-    else:
-        nodes = graph.nodes
-        edges = graph.edges
-        missing = {node.node_key: node for node in nodes if node.node_key not in runs}
-        if missing and execution.status in _TERMINAL:
-            recovered, repeated = _recover_logged_runs(db, execution.id, missing)
-            runs.update(recovered)
+        graph = GraphPayload(nodes=nodes, edges=[])
+
+    internal_graphs: dict[str, GraphPayload] = {}
+    missing: dict[str, NodeIn] = {}
+    pending = list(graph.nodes)
+    while pending:
+        node = pending.pop()
+        if node.node_key not in runs:
+            missing[node.node_key] = node
+        if node.type != "super_node" or node.node_key in internal_graphs:
+            continue
+        try:
+            internal = GraphPayload.model_validate({
+                "nodes": node.config.get("internal_nodes") or [],
+                "edges": node.config.get("internal_edges") or [],
+            })
+        except ValidationError:
+            continue
+        if internal.nodes:
+            internal_graphs[node.node_key] = internal
+            pending.extend(internal.nodes)
+
+    repeated: set[str] = set()
+    if missing and execution.status in _TERMINAL:
+        recovered, repeated = _recover_logged_runs(db, execution.id, missing)
+        runs.update(recovered)
 
     approvals = {request.node_key: request.status for request in execution.approval_requests}
+    canvas_graph = _canvas_graph(graph, internal_graphs, runs, approvals, repeated, set())
+    return ExecutionCanvasRead(
+        id=execution.id, workflow_id=execution.workflow_id, status=execution.status,
+        created_at=execution.created_at, started_at=execution.started_at, finished_at=execution.finished_at,
+        error_message=sanitize_log_line(execution.error_message)[:4000] if execution.error_message else None,
+        graph_source=graph_source, nodes=canvas_graph.nodes, edges=canvas_graph.edges,
+    )
+
+
+def _canvas_graph(
+    graph: GraphPayload,
+    internal_graphs: dict[str, GraphPayload],
+    runs: dict[str, NodeExecutionRead],
+    approvals: dict[str, str],
+    repeated: set[str],
+    ancestors: set[str],
+) -> ExecutionCanvasGraphRead:
     canvas_nodes = []
-    for node in nodes:
+    for node in graph.nodes:
         row = runs.get(node.node_key)
         decision = None
         failure = None
@@ -201,24 +238,29 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
             if row.status == ExecutionStatus.FAILED and decision not in {"false", "rejected"}:
                 category, action = failure_advice(row.error_message or "")
                 failure = {"category": category, "action": action}
+        internal = internal_graphs.get(node.node_key) if node.type == "super_node" else None
+        internal_graph = (
+            _canvas_graph(internal, internal_graphs, runs, approvals, repeated, ancestors | {node.node_key})
+            if internal is not None and node.node_key not in ancestors else None
+        )
         canvas_nodes.append(ExecutionCanvasNodeRead(
             node_key=node.node_key, name=node.name, type=node.type or None,
             position_x=node.position_x, position_y=node.position_y,
-            run=row, decision=decision, failure=failure,
+            run=row, decision=decision, failure=failure, internal_graph=internal_graph,
         ))
 
-    by_key = {node.node_key: node for node in nodes}
+    by_key = {node.node_key: node for node in graph.nodes}
     types = {key: node.type for key, node in by_key.items()}
     configs = {key: node.config for key, node in by_key.items()}
     statuses = {
         key: ExecutionStatus.SUCCESS
         if types.get(key) == "sensor" and row.return_code == SENSOR_DISABLED_RETURN_CODE
         else row.status
-        for key, row in runs.items()
+        for key in by_key if (row := runs.get(key)) is not None
     }
-    return_codes = {key: row.return_code for key, row in runs.items()}
+    return_codes = {key: runs[key].return_code for key in statuses}
     valid_edges = [
-        edge for edge in edges
+        edge for edge in graph.edges
         if edge.condition in _ROUTE_CONDITIONS and edge.source_node_key in by_key and edge.target_node_key in by_key
     ]
     incoming: dict[str, list[EdgeIn]] = defaultdict(list)
@@ -234,9 +276,4 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
         )
         for edge in valid_edges
     ]
-    return ExecutionCanvasRead(
-        id=execution.id, workflow_id=execution.workflow_id, status=execution.status,
-        created_at=execution.created_at, started_at=execution.started_at, finished_at=execution.finished_at,
-        error_message=sanitize_log_line(execution.error_message)[:4000] if execution.error_message else None,
-        graph_source=graph_source, nodes=canvas_nodes, edges=canvas_edges,
-    )
+    return ExecutionCanvasGraphRead(nodes=canvas_nodes, edges=canvas_edges)

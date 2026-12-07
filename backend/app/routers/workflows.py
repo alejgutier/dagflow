@@ -18,6 +18,7 @@ from ..crud import workflow_versions as crud_versions
 from ..database import get_db
 from ..engine.sensor_watcher import sensor_watcher_manager
 from ..engine.graph import topological_order
+from ..engine.super_nodes import iter_workflow_nodes, super_node_children, super_node_edges
 from ..engine.graph_validation import is_configuration_issue, validate_graph_payload
 from ..engine import dispatch_embedded_execution, model_scoring_runtime, trigger_workflow_run
 from ..engine.live_handoff import prepare_execution_stream_handoff
@@ -97,6 +98,7 @@ UNTITLED_WORKFLOW_PREFIX = "Sin titulo"
 class NodesRuntimeResetRequest(BaseModel):
     node_keys: list[str] = Field(default_factory=list, min_length=1, max_length=500)
     include_downstream: bool = True
+    super_node_key: str | None = None
     delete_cache: bool = True
 
 
@@ -289,38 +291,8 @@ def _sensor_summary(workflow: Workflow, *, updated_by: int | None = None) -> Wor
     )
 
 
-def _payload_node_key(payload: Mapping[str, Any], fallback: str = "") -> str:
-    return str(payload.get("node_key") or payload.get("id") or fallback).strip()
-
-
-def _super_node_internal_keys_from_config(config: Mapping[str, Any] | None) -> set[str]:
-    if not isinstance(config, Mapping):
-        return set()
-    raw_nodes = config.get("internal_nodes")
-    if not isinstance(raw_nodes, list):
-        return set()
-    keys: set[str] = set()
-    for index, payload in enumerate(raw_nodes):
-        if not isinstance(payload, Mapping):
-            continue
-        node_key = _payload_node_key(payload, f"child_{index + 1}")
-        if node_key:
-            keys.add(node_key)
-        if node_type_value(payload.get("type")) == "super_node":
-            nested = payload.get("config")
-            keys.update(_super_node_internal_keys_from_config(nested if isinstance(nested, Mapping) else None))
-    return keys
-
-
 def _runtime_node_keys_for_reset(nodes: Sequence[Node], selected_keys: set[str]) -> set[str]:
-    runtime_keys = set(selected_keys)
-    for node in nodes:
-        if node.node_key not in selected_keys:
-            continue
-        if node_type_value(node.type) != "super_node":
-            continue
-        runtime_keys.update(_super_node_internal_keys_from_config(node.config))
-    return runtime_keys
+    return {node.node_key for node in iter_workflow_nodes(node for node in nodes if node.node_key in selected_keys)}
 
 
 def _node_keys_from_unknown(value: Any) -> set[str]:
@@ -359,9 +331,9 @@ def _active_runtime_node_keys_for_reset(
     for execution in active_executions:
         config = execution.run_config if isinstance(execution.run_config, Mapping) else {}
         reserved = _node_keys_from_unknown(config.get("_dagflow_reserved_node_keys"))
-        inferred = set(reserved)
-        if not inferred:
-            inferred = set(workflow_node_keys)
+        inferred = reserved or workflow_node_keys
+        if not config.get("_dagflow_super_node_key"):
+            inferred = inferred | _runtime_node_keys_for_reset(workflow.nodes, inferred)
         active_keys.update(inferred & runtime_keys)
     return active_keys
 
@@ -375,6 +347,7 @@ def _reset_runtime_for_node_keys(
     include_downstream: bool,
     delete_cache: bool,
     owner_id: int,
+    super_node_key: str | None = None,
 ) -> dict[str, Any]:
     """Clear runtime for selected node instances.
 
@@ -382,8 +355,14 @@ def _reset_runtime_for_node_keys(
     visible downstream node, and never walks upstream. Callers may opt out of
     downstream cleanup only for narrow internal/legacy maintenance paths.
     """
-    workflow_node_keys = {node.node_key for node in workflow.nodes}
-    missing = sorted(node_keys - workflow_node_keys)
+    scoped_nodes, scoped_edges = workflow.nodes, workflow.edges
+    if super_node_key is not None:
+        parent = next((node for node in workflow.nodes if node.node_key == super_node_key), None)
+        if parent is None or node_type_value(parent.type) != "super_node":
+            raise HTTPException(status_code=404, detail="Super node not found")
+        scoped_nodes, scoped_edges = super_node_children(parent), super_node_edges(parent)
+    scoped_node_keys = {node.node_key for node in scoped_nodes}
+    missing = sorted(node_keys - scoped_node_keys)
     if missing:
         detail = "Node not found" if len(missing) == 1 else "Nodes not found"
         raise HTTPException(status_code=404, detail=f"{detail}: {', '.join(missing)}")
@@ -391,12 +370,17 @@ def _reset_runtime_for_node_keys(
     selected_keys: set[str] = set()
     for node_key in node_keys:
         selected_keys.update(
-            _downstream_node_keys(node_key, workflow.edges)
+            _downstream_node_keys(node_key, scoped_edges)
             if include_downstream
             else {node_key}
         )
-    selected_keys &= workflow_node_keys
-    runtime_keys = _runtime_node_keys_for_reset(workflow.nodes, selected_keys)
+    runtime_keys = _runtime_node_keys_for_reset(scoped_nodes, selected_keys & scoped_node_keys)
+    if super_node_key is not None and include_downstream:
+        # The group's aggregate and its external consumers depended on this
+        # child. Invalidate them without clearing independent children.
+        outer_keys = _downstream_node_keys(super_node_key, workflow.edges)
+        runtime_keys.add(super_node_key)
+        runtime_keys.update(_runtime_node_keys_for_reset(workflow.nodes, outer_keys - {super_node_key}))
 
     active_runtime_keys = _active_runtime_node_keys_for_reset(
         db,
@@ -800,12 +784,16 @@ def _create_imported_workflow(
     db: Session,
     user: User,
     request: Request | None = None,
+    *,
+    project_references_prepared: bool = False,
 ) -> WorkflowImportRead:
     import_pat = request.headers.get("X-Dagflow-Import-Azure-Pat", "").strip() if request is not None else ""
     if len(import_pat) > 4096:
         raise HTTPException(status_code=400, detail="El PAT de Azure DevOps supera la longitud permitida.")
     try:
-        with workflow_projects.restore_projects(db, user, payload) as restored:
+        with workflow_projects.restore_projects(
+            db, user, payload, project_references_prepared=project_references_prepared,
+        ) as restored:
             workflow = _persist_imported_workflow(restored, db, user)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1241,6 +1229,7 @@ def reset_node_runtime(
     delete_cache: bool = Query(default=True),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    super_node_key: str | None = None,
 ):
     """Clear execution state for a node without touching its configuration."""
     workflow = crud_workflows.get_workflow(
@@ -1256,6 +1245,7 @@ def reset_node_runtime(
         include_downstream=include_downstream,
         delete_cache=delete_cache,
         owner_id=user.id,
+        super_node_key=super_node_key,
     )
     return {**result, "node_key": node_key}
 
@@ -1284,6 +1274,7 @@ def reset_nodes_runtime(
         include_downstream=payload.include_downstream,
         delete_cache=payload.delete_cache,
         owner_id=user.id,
+        super_node_key=payload.super_node_key,
     )
 
 
@@ -1547,7 +1538,7 @@ async def import_workflow_project(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo leer el Proyecto Dagflow: {exc}") from exc
-    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request)
+    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request, project_references_prepared=True)
 
 
 @router.post(
@@ -1603,7 +1594,7 @@ async def import_workflow_project_folder(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo leer la carpeta del Proyecto Dagflow: {exc}") from exc
-    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request)
+    return await run_in_threadpool(_create_imported_workflow, payload, db, user, request, project_references_prepared=True)
 
 
 @router.post(
@@ -1661,7 +1652,7 @@ def import_workflow_project_from_azure(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"No se pudo importar desde Azure: {exc}") from exc
-    return _create_imported_workflow(workflow_import, db, user, request)
+    return _create_imported_workflow(workflow_import, db, user, request, project_references_prepared=True)
 
 
 @router.post("/{workflow_id}/project/azure/sync")
@@ -1850,13 +1841,15 @@ def run_workflow(
         execution = trigger_workflow_run(
             db,
             workflow_id,
-            trigger="manual_partial" if payload.start_node_key or payload.node_keys else "manual",
+            trigger="manual_partial" if payload.start_node_key or payload.node_keys or payload.super_node_key else "manual",
             override_args=payload.override_args,
             start_node_key=payload.start_node_key,
             node_keys=payload.node_keys,
             run_id=payload.run_id,
             logical_date=payload.logical_date,
             run_config=payload.run_config,
+            super_node_key=payload.super_node_key,
+            internal_target_node_key=payload.internal_target_node_key,
             server_local_resources_allowed=can_use_server_local_resources(user, request),
             defer_embedded_dispatch=True,
         )
