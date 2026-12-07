@@ -147,7 +147,7 @@ export function useCanvasRuntimeNodes({
 }: UseCanvasRuntimeNodesParams) {
   const previousNodesByIdRef = useRef<Map<string, Node>>(new Map());
   const previousSuperNodesByIdRef = useRef<Map<string, Node>>(new Map());
-  const nodesWithValidation = useMemo(() => {
+  return useMemo(() => {
     const statusByNode = new Map<
       string,
       { status: "valid" | "warning" | "error"; message?: string }
@@ -165,7 +165,7 @@ export function useCanvasRuntimeNodes({
         message: previous?.message ?? issue.message,
       });
     }
-    const projectedNodes = nodes.map((node) => {
+    const projectNode = (node: Node, internal: boolean) => {
       const nodeData = node.data as SfNodeData;
       const isEtl = isEtlNodeType(nodeData.type);
       const isDatasetNode = isDatasetProducerNodeType(nodeData.type);
@@ -205,7 +205,7 @@ export function useCanvasRuntimeNodes({
       const visualBaseData = localRuntimeResetActive
         ? clearCanvasNodeRuntimeData(nodeData)
         : nodeData;
-      const sensorRuntime = nodeData.type === "sensor" ? workflowSensorByNode.get(node.id) : undefined;
+      const sensorRuntime = !internal && nodeData.type === "sensor" ? workflowSensorByNode.get(node.id) : undefined;
       const runtimeHasUsableOutput = etlRuntimeHasReadyOutput(runtime);
       const historicalRuntimeStatus =
         activeRunPendingForNode
@@ -218,7 +218,9 @@ export function useCanvasRuntimeNodes({
       const confirmedRuntimeErrorMessage =
         activeRunPendingForNode || suppressHistoricalRuntimeErrors ? null : runtimeErrorMessage(runtime);
       const nodeExecution = activeRunPendingForNode ? undefined : rawNodeExecution;
-      const inferredFlowStatus: ExecutionStatus | undefined = activeRunPendingForNode ? "pending" : nodeExecution?.status;
+      const inferredFlowStatus: ExecutionStatus | undefined = activeRunPendingForNode
+        ? "pending"
+        : nodeExecution?.status ?? (internal && optimisticLaunchPreparing ? "queued" : undefined);
       const sensorRuntimeVisualStatus = sensorVisualStatusFromSummary(sensorRuntime, nodeData.config);
       const visualFlowStatus = (
         activeRunPendingForNode
@@ -272,10 +274,11 @@ export function useCanvasRuntimeNodes({
         data: {
           ...visualBaseData,
           compact: true,
+          ...(internal ? { terminal_preview_available: true } : {}),
           ...canvasNodeReuseData(activeRunPendingForNode ? undefined : nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
           runtime_hydrating: runtimeHydrating || undefined,
           runtime_reset_active: localRuntimeResetActive ? true : undefined,
-          ...(nodeData.type === "sensor"
+          ...(!internal && nodeData.type === "sensor"
             ? {
                 sensor_toggle_loading:
                   sensorToggleLoadingKeys.has("__all__") || sensorToggleLoadingKeys.has(node.id),
@@ -372,10 +375,16 @@ export function useCanvasRuntimeNodes({
             : {}),
         } as SfNodeData,
       };
-    });
-    const sharedNodes = reuseUnchangedCanvasNodes(previousNodesByIdRef.current, projectedNodes);
-    previousNodesByIdRef.current = new Map(sharedNodes.map((node) => [node.id, node]));
-    return sharedNodes;
+    };
+    const nodesWithValidation = reuseUnchangedCanvasNodes(
+      previousNodesByIdRef.current, nodes.map((node) => projectNode(node, false)),
+    );
+    const superNodeNodesWithValidation = reuseUnchangedCanvasNodes(
+      previousSuperNodesByIdRef.current, superNodeNodes.map((node) => projectNode(node, true)),
+    );
+    previousNodesByIdRef.current = new Map(nodesWithValidation.map((node) => [node.id, node]));
+    previousSuperNodesByIdRef.current = new Map(superNodeNodesWithValidation.map((node) => [node.id, node]));
+    return { nodesWithValidation, superNodeNodesWithValidation };
   }, [
     activeReuseExecutionIds,
     currentExecutionPendingNodeKeys,
@@ -393,122 +402,8 @@ export function useCanvasRuntimeNodes({
     sensorToggleErrors,
     sensorToggleLoadingKeys,
     suppressHistoricalRuntimeErrors,
+    superNodeNodes,
     toggleSensorEnabled,
     workflowSensorByNode,
   ]);
-
-  const superNodeNodesWithValidation = useMemo(
-    () => {
-      const projectedNodes = superNodeNodes.map((node) => {
-        const rawNodeExecution = flowExecutionNodeByKey.get(node.id);
-        const nodeExecution = rawNodeExecution;
-        const resetFloor = runtimeResetFloorByNodeKey[node.id];
-        const nodeData = node.data as SfNodeData;
-        const localRuntimeResetActive =
-          !nodeExecution && (resetFloor !== undefined || nodeData.runtime_reset_active === true);
-        const visualBaseData = localRuntimeResetActive
-          ? clearCanvasNodeRuntimeData(nodeData)
-          : nodeData;
-        const inferredFlowStatus: ExecutionStatus | undefined = nodeExecution?.status;
-        const flowExecutionPreparing = Boolean(
-          nodeExecution && isOptimisticNodeExecution(nodeExecution),
-        );
-        const visualFlowStatus = (nodeExecution?.visual_status ?? inferredFlowStatus) as NodeVisualStatus | undefined;
-        const nodeExecutionErrorMessage =
-          nodeExecution?.status === "failed" || nodeExecution?.status === "cancelled"
-            ? nodeExecution?.error_message ?? null
-            : null;
-        const nodeIsRunning =
-          inferredFlowStatus === "running" || visualFlowStatus === "checking";
-        const flowTiming = resolveFlowNodeTiming({
-          nodeId: node.id,
-          nodeIsRunning,
-          startedAt: nodeExecution?.started_at ?? null,
-          finishedAt: nodeExecution?.finished_at ?? null,
-          elapsedMs: nodeExecution?.elapsed_ms ?? null,
-          liveElapsedMs: nodeExecution?.live_elapsed_ms ?? null,
-          runtimeDurationMs: null,
-          executionId: nodeExecution?.execution_id ?? null,
-          nowMs: executionClockTick,
-        });
-        const flowProgress = nodeExecutionProgress(visualFlowStatus, nodeExecution);
-        const flowMappedExecutionStatus =
-          inferredFlowStatus === "running" || visualFlowStatus === "checking"
-            ? "running"
-            : inferredFlowStatus === "success" || visualFlowStatus === "condition_met"
-              ? "success"
-              : inferredFlowStatus === "failed" || inferredFlowStatus === "cancelled"
-                ? "error"
-                : undefined;
-        return {
-          ...node,
-          data: {
-            ...visualBaseData,
-            compact: true,
-            terminal_preview_available: true,
-            ...canvasNodeReuseData(nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
-            runtime_reset_active: localRuntimeResetActive ? true : undefined,
-            validation_status: "valid",
-            validation_message: nodeExecutionErrorMessage ?? undefined,
-            ...(inferredFlowStatus
-              ? {
-                  execution_status:
-                    flowMappedExecutionStatus ??
-                    (nodeIsRunning ? "running" : "idle"),
-                  flow_execution_status: inferredFlowStatus,
-                  flow_execution_visual_status: visualFlowStatus,
-                  flow_execution_sensor_state: nodeExecution?.sensor_state ?? null,
-                  flow_loop_iteration: nodeExecution?.loop_iteration ?? null,
-                  flow_loop_total: nodeExecution?.loop_total ?? null,
-                  flow_loop_label: nodeExecution?.loop_label ?? null,
-                  flow_loop_active: nodeExecution?.loop_active === true,
-                  flow_quality_progress: nodeExecution?.quality_progress ?? null,
-                  flow_execution_duration_ms: flowTiming.durationMs,
-                  flow_execution_started_at: flowTiming.startedAt,
-                  flow_execution_finished_at: flowTiming.finishedAt,
-                  flow_execution_clock: nodeIsRunning ? executionClockTick : undefined,
-                  flow_execution_error: nodeExecutionErrorMessage,
-                  flow_execution_active: nodeIsRunning,
-                  flow_execution_preparing: flowExecutionPreparing,
-                  flow_execution_progress: flowProgress,
-                  flow_execution_return_code: nodeExecution?.return_code ?? null,
-                  flow_execution_attempt: nodeExecution?.attempt ?? 0,
-                }
-              : {
-                  execution_status: "idle",
-                  flow_execution_status: undefined,
-                  flow_execution_visual_status: undefined,
-                  flow_execution_sensor_state: undefined,
-                  flow_loop_iteration: null,
-                  flow_loop_total: null,
-                  flow_loop_label: null,
-                  flow_loop_active: false,
-                  flow_quality_progress: null,
-                  flow_execution_duration_ms: undefined,
-                  flow_execution_started_at: undefined,
-                  flow_execution_finished_at: undefined,
-                  flow_execution_clock: undefined,
-                  flow_execution_error: undefined,
-                  flow_execution_active: false,
-                  flow_execution_preparing: false,
-                  flow_execution_progress: null,
-                  flow_execution_return_code: null,
-                  flow_execution_attempt: null,
-                }),
-          } as SfNodeData,
-        };
-      });
-      const sharedNodes = reuseUnchangedCanvasNodes(
-        previousSuperNodesByIdRef.current,
-        projectedNodes,
-      );
-      previousSuperNodesByIdRef.current = new Map(
-        sharedNodes.map((node) => [node.id, node]),
-      );
-      return sharedNodes;
-    },
-    [activeReuseExecutionIds, executionClockTick, flowExecutionNodeByKey, resolveFlowNodeTiming, runtimeResetFloorByNodeKey, superNodeNodes],
-  );
-
-  return { nodesWithValidation, superNodeNodesWithValidation };
 }

@@ -1151,6 +1151,8 @@ export const WorkflowsApi = {
       override_args?: string | null;
       start_node_key?: string | null;
       node_keys?: string[] | null;
+      super_node_key?: string;
+      internal_target_node_key?: string;
       run_id?: string | null;
       logical_date?: string | null;
       run_config?: Record<string, unknown> | null;
@@ -1181,7 +1183,7 @@ export const WorkflowsApi = {
   resetNodeRuntime: (
     id: number,
     nodeKey: string,
-    options?: { include_downstream?: boolean; delete_cache?: boolean },
+    options?: { include_downstream?: boolean; delete_cache?: boolean; super_node_key?: string },
   ) =>
     api
       .delete<{
@@ -1199,12 +1201,13 @@ export const WorkflowsApi = {
         params: {
           include_downstream: options?.include_downstream ?? true,
           delete_cache: options?.delete_cache ?? true,
+          super_node_key: options?.super_node_key,
         },
       })
       .then((r) => r.data),
   resetNodesRuntime: (
     id: number,
-    payload: { node_keys: string[]; include_downstream?: boolean; delete_cache?: boolean },
+    payload: { node_keys: string[]; include_downstream?: boolean; delete_cache?: boolean; super_node_key?: string },
   ) =>
     api
       .post<{

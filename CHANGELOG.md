@@ -2,14 +2,15 @@
 
 ## Versión 1.0.4
 
-**Fecha de producción:** 2 de diciembre de 2026.
+**Fecha de producción:** 7 de diciembre de 2026.
 
-1. **Compartir flujos.** JSON conserva la configuración de Azure DevOps. Para proyectos locales, Dagflow ofrece ZIP con selección de archivos.
-2. **Importar desde Azure DevOps.** Ingresa tu PAT una vez para clonar los repositorios del flujo a los que tienes acceso.
-3. **Python Project.** Revisa el intérprete, las dependencias y el punto de entrada antes de ejecutar. Usa el entorno virtual que elegiste.
-4. **Editor.** Modo compacto, protección de cambios entre pestañas y guardado del flujo nuevo al añadir el primer nodo.
-5. **Flow Control.** Conecta hasta cinco ramas.
-6. **Ejecuciones.** Consola con búsqueda, diagnóstico de fallos y uso de los valores vigentes de variables, conexiones y secretos.
+- **Super nodos.** Ejecuta nodos internos por separado. Human Approval pausa y retoma la misma ejecución por la ruta elegida, conservando los pasos completados.
+- **Compartir flujos.** Elige qué archivos locales incluir en el ZIP. ZIP y JSON conservan la configuración de Azure DevOps, también en Super nodos. Clona al importar con tu PAT.
+- **Recorrido de ejecución.** Consulta la ruta seguida, los fallos y los logs de ejecuciones anteriores desde el canvas.
+- **Python Project.** Valida dependencias y punto de entrada en el entorno virtual elegido.
+- **Editor.** Modo compacto, guardado al añadir el primer nodo y hasta cinco ramas en Flow Control.
+- **Variables, conexiones y secretos.** Las ejecuciones usan los valores vigentes.
+- **Atlas Generator.** Actualizado a 1.2.1.
 
 ## Versión 1.0.3
 

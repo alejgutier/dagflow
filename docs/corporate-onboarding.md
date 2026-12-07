@@ -53,7 +53,7 @@ dagflow --home /ruta/dagflow-data
 
 Desde la carpeta restaurada con Kadabra, instala `backend/requirements.txt` e
 inicia `ejecutar_dagflow.py` con el Python del entorno. Las dependencias base
-incluyen `atlas-generator==1.2.0` y `PyQt6>=6.10,<6.11` para su interfaz.
+incluyen `atlas-generator==1.2.1` y `PyQt6>=6.10,<6.11` para su interfaz.
 Harbor instala `harbor-transporter==1.0.4` en su propio entorno al ejecutar el
 primer nodo; el entorno se reutiliza en ejecuciones posteriores.
 
@@ -101,7 +101,7 @@ Validacion minima en PC corporativo:
 | Sparky | Ejecutar un nodo con dataframe cacheado y otro con archivo CSV pequeño. | Runtime aislado usa `sparky-bc==2.11.7`, convierte a pandas solo dentro del runner y deja log por nodo. |
 | Harbor | Ejecutar transporte con credenciales de prueba y archivo pequeno. | No imprime credenciales y reporta estado terminal con `return_code=0`. |
 | CDP Job | Ejecutar job CML con API key moderna. | Retorna `run_id`, URL de seguimiento y logs accionables si el API rechaza permisos. |
-| Atlas Generator | Abrir Atlas desde el nodo, guardar un YAML y aceptar la ruta propuesta; luego ejecutar al menos un modulo/feature. | La UI PyQt6 abre como proceso externo, Dagflow detecta el YAML y `atlas-generator==1.2.0` ejecuta correctamente. |
+| Atlas Generator | Abrir Atlas desde el nodo, guardar un YAML y aceptar la ruta propuesta; luego ejecutar al menos un modulo/feature. | La UI PyQt6 abre como proceso externo, Dagflow detecta el YAML y `atlas-generator==1.2.1` ejecuta correctamente. |
 | Send Email | Enviar correo sin adjuntos a dominio externo y con adjunto a dominio permitido. | Bloquea adjuntos externos y permite `bancolombia.com.co`, `bam.com.gt`, `bancoagricola.com.sv`. |
 
 Si un runner corporativo no puede validarse en el equipo local, deja el contrato

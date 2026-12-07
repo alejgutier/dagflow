@@ -7,6 +7,7 @@ import { nanoid } from "nanoid";
 
 import { acceptsEtlDatasetInput, cloneConfig, duplicateCanvasNodeData } from "./flowRuntimeState";
 import { makeCanvasNodeId, makeUniqueCanvasNodeId } from "./flowNodeIdentity";
+import { isPlainRecord, remapNodeReferences } from "./flowNodeConfig";
 import {
   patchEtlConnectionConfig,
   patchLoopStartDatasetConfig,
@@ -28,6 +29,33 @@ export interface DuplicatedGraphElements {
   nodes: Node[];
   edges: Edge[];
   duplicatedNodeIds: string[];
+}
+
+function duplicateSuperNodeConfig(
+  config: Record<string, unknown>,
+  outerKeys: Map<string, string>,
+  usedIds: Set<string>,
+): Record<string, unknown> {
+  const { internal_nodes: internalNodes, ...graphConfig } = config;
+  if (!Array.isArray(internalNodes)) return remapNodeReferences(config, outerKeys) as Record<string, unknown>;
+  const childKeys = new Map(outerKeys);
+  const children = internalNodes.filter(isPlainRecord).map((child) => {
+    const sourceKey = String(child.node_key || child.id || "");
+    const key = makeUniqueCanvasNodeId(usedIds);
+    usedIds.add(key);
+    if (sourceKey) childKeys.set(sourceKey, key);
+    return { child, key };
+  });
+  return {
+    ...(remapNodeReferences(graphConfig, childKeys) as Record<string, unknown>),
+    internal_nodes: children.map(({ child, key }) => ({
+      ...child,
+      node_key: key,
+      config: child.type === "super_node" && isPlainRecord(child.config)
+        ? duplicateSuperNodeConfig(child.config, childKeys, usedIds)
+        : remapNodeReferences(child.config ?? {}, childKeys),
+    })),
+  };
 }
 
 export function copySelectedGraphElements(
@@ -86,6 +114,12 @@ export function pasteGraphClipboardElements(
 
   const copiedNodes = sourceNodes.map((node): Node => {
     const data = node.data as SfNodeData;
+    const copiedData = duplicateCanvasNodeData(data);
+    if (data.type === "super_node") {
+      copiedData.config = duplicateSuperNodeConfig(copiedData.config ?? {}, idBySource, usedIds);
+    } else {
+      copiedData.config = remapNodeReferences(copiedData.config ?? {}, idBySource) as Record<string, unknown>;
+    }
     return {
       ...node,
       id: idBySource.get(node.id) ?? makeCanvasNodeId(),
@@ -95,7 +129,7 @@ export function pasteGraphClipboardElements(
         x: node.position.x + offset,
         y: node.position.y + offset,
       },
-      data: duplicateCanvasNodeData(data),
+      data: copiedData,
     };
   });
   const copiedNodeBySource = new Map(sourceNodes.map((node, index) => [node.id, copiedNodes[index]] as const));

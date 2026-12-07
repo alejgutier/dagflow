@@ -105,7 +105,7 @@ export function CanvasContextMenus({
           className="pointer-events-auto absolute z-20 min-w-[238px] overflow-hidden rounded-md border border-line bg-bg-panel shadow-modal"
           style={{ left: nodeMenu.x, top: nodeMenu.y }}
         >
-          {!isEditingSuperNode && nodeMenuHasDatasetPreview && (
+          {nodeMenuHasDatasetPreview && (
             <button
               type="button"
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:bg-bg-hover"
@@ -145,7 +145,7 @@ export function CanvasContextMenus({
               <T es={"Previsualizar consola"} en={"Preview console"} />
             </button>
           )}
-          {!isEditingSuperNode && nodeMenuPreviewKind === "report" && (
+          {nodeMenuPreviewKind === "report" && (
             <button
               type="button"
               className="flex w-full items-center gap-2 border-t border-line px-3 py-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:bg-bg-hover"
@@ -172,9 +172,9 @@ export function CanvasContextMenus({
               <T es={"Recuadro vinculado"} en={"Linked frame"} />
             </button>
           )}
-          {!editorReadOnly && !isEditingSuperNode && (
+          {!editorReadOnly && (
             <>
-              {nodeMenuType === "super_node" && (
+              {!isEditingSuperNode && nodeMenuType === "super_node" && (
                 <button
                   type="button"
                   className="flex w-full items-center gap-2 border-t border-line px-3 py-2 text-left text-xs font-semibold text-ink-primary transition-colors hover:bg-bg-hover"
@@ -217,16 +217,6 @@ export function CanvasContextMenus({
                 {deleteNodeLabel}
               </button>
             </>
-          )}
-          {!editorReadOnly && isEditingSuperNode && (
-            <button
-              type="button"
-              className="flex w-full items-center gap-2 border-t border-line px-3 py-2 text-left text-xs font-medium text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
-              onClick={onDeleteNode}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {deleteNodeLabel}
-            </button>
           )}
         </div>
       )}

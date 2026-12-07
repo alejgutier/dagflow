@@ -933,7 +933,7 @@
   <div class="section-head"><div><div class="eyebrow">Primeros pasos</div><h2>Primer flujo, paso a paso</h2></div>
     <label class="section-check"><input type="checkbox" data-done="quickstart" /> Leído</label></div>
 
-<p>Esta guía corresponde a <strong>Dagflow 1.0.4</strong>, edición local, con fecha de producción <strong>2 de diciembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
+<p>Esta guía corresponde a <strong>Dagflow 1.0.4</strong>, edición local, con fecha de producción <strong>7 de diciembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
 <div class="callout ok"><strong>Tu primera prueba no necesita conexión corporativa.</strong> Vamos a leer tres filas, filtrar dos y escribir un archivo nuevo. No envía correos ni modifica bases de datos.</div>
 <ol class="steps">
 <li>Abre Dagflow y elige <strong>Flujos → Nuevo flujo</strong>. Dagflow guardará el borrador cuando agregues el primer nodo.</li>
@@ -1074,7 +1074,7 @@ C,250,Medellin</code></pre></div>
 <tr><td>Harbor</td><td>Conexiones de origen/destino según la operación y permisos de lectura/escritura. Dagflow prepara <code>harbor-transporter==1.0.4</code> en su propio entorno Python al ejecutar. La contraseña OnPrem de Bóveda también se usa al descargar desde CDP.</td></tr>
 <tr><td>Sparky</td><td>Conexión, ambiente de carga, autenticación y runtime compatible. La primera preparación puede tardar más.</td></tr>
 <tr><td>Run CDP Job</td><td>Dominio Cloudera, API key vigente, acceso al proyecto/job y, si editarás archivos, permiso de escritura remoto.</td></tr>
-<tr><td>Atlas Generator</td><td><code>atlas-generator==1.2.0</code>, YAML válido y dependencias de sus fuentes. En Dagflow.exe para Windows, Abrir Atlas usa la interfaz incluida; desde Python, necesita un entorno con PyQt6 y el comando atlas.</td></tr>
+<tr><td>Atlas Generator</td><td><code>atlas-generator==1.2.1</code>, YAML válido y dependencias de sus fuentes. En Dagflow.exe para Windows, Abrir Atlas usa la interfaz incluida; desde Python, necesita un entorno con PyQt6 y el comando atlas.</td></tr>
 <tr><td>Send Email</td><td>Outlook clásico usa la sesión local de Windows. El nuevo Outlook requiere una conexión Microsoft Graph con un buzón corporativo autorizado.</td></tr>
 <tr><td>Python / Model Scoring</td><td>Intérprete y librerías del código o modelo, archivos accesibles y versiones compatibles.</td></tr>
 </tbody></table></div>
@@ -1414,7 +1414,7 @@ aws sso login --profile otro-perfil</code></pre></div>
 <p><strong>Descargar YAML</strong> genera una copia con los ajustes. <strong>Sobrescribir YAML</strong> reemplaza el archivo indicado y requiere confirmación: conserva una copia si necesitas recuperar la versión anterior. Si activas <strong>auto_join</strong>, completa la tabla destino y las opciones de consolidación necesarias antes de ejecutar.</p>
 <h3>Si no abre Atlas</h3>
 <p>Si usas <code>Dagflow.exe</code>, deja vacío <strong>Python de la interfaz</strong>: el ejecutable incluye Atlas/PyQt6 y abre su interfaz en un segundo proceso sin instalar otro entorno. Si usas Dagflow desde Python, deja el campo vacío para buscar automáticamente el Python del comando <code>atlas</code>, o escribe el <code>python.exe</code> del entorno donde Atlas ya abre. Una ruta explícita nunca se sustituye silenciosamente.</p>
-<p>En una instalación desde Python, comprueba que el mismo entorno tenga <code>atlas-generator==1.2.0</code> y <code>PyQt6</code>. Si faltan, instálalos allí con <code>python -m pip install "atlas-generator==1.2.0" "PyQt6&gt;=6.10,&lt;6.11"</code>. Si estás accediendo a Dagflow desde otro computador, la ventana se abre en el equipo ejecutor. También puedes seleccionar un YAML existente y continuar con la configuración.</p>
+<p>En una instalación desde Python, comprueba que el mismo entorno tenga <code>atlas-generator==1.2.1</code> y <code>PyQt6</code>. Si faltan, instálalos allí con <code>python -m pip install "atlas-generator==1.2.1" "PyQt6&gt;=6.10,&lt;6.11"</code>. Si estás accediendo a Dagflow desde otro computador, la ventana se abre en el equipo ejecutor. También puedes seleccionar un YAML existente y continuar con la configuración.</p>
 <p>Antes de ejecutar, verifica rutas, conexiones y permisos requeridos por el YAML. Que el archivo se pueda leer no garantiza que todos sus módulos tengan fuentes disponibles.</p>
 </section>
 

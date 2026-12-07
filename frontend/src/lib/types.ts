@@ -1364,14 +1364,18 @@ export interface ExecutionCanvasNode {
   run: NodeExecution | null;
   decision: "true" | "false" | "approved" | "rejected" | null;
   failure: { category: string; action: string } | null;
+  internal_graph?: ExecutionCanvasGraph | null;
+}
+
+export interface ExecutionCanvasGraph {
+  nodes: ExecutionCanvasNode[];
+  edges: (Omit<EdgeIn, "label"> & { route: "used" | "unused" | "unknown" })[];
 }
 
 export interface ExecutionCanvas extends Pick<Execution,
   "id" | "workflow_id" | "status" | "created_at" | "started_at" | "finished_at" | "error_message"
-> {
+>, ExecutionCanvasGraph {
   graph_source: "execution" | "version" | "unavailable";
-  nodes: ExecutionCanvasNode[];
-  edges: (Omit<EdgeIn, "label"> & { route: "used" | "unused" | "unknown" })[];
 }
 
 export interface ApprovalRequest {

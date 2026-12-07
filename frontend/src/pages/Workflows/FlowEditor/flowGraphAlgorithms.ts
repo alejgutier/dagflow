@@ -202,6 +202,9 @@ export function scopedActiveRunNodeKeys(
   const config = runConfig ?? {};
   const dispatch = objectFromUnknown(config._dagflow_dispatch);
   const scope = String(config.dagflow_scope ?? "").trim();
+  if (scope === "run_until_super_node_child") {
+    return uniqueKnown(nodeKeysFromUnknown(dispatch.node_keys));
+  }
   if (scope === "run_selected_nodes") {
     const selected = uniqueKnown(
       nodeKeysFromUnknown(config.target_node_keys).concat(nodeKeysFromUnknown(config.node_keys)),

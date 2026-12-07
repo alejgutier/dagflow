@@ -1268,8 +1268,8 @@ export function AtlasYamlConfig({
           onChange={(event) => setCfg("install_atlas_generator", event.target.checked)}
         />
         {tr(
-          "Instalar atlas-generator 1.2.0 antes de ejecutar",
-          "Install atlas-generator 1.2.0 before running",
+          "Instalar atlas-generator 1.2.1 antes de ejecutar",
+          "Install atlas-generator 1.2.1 before running",
         )}
       </label>
 
