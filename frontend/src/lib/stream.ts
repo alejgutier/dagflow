@@ -4,6 +4,7 @@ import type {
   NodeExecution,
   WorkflowGraphEvent,
 } from "./types";
+import { desktopStreamToken } from "./desktopAccess";
 
 export interface StreamHandlers {
   onLog?: (log: ExecutionLog) => void;
@@ -59,7 +60,12 @@ function openSharedStream(options: SharedStreamOptions): StreamConnection {
   let releaseLeadership: (() => void) | null = null;
   let electionTimer: number | null = null;
 
+  const desktopToken = desktopStreamToken();
+  const connectionUrl = desktopToken
+    ? `${options.url}${options.url.includes("?") ? "&" : "?"}desktop_stream=${desktopToken}`
+    : options.url;
   const canCoordinate =
+    !desktopToken &&
     typeof BroadcastChannel !== "undefined" &&
     typeof navigator !== "undefined" &&
     Boolean(navigator.locks);
@@ -93,7 +99,7 @@ function openSharedStream(options: SharedStreamOptions): StreamConnection {
   const becomeLeader = () => {
     if (closed || source) return;
     leader = true;
-    source = new EventSource(options.url);
+    source = new EventSource(connectionUrl);
     source.onopen = () => {
       if (closed) return;
       notifyOpen();

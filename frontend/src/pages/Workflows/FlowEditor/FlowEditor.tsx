@@ -1476,7 +1476,7 @@ function FlowEditorInner({
   const workflowSensorOutputs = useQuery({
     queryKey: ["workflow-sensor-outputs", workflow.id],
     queryFn: ({ signal }) => WorkflowsApi.sensorOutputs(workflow.id, signal),
-    enabled: active && !isEditingSuperNode && hasSensorNodes,
+    enabled: active && canvasNodesRaw.some((node) => (node.data as SfNodeData).type === "sensor"),
     staleTime: 1_000,
     refetchInterval: !active || tunneledAccess
       ? false
@@ -6485,6 +6485,7 @@ function FlowEditorInner({
             sensorControlTargetOptions={editingNodeSensorControlTargetOptions}
             sensorOutputParameters={editingNodeSensorOutputParameters}
             nodeKey={editingNode.id}
+            internalNode={isEditingSuperNode}
             nodeDatabaseId={Number((editingNode.data as SfNodeData).node_id) || null}
             runtimeExecutionId={flowExecutionNodeByKey.get(editingNode.id)?.execution_id ?? null}
             onPreviewLoopEnd={() => {

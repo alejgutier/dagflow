@@ -12,6 +12,8 @@ from ..models.user_setting import UserSetting
 
 
 def default_etl_cache_dir() -> str:
+    if settings.desktop_data_home is not None:
+        return str(settings.workspaces_dir / "etl_cache")
     return str((Path.home() / "Documents" / "dagflow_data" / "etl_cache").expanduser())
 
 
@@ -67,7 +69,12 @@ def _sanitize_path(value: Any, fallback: str = "") -> str:
 
 def _sanitize_value(path: str, default: Any, value: Any) -> Any:
     if path == "etl.cache_dir":
-        return _sanitize_path(value, str(default or ""))
+        configured = _sanitize_path(value, str(default or ""))
+        if settings.desktop_data_home is not None:
+            root = (settings.workspaces_dir / Path(configured).expanduser()).resolve()
+            if not root.is_relative_to(settings.desktop_data_home):
+                return default_etl_cache_dir()
+        return configured
     if isinstance(default, bool):
         return bool(value) if isinstance(value, bool) else default
     if isinstance(default, int) and not isinstance(default, bool):
@@ -141,12 +148,17 @@ def etl_cache_root_for_owner(db: Session | None, owner_id: int | None) -> Path:
     else:
         root = Path(default_etl_cache_dir()).expanduser()
     root = root.resolve()
-    if _cache_root_is_writable(root):
+    private_home = settings.desktop_data_home
+    if (private_home is None or root.is_relative_to(private_home)) and _cache_root_is_writable(root):
         return root
 
     fallback = (settings.workspaces_dir / "etl_cache").expanduser().resolve()
+    if private_home is not None and not fallback.is_relative_to(private_home):
+        raise OSError("La caché ETL de Dagflow debe estar dentro del perfil de escritorio.")
     if _cache_root_is_writable(fallback):
         return fallback
+    if private_home is not None:
+        raise OSError("Dagflow no pudo escribir la caché ETL dentro del perfil de escritorio.")
 
     # Last-resort fallback keeps local executions alive even when the configured
     # user cache and workspace root are unavailable to the backend process.

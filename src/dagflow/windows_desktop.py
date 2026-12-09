@@ -28,52 +28,6 @@ def desktop_release_label() -> str:
     return f"Versión {get_versions()['version']}  ·  {DAGFLOW_DESKTOP_RELEASE_DATE}"
 
 
-class WindowsSingleInstance:
-    """Own a per-port Windows mutex and identify secondary launches safely."""
-
-    ERROR_ALREADY_EXISTS = 183
-
-    def __init__(self, port: str | int) -> None:
-        self._handle: int | None = None
-        self.is_primary = True
-        if os.name != "nt":
-            return
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        create_mutex = kernel32.CreateMutexW
-        create_mutex.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
-        create_mutex.restype = wintypes.HANDLE
-        close_handle = kernel32.CloseHandle
-        close_handle.argtypes = (wintypes.HANDLE,)
-        close_handle.restype = wintypes.BOOL
-
-        safe_port = "".join(character for character in str(port) if character.isdigit()) or "8000"
-        ctypes.set_last_error(0)
-        handle = create_mutex(None, False, f"Local\\DagflowDesktop-{safe_port}")
-        if not handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-        if ctypes.get_last_error() == self.ERROR_ALREADY_EXISTS:
-            close_handle(handle)
-            self.is_primary = False
-            return
-        self._handle = int(handle)
-
-    def close(self) -> None:
-        handle, self._handle = self._handle, None
-        if handle is None or os.name != "nt":
-            return
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel32.CloseHandle.restype = wintypes.BOOL
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
-
-    def __enter__(self) -> "WindowsSingleInstance":
-        return self
-
-    def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
-        self.close()
-
-
 def dismiss_nuitka_bootstrap_splash() -> None:
     """Tell Nuitka's onefile parent that Dagflow owns startup presentation now."""
 

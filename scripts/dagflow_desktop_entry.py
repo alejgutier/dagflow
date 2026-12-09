@@ -40,6 +40,12 @@ def _windows_without_console() -> bool:
 
 
 def _desktop_log_path() -> Path:
+    if os.name == "nt":
+        from dagflow.windows_local import private_path, windows_data_home
+
+        logs = private_path(windows_data_home(None), "logs")
+        logs.mkdir(parents=True, exist_ok=True)
+        return private_path(logs.resolve(), f"desktop-{datetime.now():%Y-%m-%d}.log")
     raw_home = os.environ.get("DAGFLOW_HOME")
     home = Path(raw_home).expanduser() if raw_home else Path.home() / ".dagflow"
     candidates = (home / "logs", Path(tempfile.gettempdir()) / "Dagflow" / "logs")
@@ -336,7 +342,7 @@ def _run() -> int:
         dismiss_nuitka_bootstrap_splash()
         traceback.print_exc(file=sys.stderr)
         if windowed:
-            home = Path(os.environ.get("DAGFLOW_STARTUP_HOME") or os.environ.get("DAGFLOW_HOME") or Path.home() / ".dagflow")
+            home = Path(os.environ.get("DAGFLOW_STARTUP_HOME") or log_path.parent.parent)
             frontend_raw = os.environ.get("DAGFLOW_STARTUP_FRONTEND", "").strip()
             frontend = Path(frontend_raw) if frontend_raw else None
             host = os.environ.get("DAGFLOW_HTTP_HOST", "127.0.0.1")

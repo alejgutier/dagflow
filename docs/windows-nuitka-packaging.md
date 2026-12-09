@@ -241,8 +241,22 @@ La edición standalone ya contiene esos binarios en `Dagflow-fast`, por lo que
 no necesita esa etapa de extracción y conserva exactamente los mismos
 contratos funcionales y de autodiagnóstico.
 
-Los datos persistentes, llaves, logs, backups y workspaces se guardan bajo el
-perfil del usuario (`~/.dagflow` o `DAGFLOW_HOME`), nunca dentro del ejecutable.
+Los datos persistentes, llaves, logs, backups, caché ETL y workspaces se guardan bajo el
+perfil de la cuenta de Windows (`%USERPROFILE%\.dagflow` por defecto). Las rutas
+personalizadas por `DAGFLOW_HOME` o `--home` se admiten dentro de ese perfil.
+Si una instalación anterior usaba una carpeta compartida, cada cuenta debe
+revisar e importar los flujos y respaldos que le correspondan a su perfil privado.
+
+Dos cuentas de Windows pueden mantener Dagflow abierto en paralelo. Si el
+puerto preferido está ocupado, la segunda instancia toma un puerto libre.
+Abre cada instancia desde su ejecutable o icono de bandeja, que habilita el
+acceso de esa pestaña a su API local.
+
+La matriz del EXE prueba dos directorios de datos simultáneos con el mismo
+puerto preferido. Para comprobar el aislamiento entre cuentas, deja abierta
+la primera sesión de Windows con un flujo de prueba, cambia a una segunda
+cuenta estándar y abre el mismo EXE. Verifica que cada cuenta vea solo su
+flujo y que una petición directa al puerto de la otra instancia devuelva 403.
 
 El EXE incorpora el runtime necesario para Dagflow, pero los nodos que crean
 ambientes o ejecutan proyectos Python externos pueden seguir necesitando el

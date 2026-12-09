@@ -8,6 +8,7 @@ from typing import Any, Literal, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..engine.super_nodes import iter_workflow_nodes
 from ..models.execution import Execution, ExecutionStatus, NodeExecution, NodeXCom
 from ..models.node import Node, NodeType
 
@@ -66,13 +67,12 @@ def latest_sensor_output_snapshots(
     Sensor execution that emitted route lists owns both sides of the snapshot,
     including an intentionally empty list.
     """
-    sensor_node_keys = set(
-        db.scalars(
-            select(Node.node_key)
-            .where(Node.workflow_id == workflow_id)
-            .where(Node.type == NodeType.SENSOR)
-        ).all()
-    )
+    root_nodes = db.scalars(
+        select(Node).where(Node.workflow_id == workflow_id).where(Node.type.in_((NodeType.SENSOR, NodeType.SUPER_NODE)))
+    ).all()
+    sensor_node_keys = {
+        node.node_key for node in iter_workflow_nodes(root_nodes) if node.type == NodeType.SENSOR
+    }
     if not sensor_node_keys:
         return []
 

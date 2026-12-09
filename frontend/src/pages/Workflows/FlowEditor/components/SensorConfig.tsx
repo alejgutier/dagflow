@@ -31,6 +31,7 @@ interface SensorConfigProps {
   sensorInterval: { value: number; unit: number };
   impalaConnections: IntegrationConnection[];
   nodeKey?: string | null;
+  internalNode: boolean;
   tr: Translate;
 }
 
@@ -327,13 +328,15 @@ export function SensorConfig({
   setState,
   setCfg,
   sensorType,
-  sensorRecurrenceMode,
+  sensorRecurrenceMode: configuredRecurrenceMode,
   sensorIngestionMode,
   sensorInterval,
   impalaConnections,
   nodeKey,
+  internalNode,
   tr,
 }: SensorConfigProps) {
+  const sensorRecurrenceMode = internalNode ? "once" : configuredRecurrenceMode;
   const sensorOutputMode = normalizeSensorOutputMode(state.config);
   const setSensorOutputMode = (mode: SensorOutputMode) => {
     setState((current) => ({
@@ -393,7 +396,12 @@ export function SensorConfig({
                 </option>
               </select>
             </div>
-            <div className="rounded-xl border border-line bg-bg-panel p-4">
+            {internalNode ? (
+              <p className="helper">
+                {tr("El sensor se evalúa una vez cuando la ejecución llega a él dentro del supernodo.",
+                    "The sensor is checked once when execution reaches it inside the super node.")}
+              </p>
+            ) : <div className="rounded-xl border border-line bg-bg-panel p-4">
               <div className="mb-3 flex items-start gap-3">
                 <div className="rounded-lg border border-brand-400/40 bg-brand-500/10 p-2 text-brand-700 dark:text-brand-200">
                   <Clock className="h-4 w-4" />
@@ -450,7 +458,7 @@ export function SensorConfig({
                   {tr("Cada", "Every")} {durationSummary(Number(state.config.poke_interval_seconds ?? 300))}
                 </div>
               )}
-            </div>
+            </div>}
 
             {sensorType === "recurrence" ? (
               <div className="rounded-xl border border-brand-400/30 bg-brand-500/5 p-4">
@@ -463,7 +471,10 @@ export function SensorConfig({
                       {tr("Sensor de solo recurrencia", "Recurrence-only sensor")}
                     </div>
                     <div className="mt-1 text-xs leading-5 text-ink-secondary">
-                      {tr(
+                      {internalNode ? tr(
+                        "Libera la ejecución cuando se alcanza este nodo.",
+                        "Releases execution when this node is reached.",
+                      ) : tr(
                         "No consulta tablas, archivos ni servicios. Puede liberar una ejecución manual una sola vez o disparar el flujo por intervalo si lo activas.",
                         "It does not query tables, files, or services. It can release one manual execution once or trigger the workflow by interval when enabled.",
                       )}
@@ -885,7 +896,7 @@ export function SensorConfig({
               </div>
             </div>
             )}
-            <div className="helper">
+            {!internalNode && <div className="helper">
               {sensorType === "recurrence"
                 ? sensorRecurrenceMode === "once"
                   ? tr(
@@ -904,7 +915,7 @@ export function SensorConfig({
                       ? "Dagflow evaluates the condition once per execution. If it is not ready, it does not schedule watcher retries."
                       : "Dagflow evaluates the condition once per run. If it is not ready, it closes the run and the watcher retries with this recurrence.",
                   )}
-            </div>
+            </div>}
           </div>
   );
 }
