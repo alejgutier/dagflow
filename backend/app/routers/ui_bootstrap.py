@@ -25,6 +25,7 @@ from ..models.user import User
 from ..models.execution import Execution, ExecutionStatus
 from ..engine.node_contracts import node_contract
 from ..models.node import node_type_value
+from ..engine.super_nodes import iter_workflow_nodes
 from ..routers.dashboard import dashboard_summary
 from ..schemas.admin_request import AdminRequestRead
 from ..schemas.execution import ExecutionRead
@@ -295,6 +296,7 @@ def workflow_editor_bootstrap(
     sensor_outputs: list[WorkflowSensorOutputRead] = []
     if any(node_type_value(node.type) == "sensor" for node in workflow.nodes):
         sensor_summary = _sensor_summary(workflow)
+    if any(node_type_value(node.type) == "sensor" for node in iter_workflow_nodes(workflow.nodes)):
         sensor_outputs = [
             WorkflowSensorOutputRead.model_validate(item)
             for item in latest_sensor_output_snapshots(db, workflow_id)

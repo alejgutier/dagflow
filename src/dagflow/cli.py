@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import webbrowser
+from contextlib import ExitStack
 from importlib import resources
 from pathlib import Path
 from urllib import error as urlerror
@@ -107,12 +108,22 @@ def _configure_environment(
     *,
     host: str = "127.0.0.1",
     port: int = 8000,
+    private_profile: bool = False,
 ) -> None:
     data_dir = home / "data"
     workspaces_dir = home / "workspaces"
     logs_dir = home / "logs"
     backups_dir = home / "backups"
     secrets_dir = home / "secrets"
+    if private_profile:
+        from .windows_local import private_path
+
+        for parts in (
+            ("data", "dagflow.db"), ("data", "dagflow.db-wal"), ("data", "dagflow.db-shm"),
+            ("workspaces", "etl_cache"), ("logs",), ("backups",), ("secrets", "jwt_secret"),
+            ("secrets", "secret_vault_key"), ("runtimes", "sparky"), ("runtimes", "model-scoring"),
+        ):
+            private_path(home, *parts)
     for path in (data_dir, workspaces_dir, logs_dir, backups_dir, secrets_dir):
         path.mkdir(parents=True, exist_ok=True)
 
@@ -141,6 +152,17 @@ def _configure_environment(
     }
     for key, value in defaults.items():
         os.environ.setdefault(key, value)
+    if private_profile:
+        os.environ.update({
+            **{key: defaults[key] for key in (
+                "DATABASE_URL", "WORKSPACES_DIR",
+                "LOGS_DIR", "SQLITE_BACKUP_DIR", "JWT_SECRET", "SECRET_VAULT_KEYS",
+            )},
+            "DAGFLOW_HOME": str(home),
+            "DAGFLOW_DESKTOP_DATA_HOME": str(home),
+            "DAGFLOW_SPARKY_RUNTIME_ROOT": str(home / "runtimes" / "sparky"),
+            "DAGFLOW_MODEL_SCORING_RUNTIME_ROOT": str(home / "runtimes" / "model-scoring"),
+        })
     # Keep a user-managed CORS policy intact, but update the launcher-generated
     # localhost policy when the desktop control center restarts on another port.
     origins = os.environ.get("CORS_ORIGINS", "").strip()
@@ -543,7 +565,22 @@ def main(argv: list[str] | None = None) -> None:
     )
     args = parser.parse_args(raw_argv)
 
-    home = Path(args.home).expanduser().resolve() if args.home else _default_home()
+    windows = os.name == "nt"
+    if windows:
+        from .windows_local import DESKTOP_HOST, windows_data_home
+
+        try:
+            home = windows_data_home(args.home or os.environ.get("DAGFLOW_HOME"))
+        except ValueError:
+            if args.home:
+                raise
+            home = windows_data_home(None)
+            print(f"DAGFLOW_HOME apunta fuera del perfil de Windows. Dagflow usará {home}.")
+        if args.host not in {DESKTOP_HOST, "localhost"}:
+            parser.error("En Windows, Dagflow de escritorio solo escucha en 127.0.0.1.")
+        args.host = DESKTOP_HOST
+    else:
+        home = Path(args.home).expanduser().resolve() if args.home else _default_home()
     os.environ["DAGFLOW_STARTUP_HOME"] = str(home)
     os.environ["DAGFLOW_HTTP_HOST"] = str(args.host)
     os.environ["DAGFLOW_HTTP_PORT"] = str(args.port)
@@ -571,30 +608,60 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     assert frontend_dist is not None
-    _configure_environment(home, frontend_dist, host=args.host, port=args.port)
+    with ExitStack() as lifetime:
+        _run_local_server(args, raw_argv, home, frontend_dist, lifetime, windows=windows)
 
+
+def _run_local_server(
+    args: argparse.Namespace,
+    raw_argv: list[str],
+    home: Path,
+    frontend_dist: Path,
+    lifetime: ExitStack,
+    *,
+    windows: bool,
+) -> None:
     url = f"http://localhost:{args.port}"
     ready_host = "127.0.0.1" if args.host in {"0.0.0.0", "127.0.0.1", "localhost", "::"} else args.host
     ready_url = f"http://{ready_host}:{args.port}"
+    browser_url = url
+    application = "app.main:app"
+    listener = None
+    endpoint = None
 
-    desktop_instance = None
-    if os.name == "nt" and not args.reload:
-        from .windows_desktop import WindowsSingleInstance, dismiss_nuitka_bootstrap_splash
+    if windows:
+        from .windows_desktop import dismiss_nuitka_bootstrap_splash
+        from .windows_local import DESKTOP_STATE, DesktopEndpoint, WindowsProfileLock, bind_desktop_socket
+        from .windows_local import private_path, wait_for_desktop
 
-        desktop_instance = WindowsSingleInstance(args.port)
-        if not desktop_instance.is_primary:
-            # A double-click on Dagflow.exe must focus the existing app rather
-            # than start a second database/server process on the same port.
+        profile_lock = WindowsProfileLock(home)
+        lifetime.callback(profile_lock.close)
+        if not profile_lock.is_primary:
             dismiss_nuitka_bootstrap_splash()
-            _wait_for_http_ready(ready_url, timeout_seconds=45.0)
+            existing = wait_for_desktop(home)
+            if existing is None:
+                raise RuntimeError("No se pudo verificar la instancia activa en el perfil de esta cuenta.")
+            _print_existing_instance(existing.url, opened_browser=not args.no_browser)
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(existing.browser_url)
             return
 
-    # A second source/macOS launch has no Windows mutex protecting it. Detect
-    # the existing service before Uvicorn starts: reusing Dagflow is valid,
-    # while silently accepting an unrelated HTTP service on the same port is not.
-    if _local_service_is_listening(ready_url):
+        state_path = private_path(home, DESKTOP_STATE)
+        state_path.unlink(missing_ok=True)
+        listener = lifetime.enter_context(bind_desktop_socket(args.port))
+        args.port = listener.getsockname()[1]
+        endpoint = DesktopEndpoint(args.port, secrets.token_hex(32))
+        endpoint.publish(home)
+        lifetime.callback(state_path.unlink, missing_ok=True)
+        os.environ["DAGFLOW_DESKTOP_TOKEN"] = endpoint.token
+        lifetime.callback(os.environ.pop, "DAGFLOW_DESKTOP_TOKEN", None)
+        url = ready_url = endpoint.url
+        browser_url = endpoint.browser_url
+        application = "dagflow.windows_local:desktop_app"
+
+    _configure_environment(home, frontend_dist, host=args.host, port=args.port, private_profile=windows)
+
+    if not windows and _local_service_is_listening(ready_url):
         if _existing_service_is_dagflow(ready_url):
             _print_existing_instance(url, opened_browser=not args.no_browser)
             if not args.no_browser:
@@ -609,9 +676,9 @@ def main(argv: list[str] | None = None) -> None:
 
     _print_startup_splash(url, reload=args.reload)
     log_level = "info" if args.verbose else "warning"
-    access_log = bool(args.verbose)
+    access_log = bool(args.verbose) and not windows
 
-    if args.reload:
+    if args.reload and not windows:
         try:
             uvicorn.run(
                 "app.main:app",
@@ -627,14 +694,21 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     config = uvicorn.Config(
-        "app.main:app",
+        application,
         host=args.host,
         port=int(args.port),
-        reload=False,
+        reload=args.reload,
+        factory=windows,
         log_level=log_level,
         access_log=access_log,
+        proxy_headers=not windows,
     )
     server = uvicorn.Server(config)
+    if args.reload:
+        from uvicorn.supervisors import ChangeReload
+
+        ChangeReload(config, target=server.run, sockets=[listener]).run()
+        return
     server_errors: list[BaseException] = []
     server_stopped = threading.Event()
     restart_requested = threading.Event()
@@ -644,7 +718,10 @@ def main(argv: list[str] | None = None) -> None:
 
     def run_server() -> None:
         try:
-            server.run()
+            if listener is None:
+                server.run()
+            else:
+                server.run(sockets=[listener])
         except BaseException as exc:  # noqa: BLE001 - re-raised on the main thread.
             server_errors.append(exc)
         finally:
@@ -683,11 +760,11 @@ def main(argv: list[str] | None = None) -> None:
         return None
 
     try:
-        if os.name == "nt":
+        if windows:
             from .windows_desktop import WindowsTray
 
             tray = WindowsTray(
-                on_open=lambda: webbrowser.open(url),
+                on_open=lambda: webbrowser.open(browser_url),
                 on_exit=request_desktop_exit,
                 on_change_port=request_desktop_port_change,
                 port=args.port,
@@ -705,12 +782,16 @@ def main(argv: list[str] | None = None) -> None:
                 "Comprobando servicios",
                 f"Esperando respuesta segura en {ready_url}…",
             )
-        if _wait_for_http_ready(ready_url, stop_event=server_stopped):
+        ready = (
+            wait_for_desktop(home, stop_event=server_stopped) is not None
+            if endpoint is not None else _wait_for_http_ready(ready_url, stop_event=server_stopped)
+        )
+        if ready:
             _print_ready(url, opened_browser=not args.no_browser)
             if tray is not None:
                 tray.update_status("Abriendo Dagflow", "El motor local ya está disponible…")
             if not args.no_browser:
-                webbrowser.open(url)
+                webbrowser.open(browser_url)
             if tray is not None:
                 tray.mark_ready()
         elif server_errors:
@@ -754,8 +835,6 @@ def main(argv: list[str] | None = None) -> None:
             server_thread.join(timeout=5)
         if tray is not None:
             tray.stop()
-        if desktop_instance is not None:
-            desktop_instance.close()
 
     if restart_requested.is_set():
         restart_argv = (
@@ -763,6 +842,7 @@ def main(argv: list[str] | None = None) -> None:
             if restart_port is not None
             else raw_argv
         )
+        lifetime.close()
         _launch_desktop_replacement(restart_argv)
 
 

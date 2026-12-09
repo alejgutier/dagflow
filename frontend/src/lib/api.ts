@@ -111,6 +111,7 @@ import { isTunneledAccess } from "./networkProfile";
 import { publishSecretChange } from "./secretChanges";
 import { queueWorkflowGraphSave } from "./workflowSaveQueue";
 import { isWorkflowEditConflict, type WorkflowRevisionGuard } from "./workflowRevision";
+import { desktopApiToken } from "./desktopAccess";
 
 const tunneledAccess = isTunneledAccess();
 const API_TIMEOUT_MS = tunneledAccess ? 16_000 : 45_000;
@@ -381,6 +382,10 @@ function shouldClearGetCacheForMutation(config?: AxiosRequestConfig) {
 }
 
 api.interceptors.request.use((config) => {
+  const desktopToken = desktopApiToken();
+  if (desktopToken && config.baseURL === "/api" && /^\/(?![/\\])/.test(config.url ?? "")) {
+    config.headers.set("X-Dagflow-Desktop", desktopToken);
+  }
   if (shouldClearGetCacheForMutation(config)) clearGetCache();
   return config;
 });

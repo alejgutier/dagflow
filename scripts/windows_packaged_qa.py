@@ -42,8 +42,8 @@ def scenario_names(*, include_self_test: bool = True) -> list[str]:
         "unicode_offline_startup",
         "health_frontend_info",
         "single_instance",
+        "profile_isolation",
         "restart_same_profile",
-        "occupied_port",
     ]
 
 
@@ -53,18 +53,33 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _http_get(url: str, timeout: float = 3.0) -> tuple[int, bytes, str]:
-    request = urllib.request.Request(url, headers={"User-Agent": "Dagflow-Windows-QA/1"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+def _http(
+    url: str, *, token: str | None = None, data: dict | None = None,
+) -> tuple[int, bytes, str]:
+    headers = {"User-Agent": "Dagflow-Windows-QA/1"}
+    if token:
+        headers["X-Dagflow-Desktop"] = token
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        url, headers=headers, data=json.dumps(data).encode("utf-8") if data is not None else None,
+    )
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
         return int(response.status), response.read(), str(response.headers.get("content-type") or "")
 
 
-def _wait_ready(base_url: str, timeout: float) -> dict[str, Any]:
+def _desktop_endpoint(home: Path) -> tuple[str, str]:
+    record = json.loads((home / "desktop-instance.json").read_text(encoding="utf-8"))
+    return f"http://127.0.0.1:{int(record['port'])}", record["token"]
+
+
+def _wait_ready(home: Path, timeout: float) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     last_error = "not started"
     while time.monotonic() < deadline:
         try:
-            status, body, _content_type = _http_get(f"{base_url}/api/health")
+            base_url, token = _desktop_endpoint(home)
+            status, body, _content_type = _http(f"{base_url}/api/health", token=token)
             if status == 200:
                 payload = json.loads(body.decode("utf-8"))
                 if str(payload.get("status") or "").lower() in {"ok", "healthy"}:
@@ -73,7 +88,7 @@ def _wait_ready(base_url: str, timeout: float) -> dict[str, Any]:
         except (OSError, urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
             last_error = str(exc)
         time.sleep(0.25)
-    raise TimeoutError(f"Dagflow no respondió en {base_url}: {last_error}")
+    raise TimeoutError(f"Dagflow no respondió para {home}: {last_error}")
 
 
 def _qa_environment() -> dict[str, str]:
@@ -220,7 +235,6 @@ def run_matrix(
     with tempfile.TemporaryDirectory(prefix="dagflow-windows-qa-") as raw_temp:
         profile = Path(raw_temp) / "Perfil QA áé 漢字" / ("ruta-larga-" * 4)
         port = free_port()
-        base_url = f"http://127.0.0.1:{port}"
         def validate_startup_diagnostics() -> str:
             diagnostic_home = profile / "diagnostic"
             result = subprocess.run(
@@ -261,7 +275,7 @@ def run_matrix(
             def start_unicode_offline() -> str:
                 nonlocal primary
                 primary = _launch(exe, port=port, home=profile)
-                payload = _wait_ready(base_url, startup_timeout)
+                payload = _wait_ready(profile, startup_timeout)
                 if primary.poll() is not None:
                     raise RuntimeError(f"Dagflow terminó después de health (rc={primary.returncode}).")
                 return json.dumps(payload, ensure_ascii=False, sort_keys=True)
@@ -269,9 +283,10 @@ def run_matrix(
             record("unicode_offline_startup", start_unicode_offline)
 
             def validate_http() -> str:
-                health_status, health_body, _ = _http_get(f"{base_url}/api/health")
-                root_status, root_body, content_type = _http_get(f"{base_url}/")
-                info_status, info_body, _ = _http_get(f"{base_url}/api/system/info")
+                base_url, token = _desktop_endpoint(profile)
+                health_status, health_body, _ = _http(f"{base_url}/api/health", token=token)
+                root_status, root_body, content_type = _http(f"{base_url}/")
+                info_status, info_body, _ = _http(f"{base_url}/api/system/info", token=token)
                 if (health_status, root_status, info_status) != (200, 200, 200):
                     raise RuntimeError(f"HTTP inesperado: health={health_status}, root={root_status}, info={info_status}")
                 if b"Dagflow" not in root_body or "text/html" not in content_type:
@@ -293,10 +308,48 @@ def run_matrix(
                     raise RuntimeError(f"La segunda apertura terminó con rc={return_code}.")
                 if primary is None or primary.poll() is not None:
                     raise RuntimeError("La segunda apertura detuvo la instancia primaria.")
-                _wait_ready(base_url, 10)
+                _wait_ready(profile, 10)
                 return "Segunda apertura reutilizó la instancia primaria."
 
             record("single_instance", validate_single_instance)
+
+            def validate_profile_isolation() -> str:
+                second_profile = profile.with_name("Perfil QA independiente")
+                primary_url, primary_token = _desktop_endpoint(profile)
+                conflicting_port = int(primary_url.rsplit(":", 1)[1])
+                second = _launch(exe, port=conflicting_port, home=second_profile)
+                try:
+                    _wait_ready(second_profile, startup_timeout)
+                    secondary_url, secondary_token = _desktop_endpoint(second_profile)
+                    if (secondary_url == primary_url or secondary_token == primary_token
+                            or primary.poll() is not None or second.poll() is not None):
+                        raise RuntimeError("Los perfiles no arrancaron como instancias independientes.")
+                    for url, token, name in (
+                        (primary_url, primary_token, "Flujo privado A"),
+                        (secondary_url, secondary_token, "Flujo privado B"),
+                    ):
+                        _http(f"{url}/api/workflows", token=token, data={"name": name})
+                        for unauthorized in (None, secondary_token if token == primary_token else primary_token):
+                            try:
+                                _http(f"{url}/api/workflows", token=unauthorized)
+                            except urllib.error.HTTPError as exc:
+                                if exc.code != 403:
+                                    raise
+                            else:
+                                raise RuntimeError("El servicio permitió leer flujos sin la credencial de su instancia.")
+
+                    for url, token, name in (
+                        (primary_url, primary_token, "Flujo privado A"),
+                        (secondary_url, secondary_token, "Flujo privado B"),
+                    ):
+                        _, body, _ = _http(f"{url}/api/workflows", token=token)
+                        if [workflow["name"] for workflow in json.loads(body)] != [name]:
+                            raise RuntimeError("El listado de flujos contiene datos de otro perfil.")
+                    return "Dos directorios de datos, dos puertos y acceso independiente a sus flujos."
+                finally:
+                    _stop(second)
+
+            record("profile_isolation", validate_profile_isolation)
         finally:
             _stop(primary)
 
@@ -306,7 +359,11 @@ def run_matrix(
             def validate_restart() -> str:
                 nonlocal restart
                 restart = _launch(exe, port=restart_port, home=profile)
-                _wait_ready(f"http://127.0.0.1:{restart_port}", startup_timeout)
+                _wait_ready(profile, startup_timeout)
+                base_url, token = _desktop_endpoint(profile)
+                _, body, _ = _http(f"{base_url}/api/workflows", token=token)
+                if "Flujo privado A" not in [workflow["name"] for workflow in json.loads(body)]:
+                    raise RuntimeError("El flujo privado no se conservó al reiniciar.")
                 database_candidates = list(profile.rglob("dagflow.db"))
                 if not database_candidates:
                     raise RuntimeError("El perfil persistente no contiene dagflow.db después del reinicio.")
@@ -316,23 +373,6 @@ def run_matrix(
         finally:
             _stop(restart)
 
-        occupied_port = free_port()
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
-            blocker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            blocker.bind(("127.0.0.1", occupied_port))
-            blocker.listen(1)
-
-            def validate_occupied_port() -> str:
-                conflicting = _launch(exe, port=occupied_port, home=profile / "occupied")
-                try:
-                    return_code = conflicting.wait(timeout=45)
-                finally:
-                    _stop(conflicting)
-                if return_code == 0:
-                    raise RuntimeError("Dagflow aceptó como propia una aplicación ajena en el puerto ocupado.")
-                return f"Conflicto rechazado con rc={return_code}."
-
-            record("occupied_port", validate_occupied_port)
     return checks
 
 

@@ -10,6 +10,7 @@ import { isTunneledAccess } from "./lib/networkProfile";
 import { registerDagflowServiceWorker } from "./lib/serviceWorker";
 import { bootstrapTheme } from "./lib/theme";
 import { schedulePrimaryRouteWarmup } from "./lib/routeModules";
+import { desktopApiToken } from "./lib/desktopAccess";
 import "./index.css";
 
 const DAGFLOW_FAVICON_URL = "/dagflow-favicon-fox-v3.png";
@@ -29,6 +30,7 @@ function installDagflowFavicon() {
 
 // Apply persisted theme class on <html> before React renders to avoid a flash
 installDagflowFavicon();
+desktopApiToken();
 bootstrapTheme();
 registerDagflowServiceWorker();
 

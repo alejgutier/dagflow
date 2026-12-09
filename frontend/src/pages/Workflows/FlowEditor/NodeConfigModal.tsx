@@ -235,6 +235,7 @@ export function NodeConfigModal({
   onRunFromNodeLabel,
   onRunFromNodeTitle,
   nodeKey,
+  internalNode = false,
   nodeDatabaseId,
   runtimeExecutionId,
   onPreviewLoopEnd,
@@ -260,6 +261,7 @@ export function NodeConfigModal({
   onRunFromNodeLabel?: string;
   onRunFromNodeTitle?: string;
   nodeKey?: string | null;
+  internalNode?: boolean;
   nodeDatabaseId?: number | null;
   runtimeExecutionId?: number | null;
   onPreviewLoopEnd?: () => void;
@@ -1986,6 +1988,7 @@ export function NodeConfigModal({
             sensorInterval={sensorInterval}
             impalaConnections={impalaConnections}
             nodeKey={nodeKey}
+            internalNode={internalNode}
             tr={tr}
           />
         )}

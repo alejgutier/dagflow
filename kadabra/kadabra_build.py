@@ -140,7 +140,7 @@ def restore(bundle: Path, target: Path, force: bool) -> None:
     print("3. Verify: .venv\\Scripts\\python --version")
     print("4. Install runtime dependencies: .venv\\Scripts\\python -m pip install -r backend\\requirements.txt")
     print("5. Run: .venv\\Scripts\\python ejecutar_dagflow.py --port 8010")
-    print("6. Open: http://localhost:8010")
+    print("6. Dagflow opens your browser. To reopen it, use the desktop tray's Open Dagflow action.")
     print("7. Runtime icons and splash are already included; external branding images are optional.")
 
 

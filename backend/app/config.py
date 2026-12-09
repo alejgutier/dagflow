@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     admin_module_enabled: bool = Field(default=False, validation_alias="DAGFLOW_ENABLE_ADMIN_MODULE")
     local_user_username: str = Field(default="", validation_alias="DAGFLOW_LOCAL_USER")
     local_user_full_name: str = Field(default="", validation_alias="DAGFLOW_LOCAL_FULL_NAME")
+    desktop_data_home: Optional[Path] = Field(default=None, validation_alias="DAGFLOW_DESKTOP_DATA_HOME")
 
     database_url: str = f"sqlite:///{BASE_DIR / 'dagflow.db'}"
     db_pool_size: int = Field(default=5, validation_alias="DB_POOL_SIZE")

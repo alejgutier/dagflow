@@ -646,6 +646,10 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     sensor_type = str(config.get("sensor_type") or "query_lz_ingestion").strip()
     recurrence_mode = _sensor_recurrence_mode(config)
+    # Internal nodes use synthetic IDs and run only when their group (or an
+    # explicit internal-node run) reaches them. The root watcher cannot retry them.
+    internal = node.id is not None and node.id < 0
+    watcher_retry = not internal and recurrence_mode != "once" and sensor_type in {"query_lz_ingestion", "recurrence"}
     poke_interval = _positive_int(config.get("poke_interval_seconds"), 300, minimum=1)
     started = time.monotonic()
     started_at = _utc_timestamp()
@@ -680,7 +684,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         f"[dagflow] Sensor '{sensor_type}' checking once"
         + (
             ""
-            if recurrence_mode == "once"
+            if not watcher_retry
             else f" (background retry every {poke_interval}s when configured as a root sensor)"
         ),
     )
@@ -721,7 +725,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         queries=_sensor_query_previews(config, sensor_type),
     )
     try:
-        sensor_route, observed = _poke_sensor(ctx, config, sensor_type)
+        sensor_route, observed = _poke_sensor(ctx, config, sensor_type, node.node_key)
     except Exception as exc:
         _emit_sensor_event(
             ctx,
@@ -810,7 +814,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("system", "[dagflow] sensor no encontró datos para las salidas habilitadas")
         return SENSOR_NO_OUTPUT_RETURN_CODE
 
-    next_poke_at = None if recurrence_mode == "once" else _utc_timestamp_after(poke_interval)
+    next_poke_at = _utc_timestamp_after(poke_interval) if watcher_retry else None
     _emit_sensor_event(
         ctx,
         phase="waiting",
@@ -841,13 +845,13 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     ctx.log(
         "system",
         "[dagflow] sensor habilitó la ruta FALSE; single check finished without scheduling a watcher retry"
-        if recurrence_mode == "once"
+        if not watcher_retry
         else "[dagflow] sensor habilitó la ruta FALSE; closing this run and waiting for the background watcher",
     )
     return SENSOR_WAITING_RETURN_CODE
 
 
-def _poke_sensor(ctx: ExecutionContext, config: dict, sensor_type: str) -> tuple[str, str]:
+def _poke_sensor(ctx: ExecutionContext, config: dict, sensor_type: str, node_key: str) -> tuple[str, str]:
     if sensor_type == "recurrence":
         if _sensor_recurrence_mode(config) == "once":
             return _sensor_route_for_condition(config, True), "recurrence mode=once"
@@ -891,7 +895,7 @@ def _poke_sensor(ctx: ExecutionContext, config: dict, sensor_type: str) -> tuple
         return _sensor_route_for_condition(config, expected_min <= status <= expected_max), f"status={status}"
 
     if sensor_type == "query_lz_ingestion":
-        return _poke_query_lz_ingestion_sensor(ctx, config)
+        return _poke_query_lz_ingestion_sensor(ctx, config, node_key)
 
     raise RuntimeError(f"Unsupported sensor_type: {sensor_type}")
 
@@ -1115,27 +1119,9 @@ def _sensor_route_for_condition(config: Mapping[str, Any], matched: bool) -> str
     return "false" if output_mode in {"false", "both"} else "none"
 
 
-def _limit_sensor_dates_to_watcher_trigger(
-    ctx: ExecutionContext,
-    selected_dates: list[str],
-) -> list[str]:
-    execution = ctx.db.get(Execution, ctx.execution_id)
-    if not execution or str(execution.trigger or "").strip().lower() != "sensor":
-        return selected_dates
-    run_config = dict(execution.run_config or {})
-    triggered_dates = _split_sensor_expected_dates(
-        run_config.get("selected_dates") or run_config.get("sensor_dates")
-    )
-    if not triggered_dates:
-        return selected_dates
-    return [
-        value for value in selected_dates
-        if _value_exists_in_result(value, triggered_dates)
-    ]
-
-
 def _limit_sensor_route_dates_to_watcher_trigger(
     ctx: ExecutionContext,
+    node_key: str,
     matched_dates: list[str],
     missing_dates: list[str],
 ) -> tuple[list[str], list[str]]:
@@ -1143,6 +1129,9 @@ def _limit_sensor_route_dates_to_watcher_trigger(
     if not execution or str(execution.trigger or "").strip().lower() != "sensor":
         return matched_dates, missing_dates
     run_config = dict(execution.run_config or {})
+    triggering_sensor = run_config.get("sensor_node_key") or run_config.get("target_node_key")
+    if triggering_sensor != node_key:
+        return matched_dates, missing_dates
     triggered_matched = _split_sensor_expected_dates(run_config.get("matched_dates"))
     triggered_missing = _split_sensor_expected_dates(run_config.get("missing_dates"))
     if triggered_matched or triggered_missing:
@@ -1363,6 +1352,7 @@ def _poke_query_lz_table_stats_sensor(
     ctx: ExecutionContext,
     config: dict,
     mode: str,
+    node_key: str,
 ) -> tuple[str, str]:
     dsn = _query_lz_sensor_dsn(ctx, config)
     timeout = _positive_int(config.get("query_timeout_seconds") or config.get("timeout_seconds"), 60, minimum=1)
@@ -1402,6 +1392,7 @@ def _poke_query_lz_table_stats_sensor(
             )
             routed_true_dates, routed_false_dates = _limit_sensor_route_dates_to_watcher_trigger(
                 ctx,
+                node_key,
                 matched_dates,
                 missing_dates,
             )
@@ -1486,6 +1477,7 @@ def _poke_query_lz_table_stats_sensor(
     matched_dates, missing_dates = _partition_sensor_expected_dates(source_dates, target_dates)
     routed_true_dates, routed_false_dates = _limit_sensor_route_dates_to_watcher_trigger(
         ctx,
+        node_key,
         matched_dates,
         missing_dates,
     )
@@ -1540,10 +1532,11 @@ def _query_lz_sensor_trigger_allowed(ctx: ExecutionContext, config: dict) -> tup
 def _poke_query_lz_ingestion_sensor(
     ctx: ExecutionContext,
     config: dict,
+    node_key: str,
 ) -> tuple[str, str]:
     mode = _query_lz_ingestion_mode(config)
     if mode in {"table_has_date", "compare_tables"}:
-        return _poke_query_lz_table_stats_sensor(ctx, config, mode)
+        return _poke_query_lz_table_stats_sensor(ctx, config, mode, node_key)
 
     source_sql = str(config.get("source_sql") or "").strip()
     target_sql = str(config.get("target_sql") or "").strip()
@@ -1578,6 +1571,7 @@ def _poke_query_lz_ingestion_sensor(
         )
         routed_true_dates, routed_false_dates = _limit_sensor_route_dates_to_watcher_trigger(
             ctx,
+            node_key,
             matched_dates,
             missing_expected_dates,
         )
@@ -1630,6 +1624,7 @@ def _poke_query_lz_ingestion_sensor(
     )
     routed_true_dates, routed_false_dates = _limit_sensor_route_dates_to_watcher_trigger(
         ctx,
+        node_key,
         matched_dates,
         missing_dates,
     )
@@ -1993,7 +1988,9 @@ def _execute_super_node(ctx: ExecutionContext, node: Node) -> int:
             row = child_execution_rows[key]
             if row.status in NODE_TERMINAL_STATUSES:
                 record_result(key, row.status, row.return_code, row.error_message)
-                if row.status != ExecutionStatus.SKIPPED:
+                if row.status != ExecutionStatus.SKIPPED or (
+                    coerce_node_type(child_by_key[key].type) == NodeType.SENSOR and row.return_code is not None
+                ):
                     xcom_sources[region.end_key if region else key] = key
         if xcom_sources:
             # The checkpoint is already committed. Avoid taking SQLite's

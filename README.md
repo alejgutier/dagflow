@@ -56,13 +56,12 @@ En macOS o Linux:
 .venv/bin/python ejecutar_dagflow.py --port 8010
 ```
 
-El lanzador espera a que FastAPI este listo y luego abre el navegador en
-`http://localhost:<puerto>`. Los datos locales se guardan por defecto en
-`~/.dagflow`; puedes cambiarlo con:
+El lanzador abre el navegador cuando Dagflow está listo. En Windows, usa el
+lanzador o el botón **Abrir Dagflow** de la bandeja para habilitar el acceso a
+tu instancia. Si el puerto preferido está ocupado, Dagflow elige uno libre.
 
-```bash
-dagflow --home /ruta/local/dagflow-data
-```
+El directorio de datos predeterminado es `~/.dagflow`. Puedes elegir otro con
+`dagflow --home RUTA`. En Windows, esa ruta debe estar dentro de tu perfil.
 
 ## Instalacion corporativa desde Artifactory
 
@@ -140,12 +139,9 @@ el mecanismo aprobado por la empresa.
 
 ## Manual de usuario
 
-La aplicación incluye una guía final interactiva en **Ayuda** (`/help`). También
-puedes abrir el HTML directamente en:
-
-```text
-http://localhost:8000/manual-usuario.html
-```
+La aplicación incluye una guía interactiva en **Ayuda** (`/help`). Para abrir
+el manual HTML, agrega `/manual-usuario.html` a la dirección de tu instancia
+local de Dagflow en la misma pestaña.
 
 La revisión del **20 de septiembre de 2026** cubre los 43 nodos de la biblioteca,
 con pasos de configuración, ejemplos, comprobaciones y diagnóstico de errores.
