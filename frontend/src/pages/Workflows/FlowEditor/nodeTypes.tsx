@@ -607,7 +607,6 @@ interface NodePort {
 }
 
 const LOCAL_NODE_RUN_STARTS = new Map<string, number>();
-const SENSOR_WAITING_RETURN_CODE = 75;
 const SENSOR_DISABLED_RETURN_CODE = 76;
 
 const ETL_READ_NODE_TYPES = new Set<NodeType>([
@@ -1101,10 +1100,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const isNodePreparing =
     hasCurrentFlowStatus &&
     nodeShouldShowPreparing(d.flow_execution_preparing, displayFlowStatus);
-  const isSensorWaiting =
-    d.type === "sensor" &&
-    (rawFlowVisualStatus === "waiting" ||
-      (flowStatus === "skipped" && Number(d.flow_execution_return_code) === SENSOR_WAITING_RETURN_CODE));
+  const isSensorWaiting = d.type === "sensor" && rawFlowVisualStatus === "waiting";
   const isSensorChecking = d.type === "sensor" && rawFlowVisualStatus === "checking";
   const isSensorConfiguredPaused = d.type === "sensor" && d.config?.enabled === false;
   const isSensorPaused =

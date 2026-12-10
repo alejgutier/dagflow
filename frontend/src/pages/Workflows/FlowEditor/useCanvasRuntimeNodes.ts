@@ -20,6 +20,7 @@ import {
 import {
   isOptimisticNodeExecution,
   nodeExecutionProgress,
+  SENSOR_WAITING_RETURN_CODE,
   sensorVisualStatusFromSummary,
 } from "./executionState";
 import type { SfNodeData } from "./flowEditorTypes";
@@ -222,11 +223,13 @@ export function useCanvasRuntimeNodes({
         ? "pending"
         : nodeExecution?.status ?? (internal && optimisticLaunchPreparing ? "queued" : undefined);
       const sensorRuntimeVisualStatus = sensorVisualStatusFromSummary(sensorRuntime, nodeData.config);
-      const visualFlowStatus = (
-        activeRunPendingForNode
-          ? "pending"
-          : nodeExecution?.visual_status ?? inferredFlowStatus ?? sensorRuntimeVisualStatus
-      ) as NodeVisualStatus | undefined;
+      const waitingForWatcher =
+        inferredFlowStatus === "skipped" &&
+        nodeExecution?.return_code === SENSOR_WAITING_RETURN_CODE &&
+        sensorRuntimeVisualStatus === "waiting";
+      const visualFlowStatus = (waitingForWatcher
+        ? "waiting"
+        : nodeExecution?.visual_status ?? inferredFlowStatus ?? sensorRuntimeVisualStatus) as NodeVisualStatus | undefined;
       const nodeExecutionErrorMessage =
         !activeRunPendingForNode && (nodeExecution?.status === "failed" || nodeExecution?.status === "cancelled")
           ? nodeExecution?.error_message ?? null

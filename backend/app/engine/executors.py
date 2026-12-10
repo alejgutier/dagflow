@@ -360,6 +360,7 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
         resolved_config = {**dict(resolved_config or {}), ETL_CONFIG_HASH_KEY: raw_config_hash}
     resolved_node = SimpleNamespace(
         id=node.id,
+        super_node_key=getattr(node, "super_node_key", None),
         workflow_id=node.workflow_id,
         node_key=node.node_key,
         name=node.name,
@@ -646,14 +647,21 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     sensor_type = str(config.get("sensor_type") or "query_lz_ingestion").strip()
     recurrence_mode = _sensor_recurrence_mode(config)
-    # Internal nodes use synthetic IDs and run only when their group (or an
-    # explicit internal-node run) reaches them. The root watcher cannot retry them.
-    internal = node.id is not None and node.id < 0
+    internal = bool(getattr(node, "super_node_key", None))
+    if not internal and node.id is not None and node.id < 0 and ctx.execution_id:
+        # Older snapshots of single-child runs predate the scope on each node.
+        execution = ctx.db.get(Execution, ctx.execution_id)
+        internal = bool(execution and (execution.run_config or {}).get("_dagflow_super_node_key"))
+    repeat_here = (
+        internal
+        and str(config.get("recurrence_mode") or "").strip().lower() == "interval"
+        and sensor_type != "recurrence"
+    )
     watcher_retry = not internal and recurrence_mode != "once" and sensor_type in {"query_lz_ingestion", "recurrence"}
     poke_interval = _positive_int(config.get("poke_interval_seconds"), 300, minimum=1)
     started = time.monotonic()
+    deadline = started + _positive_int(config.get("sensor_timeout_minutes"), 60, minimum=1) * 60
     started_at = _utc_timestamp()
-    attempt = 1
 
     if not _sensor_enabled(config):
         ctx.log("system", f"[dagflow] Sensor '{sensor_type}' is paused; watcher will not trigger runs")
@@ -679,15 +687,13 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         )
         return SENSOR_DISABLED_RETURN_CODE
 
-    ctx.log(
-        "system",
-        f"[dagflow] Sensor '{sensor_type}' checking once"
-        + (
-            ""
-            if not watcher_retry
-            else f" (background retry every {poke_interval}s when configured as a root sensor)"
-        ),
-    )
+    check_mode = "checking once"
+    if repeat_here:
+        check_mode = f"checking every {poke_interval}s within the current execution"
+    elif watcher_retry:
+        check_mode += f" (background retry every {poke_interval}s when configured as a root sensor)"
+    ctx.log("system", f"[dagflow] Sensor '{sensor_type}' {check_mode}")
+    queries = _sensor_query_previews(config, sensor_type)
     _emit_sensor_event(
         ctx,
         phase="started",
@@ -696,56 +702,77 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         sensor_state="checking",
         started_at=started_at,
         poke_interval_seconds=poke_interval,
-        queries=_sensor_query_previews(config, sensor_type),
+        queries=queries,
     )
+    attempt = 0
+    poke_started_at = None
+    sensor_route, observed = "none", ""
+    while not ctx.cancel_event.is_set():
+        attempt += 1
+        poke_started_at = _utc_timestamp()
+        _emit_sensor_event(
+            ctx,
+            phase="poke_start",
+            sensor_type=sensor_type,
+            status="checking",
+            sensor_state="checking",
+            attempt=attempt,
+            started_at=started_at,
+            injected_at=poke_started_at,
+            queries=queries,
+        )
+        try:
+            sensor_route, observed = _poke_sensor(ctx, config, sensor_type, node.node_key)
+        except Exception as exc:
+            _emit_sensor_event(
+                ctx,
+                phase="failed",
+                sensor_type=sensor_type,
+                status="failed",
+                sensor_state="error",
+                attempt=attempt,
+                started_at=started_at,
+                injected_at=poke_started_at,
+                completed_at=_utc_timestamp(),
+                observed=f"{type(exc).__name__}: {exc}",
+                error=str(exc),
+            )
+            raise
+        ctx.log("system", f"[dagflow] sensor check #{attempt}: route={sensor_route} ({observed})")
+        if sensor_route != "none" or not repeat_here:
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        delay = min(poke_interval, remaining)
+        _emit_sensor_event(
+            ctx,
+            phase="waiting",
+            sensor_type=sensor_type,
+            status="running",
+            sensor_state="waiting",
+            attempt=attempt,
+            started_at=started_at,
+            observed=observed,
+            next_poke_at=_utc_timestamp_after(delay) if poke_interval < remaining else None,
+        )
+        if _wait_for_cancel(ctx.cancel_event, delay) or time.monotonic() >= deadline:
+            break
+
     if ctx.cancel_event.is_set():
-        ctx.log("system", "[dagflow] sensor cancelled before checking")
+        ctx.log("system", "[dagflow] sensor cancelado")
         _emit_sensor_event(
             ctx,
             phase="cancelled",
             sensor_type=sensor_type,
             status="cancelled",
             sensor_state="cancelled",
-            attempts=0,
+            attempts=attempt,
             started_at=started_at,
             completed_at=_utc_timestamp(),
         )
-        return 130
+        return CANCELLED_RETURN_CODE
 
-    poke_started_at = _utc_timestamp()
-    _emit_sensor_event(
-        ctx,
-        phase="poke_start",
-        sensor_type=sensor_type,
-        status="checking",
-        sensor_state="checking",
-        attempt=attempt,
-        started_at=started_at,
-        injected_at=poke_started_at,
-        queries=_sensor_query_previews(config, sensor_type),
-    )
-    try:
-        sensor_route, observed = _poke_sensor(ctx, config, sensor_type, node.node_key)
-    except Exception as exc:
-        _emit_sensor_event(
-            ctx,
-            phase="failed",
-            sensor_type=sensor_type,
-            status="failed",
-            sensor_state="error",
-            attempt=attempt,
-            started_at=started_at,
-            injected_at=poke_started_at,
-            completed_at=_utc_timestamp(),
-            observed=f"{type(exc).__name__}: {exc}",
-            error=str(exc),
-        )
-        raise
-    ctx.log(
-        "system",
-        f"[dagflow] sensor check #{attempt}: route={sensor_route} "
-        f"({observed})",
-    )
     _emit_xcom(ctx, "sensor_route", sensor_route)
     _emit_xcom(ctx, "sensor_output_mode", _sensor_output_mode(config))
     if sensor_route in {"true", "both"}:
@@ -786,6 +813,8 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         return return_code
 
     if sensor_route == "none":
+        if repeat_here:
+            observed = f"{observed}; se agotó el plazo de espera del sensor"
         _emit_sensor_event(
             ctx,
             phase="no_output",
@@ -815,12 +844,13 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         return SENSOR_NO_OUTPUT_RETURN_CODE
 
     next_poke_at = _utc_timestamp_after(poke_interval) if watcher_retry else None
+    sensor_state = "waiting" if watcher_retry else "condition_not_met"
     _emit_sensor_event(
         ctx,
-        phase="waiting",
+        phase=sensor_state,
         sensor_type=sensor_type,
-        status="waiting",
-        sensor_state="waiting",
+        status="waiting" if watcher_retry else "skipped",
+        sensor_state=sensor_state,
         attempt=attempt,
         attempts=attempt,
         started_at=started_at,
@@ -834,7 +864,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     _emit_sensor_run_payload(
         ctx,
         sensor_type=sensor_type,
-        sensor_state="waiting",
+        sensor_state=sensor_state,
         matched=False,
         observed=observed,
         attempts=attempt,
@@ -844,7 +874,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     )
     ctx.log(
         "system",
-        "[dagflow] sensor habilitó la ruta FALSE; single check finished without scheduling a watcher retry"
+        "[dagflow] sensor habilitó la ruta FALSE y finalizó la comprobación"
         if not watcher_retry
         else "[dagflow] sensor habilitó la ruta FALSE; closing this run and waiting for the background watcher",
     )

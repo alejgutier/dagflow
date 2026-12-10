@@ -336,7 +336,8 @@ export function SensorConfig({
   internalNode,
   tr,
 }: SensorConfigProps) {
-  const sensorRecurrenceMode = internalNode ? "once" : configuredRecurrenceMode;
+  const recurrenceOnlyInternal = internalNode && sensorType === "recurrence";
+  const sensorRecurrenceMode = recurrenceOnlyInternal ? "once" : configuredRecurrenceMode;
   const sensorOutputMode = normalizeSensorOutputMode(state.config);
   const setSensorOutputMode = (mode: SensorOutputMode) => {
     setState((current) => ({
@@ -365,7 +366,11 @@ export function SensorConfig({
                   {tr("Sensor activo", "Sensor active")}
                 </span>
                 <span className="mt-1 block text-xs leading-5 text-ink-secondary">
-                  {state.config.enabled === false
+                  {internalNode
+                    ? state.config.enabled === false
+                      ? tr("Pausado. Se omitirá cuando se ejecute el supernodo.", "Paused. It will be skipped when the super node runs.")
+                      : tr("Activo. Se evalúa cuando la ejecución del supernodo llega a este nodo.", "Active. It is checked when the super node reaches it.")
+                    : state.config.enabled === false
                     ? tr(
                         "Pausado: este Sensor no crea nuevas ejecuciones por watcher. Guarda para detenerlo.",
                         "Paused: this Sensor will not create new watcher executions. Save to stop it.",
@@ -396,12 +401,7 @@ export function SensorConfig({
                 </option>
               </select>
             </div>
-            {internalNode ? (
-              <p className="helper">
-                {tr("El sensor se evalúa una vez cuando la ejecución llega a él dentro del supernodo.",
-                    "The sensor is checked once when execution reaches it inside the super node.")}
-              </p>
-            ) : <div className="rounded-xl border border-line bg-bg-panel p-4">
+            {!recurrenceOnlyInternal && <div className="rounded-xl border border-line bg-bg-panel p-4">
               <div className="mb-3 flex items-start gap-3">
                 <div className="rounded-lg border border-brand-400/40 bg-brand-500/10 p-2 text-brand-700 dark:text-brand-200">
                   <Clock className="h-4 w-4" />
@@ -416,7 +416,12 @@ export function SensorConfig({
                           "Evalúa una sola vez cuando se ejecuta. No agenda reintentos por tiempo.",
                           "Runs one check when executed. It does not schedule timed retries.",
                         )
-                      : tr(
+                      : internalNode
+                        ? tr(
+                            "Si ninguna salida habilitada tiene datos, vuelve a comprobar dentro de la misma ejecución.",
+                            "If no enabled output has data, it checks again within the same run.",
+                          )
+                        : tr(
                           "Dagflow puede reintentar este sensor por watcher con el intervalo configurado.",
                           "Dagflow can retry this sensor through the watcher using the configured interval.",
                         )}
@@ -433,12 +438,13 @@ export function SensorConfig({
                   {
                     id: "interval",
                     title: tr("Por intervalo", "By interval"),
-                    description: tr("Usa watcher.", "Uses watcher."),
+                    description: internalNode ? tr("En la misma ejecución.", "Within the same run.") : tr("Usa watcher.", "Uses watcher."),
                   },
                 ].map((option) => (
                   <button
                     key={option.id}
                     type="button"
+                    aria-pressed={sensorRecurrenceMode === option.id}
                     className={
                       "rounded-lg border px-3 py-2 text-left transition " +
                       (sensorRecurrenceMode === option.id
@@ -862,9 +868,10 @@ export function SensorConfig({
             {sensorRecurrenceMode === "interval" && (
             <div className="grid grid-cols-1 gap-4">
               <div>
-                <label className="label">{tr("Recurrencia del sensor", "Sensor recurrence")}</label>
+                <label className="label" htmlFor="sensor-recurrence-value">{tr("Recurrencia del sensor", "Sensor recurrence")}</label>
                 <div className="mt-1 grid grid-cols-[1fr_130px] gap-2">
                   <input
+                    id="sensor-recurrence-value"
                     type="number"
                     min={1}
                     className="input"
@@ -894,6 +901,18 @@ export function SensorConfig({
                   </select>
                 </div>
               </div>
+              {internalNode && (
+                <label className="label">
+                  {tr("Espera máxima para reintentar (minutos)", "Maximum retry wait (minutes)")}
+                  <input
+                    type="number"
+                    min={1}
+                    className="input mt-1"
+                    value={Number(state.config.sensor_timeout_minutes ?? 60)}
+                    onChange={(e) => setCfg("sensor_timeout_minutes", Math.max(1, Number(e.target.value) || 60))}
+                  />
+                </label>
+              )}
             </div>
             )}
             {!internalNode && <div className="helper">

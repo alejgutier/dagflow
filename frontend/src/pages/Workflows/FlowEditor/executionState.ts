@@ -379,8 +379,11 @@ export function sensorPreviewString(value: unknown): string {
 
 export function sensorStateFromExecution(nodeExecution: NodeExecution, xcoms: Map<string, unknown>, result: Record<string, unknown> | null) {
   const explicitState = sensorPreviewString(result?.sensor_state ?? xcoms.get("sensor_state"));
+  if (nodeExecution.return_code === SENSOR_WAITING_RETURN_CODE && (!explicitState || explicitState === "waiting")) {
+    const nextPokeAt = sensorPreviewString(result?.next_poke_at ?? xcoms.get("next_poke_at"));
+    return nextPokeAt ? "waiting" : "condition_not_met";
+  }
   if (explicitState) return explicitState;
-  if (nodeExecution.return_code === SENSOR_WAITING_RETURN_CODE) return "waiting";
   if (nodeExecution.return_code === SENSOR_DISABLED_RETURN_CODE) return "disabled";
   return nodeExecution.status;
 }
@@ -959,12 +962,7 @@ export function nodeExecutionProgress(
       : null;
   if (status === "success") return 100;
   if (status === "skipped") {
-    return nodeExecution?.return_code === SENSOR_WAITING_RETURN_CODE ||
-      nodeExecution?.return_code === SENSOR_DISABLED_RETURN_CODE
-      ? 0
-      : nodeExecution?.started_at
-        ? 100
-        : 0;
+    return nodeExecution?.started_at && nodeExecution.return_code !== SENSOR_DISABLED_RETURN_CODE ? 100 : 0;
   }
   if (status === "failed" || status === "cancelled") return explicit !== null ? Math.min(explicit, 99) : 0;
   if (status === "queued" || status === "paused") return 0;

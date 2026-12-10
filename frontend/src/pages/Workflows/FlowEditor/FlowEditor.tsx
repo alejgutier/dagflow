@@ -4179,6 +4179,8 @@ function FlowEditorInner({
         ...nodesRef.current.map((node) => node.id),
         ...superNodeNodesRef.current.map((node) => node.id),
       ]);
+      const config = cloneDefaultConfig(type);
+      if (activeSuperNodeId && type === "sensor") config.enabled = true;
       const newNode: Node = {
         id,
         type: "dagflow",
@@ -4186,7 +4188,7 @@ function FlowEditorInner({
         data: {
           label: t(NODE_META[type]?.labelKey ?? "node.python_project"),
           type,
-          config: cloneDefaultConfig(type),
+          config,
           max_retries: 0,
           retry_delay_seconds: 0,
           retry_backoff_multiplier: 1,

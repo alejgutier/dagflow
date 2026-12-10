@@ -1143,6 +1143,7 @@ def _safe_reuse_successful_node_if_available(
 def _runtime_node_payload(node: Any) -> Dict[str, Any]:
     return {
         "id": getattr(node, "id", None),
+        "super_node_key": getattr(node, "super_node_key", None),
         "workflow_id": getattr(node, "workflow_id", None),
         "node_key": getattr(node, "node_key"),
         "name": getattr(node, "name"),
@@ -1168,6 +1169,7 @@ def _runtime_node_payload(node: Any) -> Dict[str, Any]:
 def _runtime_node_from_payload(payload: Mapping[str, Any], workflow_id: int, ordinal: int = 0) -> Any:
     return SimpleNamespace(
         id=int(payload.get("id") or -(ordinal + 1)),
+        super_node_key=payload.get("super_node_key"),
         workflow_id=int(payload.get("workflow_id") or workflow_id),
         node_key=str(payload.get("node_key") or ""),
         name=str(payload.get("name") or payload.get("node_key") or "node"),
@@ -4474,9 +4476,13 @@ def _execute_node_in_worker(
         elif sensor_waiting:
             transition_node_execution(ne, ExecutionStatus.SKIPPED)
             ne.progress_percent = 0
-            ne.error_message = "Sensor waiting: condition not met. Background watcher will retry."
+            if captured_xcom.get("next_poke_at"):
+                ne.error_message = "Sensor waiting: condition not met. Background watcher will retry."
+                log("system", f"[dagflow] <<< node '{node.name}' WAITING (condition not met)")
+            else:
+                ne.error_message = "Sensor completed: FALSE output selected."
+                log("system", f"[dagflow] <<< node '{node.name}' FALSE")
             final_status = ExecutionStatus.SKIPPED
-            log("system", f"[dagflow] <<< node '{node.name}' WAITING (condition not met)")
         elif sensor_no_output:
             transition_node_execution(ne, ExecutionStatus.SKIPPED)
             ne.progress_percent = 0
