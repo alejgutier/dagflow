@@ -1,5 +1,14 @@
 # Novedades de Dagflow
 
+## Versión 1.0.5
+
+**Fecha de producción:** 9 de diciembre de 2026.
+
+- **Sensor en supernodos.** Evalúa sus propias fechas y conserva las salidas TRUE y FALSE al reanudar una ejecución. El editor muestra los valores de los sensores internos.
+- **Aislamiento en Windows.** Cada cuenta usa su propia base de datos, llaves y caché local. Si el puerto preferido está ocupado, Dagflow elige otro y protege el acceso a los flujos de cada instancia.
+- **Zoom del editor.** Conserva el foco al acercar o alejar y guarda el zoom y el encuadre de cada flujo y supernodo por separado.
+- **Ingestion Status y Send Email.** Permite incrustar el reporte de ingestas en el cuerpo del correo y verlo en la vista previa.
+
 ## Versión 1.0.4
 
 **Fecha de producción:** 7 de diciembre de 2026.
@@ -13,13 +22,6 @@
 - **Variables, conexiones y secretos.** Las ejecuciones usan los valores vigentes.
 - **Atlas Generator.** Actualizado a 1.2.1.
 - **Shell.** Modos CMD, PowerShell y Bash. Selecciona varios archivos .bat y compártelos en el ZIP del flujo.
-
-### Correcciones del 9 de diciembre de 2026
-
-- **Sensor en supernodos.** Evalúa sus propias fechas y conserva las salidas TRUE y FALSE al reanudar una ejecución. El editor muestra los valores de los sensores internos.
-- **Aislamiento en Windows.** Cada cuenta usa su propia base de datos, llaves y caché local. Si el puerto preferido está ocupado, Dagflow elige otro y protege el acceso a los flujos de cada instancia.
-- **Zoom del editor.** Conserva el foco al acercar o alejar y guarda el zoom y el encuadre de cada flujo y supernodo por separado.
-- **Ingestion Status y Send Email.** Permite incrustar el reporte de ingestas en el cuerpo del correo y verlo en la vista previa.
 
 ## Versión 1.0.3
 
