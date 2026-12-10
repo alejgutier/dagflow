@@ -11,6 +11,7 @@ def super_node_child_from_payload(payload: Mapping[str, Any], parent: Node, ordi
     node_key = str(payload.get("node_key") or payload.get("id") or f"{parent.node_key}__child_{ordinal + 1}")
     return SimpleNamespace(
         id=-(ordinal + 1),
+        super_node_key=parent.node_key,
         workflow_id=parent.workflow_id,
         node_key=node_key,
         name=str(payload.get("name") or node_key),
