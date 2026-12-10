@@ -3,6 +3,11 @@ const ROUTING_LABEL_ZOOM = 0.55;
 
 const ROUTING_LABELS = new Set(["TRUE", "FALSE", "ALWAYS", "ERROR"]);
 
+export function canvasEdgeLabelZoomStep(zoom: number): number {
+  if (zoom >= DETAIL_LABEL_ZOOM) return DETAIL_LABEL_ZOOM;
+  return zoom >= ROUTING_LABEL_ZOOM ? ROUTING_LABEL_ZOOM : 0;
+}
+
 export interface EdgeLabelVisibilityInput {
   enabled: boolean;
   zoom: number;

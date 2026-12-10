@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { friendlyErrorMessage } from "../../../../lib/errors";
 import { emailsOutsideAttachmentSafeDomains } from "../../../../lib/corporateEmail";
-import { EtlApi, ProjectsApi } from "../../../../lib/api";
+import { EtlApi, ExecutionsApi, ProjectsApi } from "../../../../lib/api";
 import type { EtlAttachmentOption, NodeFormState } from "./types";
 import { changeEmailMessageMode, changeEmailRecipientSharing, EMAIL_MESSAGE_DEFAULTS, EMAIL_RECIPIENT_KEYS, emailEditorConfig, emailHasBlockedExternalAttachments, emailResultMessage, enabledEmailConfigs, updateEmailMessage, type EmailOutcome } from "./emailMessages";
 import {
+  emailBodyTableNodeKeys,
   SEND_EMAIL_ATTACHMENT_LIMIT_BYTES,
   SEND_EMAIL_ATTACHMENT_WARN_BYTES,
   unsafeEmailAttachmentExtension,
@@ -217,6 +218,27 @@ export function useSendEmailController({
     onSettled: () => setPreviewingAttachmentPath(null),
   });
 
+  const selectedBodyTableKeys = emailBodyTableNodeKeys(config.body_table_node_keys);
+  const previewSources = selectedBodyTableKeys.flatMap((nodeId) => {
+    const option = flowAttachmentOptions.find((item) => item.nodeId === nodeId);
+    if (!option?.reportExecutionId || !["table_ingestion_stats", "data_quality_lz"].includes(option.type)) return [];
+    return [{ nodeId, label: option.label, executionId: option.reportExecutionId }];
+  });
+  const tableKey = config.html !== false ? "html_table" : "text_table";
+  const bodyTableQuery = useQuery({
+    queryKey: ["send-email-body-tables", tableKey, previewSources],
+    enabled: open && type === "send_email" && emailBodyPreviewOpen && previewSources.length > 0,
+    placeholderData: undefined,
+    queryFn: async () => {
+      const results = await Promise.all(previewSources.map(async ({ nodeId, label, executionId }) => {
+        const xcoms = await ExecutionsApi.xcoms(executionId, nodeId).catch(() => []);
+        const value = xcoms.find((xcom) => xcom.key === tableKey)?.value;
+        return typeof value === "string" && value.trim() ? [{ label, value: value.trim() }] : [];
+      }));
+      return results.flat();
+    },
+  });
+
   return {
     config,
     anyExternalAttachmentBlocked,
@@ -243,6 +265,11 @@ export function useSendEmailController({
     closeBodyPreview: () => setEmailBodyPreviewOpen(false),
     effectiveAttachmentCount: effectiveAttachmentOptions.length + localAttachmentPaths.length,
     emailBodyPreviewOpen,
+    bodyTablePreview: {
+      count: selectedBodyTableKeys.length,
+      loading: bodyTableQuery.isFetching,
+      tables: bodyTableQuery.data ?? [],
+    },
     externalAttachmentBlocked,
     flowAttachmentOptions,
     localAttachmentError,

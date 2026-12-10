@@ -11,6 +11,7 @@ type Translate = (es: string, en: string) => string;
 interface SendEmailPreviewPortalsProps {
   attachmentHtmlPreview: { path: string; label: string; html: string } | null;
   bodyPreviewOpen: boolean;
+  bodyTablePreview: { count: number; loading: boolean; tables: { label: string; value: string }[] };
   config: Record<string, unknown>;
   onCloseAttachmentPreview: () => void;
   onCloseBodyPreview: () => void;
@@ -21,6 +22,7 @@ interface SendEmailPreviewPortalsProps {
 export function SendEmailPreviewPortals({
   attachmentHtmlPreview,
   bodyPreviewOpen,
+  bodyTablePreview,
   config,
   onCloseAttachmentPreview,
   onCloseBodyPreview,
@@ -79,12 +81,22 @@ export function SendEmailPreviewPortals({
                   </div>;
                 })}
               </dl>
+              {bodyTablePreview.count > 0 && (
+                <p className="border-b border-line px-4 py-2 text-xs text-ink-secondary" role="status">
+                  {bodyTablePreview.loading
+                    ? tr("Cargando las tablas del mensaje…", "Loading message tables…")
+                    : bodyTablePreview.tables.length < bodyTablePreview.count
+                      ? tr("Hay tablas seleccionadas sin resultados disponibles para previsualizar.", "Some selected tables have no results available to preview.")
+                      : tr("Vista previa con los últimos resultados disponibles. El envío usa los resultados de su ejecución.", "Preview uses the latest available results. Each sent message uses results from its own run.")}
+                </p>
+              )}
               <iframe
                 title={tr("Previsualizar correo", "Preview email")}
                 srcDoc={emailBodyPreviewDocument(
                   String(config.body ?? ""),
                   config.html !== false,
                   workflowParameters,
+                  bodyTablePreview.tables,
                 )}
                 sandbox="allow-forms allow-popups allow-modals"
                 referrerPolicy="no-referrer"

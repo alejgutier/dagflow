@@ -82,15 +82,15 @@ export function readCanvasZoom(
   workflowId: number,
   canvasId = "root",
   storage: CanvasViewportStorage | undefined = browserStorage(),
-): number {
-  if (!storage) return CANVAS_DEFAULT_ZOOM;
+): number | null {
+  if (!storage) return null;
   try {
     const viewport = readCanvasViewport(workflowId, canvasId, storage);
     if (viewport) return viewport.zoom;
-    const stored = storage.getItem(canvasZoomStorageKey(workflowId, canvasId));
-    return stored === null ? CANVAS_DEFAULT_ZOOM : normalizeCanvasZoom(stored);
+    const stored = storage.getItem(canvasZoomStorageKey(workflowId, canvasId))?.trim();
+    return stored && Number.isFinite(Number(stored)) ? normalizeCanvasZoom(stored) : null;
   } catch {
-    return CANVAS_DEFAULT_ZOOM;
+    return null;
   }
 }
 

@@ -31,6 +31,7 @@ export interface EtlAttachmentOption {
   label: string;
   type: NodeType;
   config: Record<string, unknown>;
+  reportExecutionId?: number | null;
   detectedPath?: string | null;
   detectedBytes?: number | null;
   reportBytes?: number | null;

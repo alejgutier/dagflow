@@ -29,11 +29,29 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function emailBodyPreviewDocument(body: string, html: boolean, parameters: Record<string, unknown>): string {
+export function emailBodyTableNodeKeys(value: unknown): string[] {
+  const keys = Array.isArray(value) ? value.map(String) : String(value ?? "").split(/[\n,;]+/);
+  return [...new Set(keys.map((key) => key.trim()).filter(Boolean))];
+}
+
+export function emailBodyPreviewDocument(
+  body: string,
+  html: boolean,
+  parameters: Record<string, unknown>,
+  tables: readonly { label: string; value: string }[] = [],
+): string {
   const resolved = resolveWorkflowParameterTokensInText(body, parameters);
   if (!html) {
-    return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:Inter,Arial,sans-serif;line-height:1.55;color:#0f172a;padding:24px;}pre{white-space:pre-wrap;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;}</style></head><body><pre>${escapeHtml(resolved)}</pre></body></html>`;
+    const content = [resolved, ...tables.map(({ label, value }) => `${label}\n${value}`)].filter(Boolean).join("\n\n");
+    return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:Inter,Arial,sans-serif;line-height:1.55;color:#0f172a;padding:24px;}pre{white-space:pre-wrap;font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;}</style></head><body><pre>${escapeHtml(content)}</pre></body></html>`;
   }
-  if (/<html[\s>]|<!doctype/i.test(resolved)) return resolved;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:Inter,Arial,sans-serif;line-height:1.55;color:#0f172a;padding:24px;}table{border-collapse:collapse;}td,th{padding:6px 8px;}</style></head><body>${resolved}</body></html>`;
+  const reports = tables.map(({ label, value }) => value.includes('data-dagflow-report="v2"')
+    ? value
+    : `<section><h3>${escapeHtml(label)}</h3>${value}</section>`).join("\n");
+  const closingTag = /<\/body\s*>/i.exec(resolved) ?? /<\/html\s*>/i.exec(resolved);
+  const content = !reports ? resolved : closingTag
+    ? `${resolved.slice(0, closingTag.index)}\n${reports}\n${resolved.slice(closingTag.index)}`
+    : [resolved, reports].filter(Boolean).join("\n");
+  if (/<html[\s>]|<!doctype/i.test(content)) return content;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:Inter,Arial,sans-serif;line-height:1.55;color:#0f172a;padding:24px;}table{border-collapse:collapse;}td,th{padding:6px 8px;}</style></head><body>${content}</body></html>`;
 }

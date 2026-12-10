@@ -6,10 +6,11 @@ import {
   Panel,
   ReactFlow,
   SelectionMode,
+  useStoreApi,
   useViewport,
   type Edge,
   type Node,
-  type OnMoveEnd,
+  type OnMove,
   type ReactFlowProps,
   type ReactFlowInstance,
   type Viewport,
@@ -18,9 +19,11 @@ import { Focus, Layers3 } from "lucide-react";
 
 import { useTr } from "../../../../lib/i18n";
 import { CANVAS_DEFAULT_VIEWPORT } from "../canvasGeometry";
-import { shouldShowCanvasEdgeLabel } from "../canvasEdgeDensity";
+import { canvasEdgeLabelZoomStep, shouldShowCanvasEdgeLabel } from "../canvasEdgeDensity";
 import { canvasViewLevelForZoom, type CanvasViewLevel } from "../canvasNavigation";
 import {
+  CANVAS_MAX_ZOOM,
+  CANVAS_MIN_ZOOM,
   readCanvasViewport,
   readCanvasZoom,
   writeCanvasViewport,
@@ -112,44 +115,40 @@ export function canvasStatusSummary(nodes: Node[]): CanvasStatusSummary {
   return summary;
 }
 
-export function viewportContainsAnyNode(
+export function restoreCanvasViewport(
   viewport: Viewport,
   nodes: Node[],
   surfaceWidth: number,
   surfaceHeight: number,
-) {
-  if (!nodes.length || surfaceWidth <= 0 || surfaceHeight <= 0 || viewport.zoom <= 0) return false;
+): Viewport {
+  if (surfaceWidth <= 0 || surfaceHeight <= 0) return viewport;
   const left = -viewport.x / viewport.zoom;
   const top = -viewport.y / viewport.zoom;
   const right = left + surfaceWidth / viewport.zoom;
   const bottom = top + surfaceHeight / viewport.zoom;
-  return nodes.some((node) => {
+  const centerX = (left + right) / 2;
+  const centerY = (top + bottom) / 2;
+  let nearest: { x: number; y: number; distance: number } | undefined;
+  for (const node of nodes) {
+    if (node.hidden) continue;
     const width = node.measured?.width ?? node.width ?? 152;
     const height = node.measured?.height ?? node.height ?? 140;
     const nodeLeft = node.position.x;
     const nodeTop = node.position.y;
-    return nodeLeft + width >= left && nodeLeft <= right && nodeTop + height >= top && nodeTop <= bottom;
-  });
-}
-
-export function viewportContainsAllNodes(
-  viewport: Viewport,
-  nodes: Node[],
-  surfaceWidth: number,
-  surfaceHeight: number,
-) {
-  if (!nodes.length || surfaceWidth <= 0 || surfaceHeight <= 0 || viewport.zoom <= 0) return false;
-  const left = -viewport.x / viewport.zoom;
-  const top = -viewport.y / viewport.zoom;
-  const right = left + surfaceWidth / viewport.zoom;
-  const bottom = top + surfaceHeight / viewport.zoom;
-  return nodes.every((node) => {
-    const width = node.measured?.width ?? node.width ?? 152;
-    const height = node.measured?.height ?? node.height ?? 140;
-    const nodeLeft = node.position.x;
-    const nodeTop = node.position.y;
-    return nodeLeft >= left && nodeTop >= top && nodeLeft + width <= right && nodeTop + height <= bottom;
-  });
+    if (nodeLeft + width >= left && nodeLeft <= right && nodeTop + height >= top && nodeTop <= bottom) {
+      return viewport;
+    }
+    const x = nodeLeft + width / 2;
+    const y = nodeTop + height / 2;
+    const distance = (x - centerX) ** 2 + (y - centerY) ** 2;
+    if (!nearest || distance < nearest.distance) nearest = { x, y, distance };
+  }
+  if (!nearest) return viewport;
+  return {
+    x: surfaceWidth / 2 - nearest.x * viewport.zoom,
+    y: surfaceHeight / 2 - nearest.y * viewport.zoom,
+    zoom: viewport.zoom,
+  };
 }
 
 export function countNodesOutsideViewport(
@@ -261,17 +260,18 @@ export function CanvasFlowSurface({
   const [viewportReady, setViewportReady] = useState(false);
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
   const canvasActiveRef = useRef(false);
+  const flowStore = useStoreApi();
   const viewport = useViewport();
-  const { zoom } = viewport;
-  const viewLevel = canvasViewLevelForZoom(zoom);
+  const viewLevel = canvasViewLevelForZoom(viewport.zoom);
+  const edgeLabelZoom = canvasEdgeLabelZoomStep(viewport.zoom);
   const smallReviewMap = executionReview && (surfaceSize.width < 620 || surfaceSize.height < 220);
   const nodeCount = nodes.length;
   const statusSummary = useMemo(() => canvasStatusSummary(nodes), [nodes]);
   const offscreenNodeCount = useMemo(
-    () => viewportReady
+    () => viewportReady && showStatusSummary && nodeCount >= 6
       ? countNodesOutsideViewport(viewport, nodes, surfaceSize.width, surfaceSize.height)
       : 0,
-    [nodes, surfaceSize.height, surfaceSize.width, viewport, viewportReady],
+    [nodeCount, nodes, showStatusSummary, surfaceSize.height, surfaceSize.width, viewport, viewportReady],
   );
   const groupBreadcrumb = useMemo(
     () => viewportReady
@@ -283,17 +283,20 @@ export function CanvasFlowSurface({
     () => readCanvasViewport(workflowId, canvasId),
     [canvasId, workflowId],
   );
-  const initialZoom = useMemo(
+  const storedZoom = useMemo(
     () => storedViewport?.zoom ?? readCanvasZoom(workflowId, canvasId),
     [canvasId, storedViewport, workflowId],
   );
   const defaultViewport = useMemo(
-    () => storedViewport ?? { ...CANVAS_DEFAULT_VIEWPORT, zoom: initialZoom },
-    [initialZoom, storedViewport],
+    () => storedViewport ?? { ...CANVAS_DEFAULT_VIEWPORT, zoom: storedZoom ?? CANVAS_DEFAULT_VIEWPORT.zoom },
+    [storedViewport, storedZoom],
   );
+  const latestViewportRef = useRef<Viewport | null>(null);
   const lastPersistedViewportRef = useRef(defaultViewport);
-  const persistViewport = useCallback<OnMoveEnd>((_event, viewport) => {
-    if (!viewportReady) return;
+  // A move can finish after switching canvases. Save this canvas's tracked view.
+  const persistViewport = useCallback(() => {
+    const viewport = latestViewportRef.current;
+    if (!viewport) return;
     const previous = lastPersistedViewportRef.current;
     if (
       Math.abs(viewport.x - previous.x) < 0.1
@@ -304,7 +307,22 @@ export function CanvasFlowSurface({
     }
     writeCanvasViewport(workflowId, canvasId, viewport);
     lastPersistedViewportRef.current = viewport;
-  }, [canvasId, viewportReady, workflowId]);
+  }, [canvasId, workflowId]);
+  const trackViewport = useCallback<OnMove>((_event, viewport) => {
+    if (!viewportReady) return;
+    const [x, y, zoom] = flowStore.getState().transform;
+    if (viewport.x === x && viewport.y === y && viewport.zoom === zoom) {
+      latestViewportRef.current = viewport;
+    }
+  }, [flowStore, viewportReady]);
+  useLayoutEffect(() => {
+    window.addEventListener("pagehide", persistViewport);
+    return () => {
+      window.removeEventListener("pagehide", persistViewport);
+      persistViewport();
+      latestViewportRef.current = null;
+    };
+  }, [persistViewport]);
   const viewportKey = `${workflowId}:${canvasId}`;
   const initializeViewport = useCallback(() => {
     const instance = flowInstanceRef.current;
@@ -319,42 +337,23 @@ export function CanvasFlowSurface({
         initializationFrameRef.current = null;
         const renderedNodes = instance.getNodes();
         if (!renderedNodes.length) return;
-        // Small workflows should always open as a composed scene instead of
-        // restoring an arbitrary pan with most of the viewport empty. Larger
-        // canvases keep their persisted position only when every node remains
-        // visible; otherwise Dagflow safely reframes the graph.
-        const shouldSmartFrame = renderedNodes.length <= 4;
-        const compactWindowsViewport =
-          document.documentElement.classList.contains("dagflow-platform-windows") &&
-          window.matchMedia("(max-height: 820px)").matches;
-        const maxInitialZoom = compactWindowsViewport ? 1 : shouldSmartFrame ? 1.3 : 1.15;
-        const canRestore = Boolean(
-          !shouldSmartFrame &&
-          storedViewport &&
-          viewportContainsAllNodes(
-            storedViewport,
+        const savedViewport = latestViewportRef.current ?? (storedZoom === null ? null : defaultViewport);
+        if (savedViewport) {
+          await instance.setViewport(restoreCanvasViewport(
+            savedViewport,
             renderedNodes,
             surface.clientWidth,
             surface.clientHeight,
-          ),
-        );
-        if (canRestore && storedViewport) {
-          if (compactWindowsViewport && storedViewport.zoom > maxInitialZoom) {
-            const centerX = (surface.clientWidth / 2 - storedViewport.x) / storedViewport.zoom;
-            const centerY = (surface.clientHeight / 2 - storedViewport.y) / storedViewport.zoom;
-            await instance.setViewport({
-              x: surface.clientWidth / 2 - centerX * maxInitialZoom,
-              y: surface.clientHeight / 2 - centerY * maxInitialZoom,
-              zoom: maxInitialZoom,
-            }, { duration: 0 });
-          } else {
-            await instance.setViewport(storedViewport, { duration: 0 });
-          }
+          ), { duration: 0 });
         } else {
+          const shouldSmartFrame = renderedNodes.length <= 4;
+          const compactWindowsViewport =
+            document.documentElement.classList.contains("dagflow-platform-windows") &&
+            window.matchMedia("(max-height: 820px)").matches;
           await instance.fitView({
             padding: shouldSmartFrame ? 0.32 : 0.16,
-            minZoom: 0.08,
-            maxZoom: maxInitialZoom,
+            minZoom: CANVAS_MIN_ZOOM,
+            maxZoom: compactWindowsViewport ? 1 : shouldSmartFrame ? 1.3 : 1.15,
             duration: 0,
           });
         }
@@ -363,7 +362,7 @@ export function CanvasFlowSurface({
         setViewportReady(true);
       });
     });
-  }, [nodeCount, storedViewport, viewportKey]);
+  }, [defaultViewport, nodeCount, storedZoom, viewportKey]);
 
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
@@ -420,7 +419,7 @@ export function CanvasFlowSurface({
         ].filter(Boolean).join(" "),
         label: insertionTarget ? undefined : shouldShowCanvasEdgeLabel({
           enabled: showEdgeLabels,
-          zoom,
+          zoom: edgeLabelZoom,
           label: edge.label,
           selected: edge.selected,
           highlighted: edgeData?.routeHighlighted,
@@ -428,7 +427,7 @@ export function CanvasFlowSurface({
         }) ? edge.label : undefined,
       };
     }),
-    [edges, insertionTargetEdgeId, showEdgeLabels, zoom],
+    [edgeLabelZoom, edges, insertionTargetEdgeId, showEdgeLabels],
   );
   const fitAllFromHud = useCallback(() => {
     void flowInstanceRef.current?.fitView({ padding: 0.18, duration: 220, maxZoom: 0.75 });
@@ -463,7 +462,11 @@ export function CanvasFlowSurface({
         canvasActiveRef.current = true;
       }}
       onBlurCapture={(event) => {
-        if (!surfaceRef.current?.contains(event.relatedTarget as globalThis.Node | null)) {
+        const nextFocus = event.relatedTarget;
+        // Clicking the empty pane can clear focus without leaving the canvas.
+        if (nextFocus instanceof globalThis.Node
+          && nextFocus !== document.body
+          && !surfaceRef.current?.contains(nextFocus)) {
           canvasActiveRef.current = false;
         }
       }}
@@ -491,6 +494,8 @@ export function CanvasFlowSurface({
       onPaneClick={onPaneClick}
       onSelectionStart={onSelectionStart}
       onSelectionEnd={onSelectionEnd}
+      onMoveStart={trackViewport}
+      onMove={trackViewport}
       onMoveEnd={persistViewport}
       onInit={(instance) => {
         flowInstanceRef.current = instance;
@@ -515,8 +520,8 @@ export function CanvasFlowSurface({
       zoomOnScroll={false}
       zoomOnPinch
       defaultViewport={defaultViewport}
-      minZoom={0.08}
-      maxZoom={4}
+      minZoom={CANVAS_MIN_ZOOM}
+      maxZoom={CANVAS_MAX_ZOOM}
       onlyRenderVisibleElements={nodeCount >= 28}
       deleteKeyCode={null}
       defaultEdgeOptions={{

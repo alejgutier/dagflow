@@ -7,20 +7,23 @@ import {
   type RefObject,
 } from "react";
 import { Focus, Minus, Plus } from "lucide-react";
-import { Panel, useReactFlow, useViewport, type Edge, type Node } from "@xyflow/react";
+import { Panel, useReactFlow, useStore, useStoreApi, type Edge, type Node } from "@xyflow/react";
 
 import {
   CANVAS_ZOOM_PRESETS,
+  CANVAS_ZOOM_STEP,
+  canvasNavigationAction,
   canvasViewLevelForZoom,
   centeredViewportForItems,
-  type CanvasViewLevel,
-  canvasNavigationAction,
   isCanvasTypingTarget,
+  viewportAfterWheelZoom,
+  viewportAtZoom,
+  type CanvasPoint,
+  type CanvasViewLevel,
 } from "../canvasNavigation";
+import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM } from "../canvasViewport";
 
-const MIN_ZOOM = 0.08;
-const MAX_ZOOM = 4;
-const BUTTON_ZOOM_DURATION = 160;
+const BUTTON_ZOOM_DURATION = 150;
 const FIT_DURATION = 220;
 
 interface CanvasZoomControlsProps {
@@ -28,8 +31,12 @@ interface CanvasZoomControlsProps {
   surfaceRef: RefObject<HTMLDivElement>;
 }
 
-function clampZoom(value: number): number {
-  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
+function navigationDuration(duration: number): number {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : duration;
+}
+
+function isPointOnSurface(point: CanvasPoint, surface: Pick<DOMRect, "width" | "height">) {
+  return point.x >= 0 && point.y >= 0 && point.x < surface.width && point.y < surface.height;
 }
 
 export function CanvasZoomControls({
@@ -39,63 +46,135 @@ export function CanvasZoomControls({
   const tr = useTr();
   const [presetsOpen, setPresetsOpen] = useState(false);
   const controlsRef = useRef<HTMLDivElement>(null);
-  const { fitView, getNodes, getViewport, setViewport, zoomIn, zoomOut, zoomTo } =
+  const requestedZoomRef = useRef<{ zoom: number; expiresAt: number } | null>(null);
+  const pointerRef = useRef<CanvasPoint | null>(null);
+  const workAreaRef = useRef<{ center: CanvasPoint; zoom: number } | null>(null);
+  const fitAnimationUntilRef = useRef(0);
+  const { fitView, getNodesBounds, getViewport, setViewport, setCenter } =
     useReactFlow<Node, Edge>();
-  const { zoom } = useViewport();
+  const store = useStoreApi();
+  const zoom = useStore((state) => state.transform[2]);
   const zoomPercent = Math.round(zoom * 100);
   const activeViewLevel = canvasViewLevelForZoom(zoom);
 
-  const fitAll = useCallback(() => {
+  const selectedNodes = useCallback(
+    () => store.getState().nodes.filter((node) => node.selected && !node.hidden),
+    [store],
+  );
+
+  const zoomAtFocus = useCallback((value: number, usePointer = false) => {
+    const bounds = surfaceRef.current?.getBoundingClientRect();
+    if (!bounds?.width || !bounds.height) return;
+    const viewport = getViewport();
+    const pointer = usePointer ? pointerRef.current : null;
+    let anchor = { x: bounds.width / 2, y: bounds.height / 2 };
+    const localPointer = pointer && { x: pointer.x - bounds.left, y: pointer.y - bounds.top };
+    if (localPointer && isPointOnSurface(localPointer, bounds)) {
+      anchor = localPointer;
+    } else {
+      const selected = selectedNodes();
+      if (selected.length > 0) {
+        const selection = getNodesBounds(selected.map((node) => node.id));
+        const selectionCenter = {
+          x: viewport.x + (selection.x + selection.width / 2) * viewport.zoom,
+          y: viewport.y + (selection.y + selection.height / 2) * viewport.zoom,
+        };
+        if (isPointOnSurface(selectionCenter, bounds)) anchor = selectionCenter;
+      }
+    }
+    const duration = navigationDuration(BUTTON_ZOOM_DURATION);
+    const next = viewportAtZoom(viewport, value, anchor);
+    fitAnimationUntilRef.current = 0;
+    requestedZoomRef.current = { zoom: next.zoom, expiresAt: performance.now() + duration };
+    void setViewport(next, { duration, interpolate: "linear" });
+  }, [getNodesBounds, getViewport, selectedNodes, setViewport, surfaceRef]);
+
+  const stepZoom = useCallback((direction: 1 | -1, usePointer = false) => {
+    const requested = requestedZoomRef.current;
+    const base = requested && performance.now() < requested.expiresAt ? requested.zoom : getViewport().zoom;
+    zoomAtFocus(base * CANVAS_ZOOM_STEP ** direction, usePointer);
+  }, [getViewport, zoomAtFocus]);
+
+  const fitAll = useCallback((overview = false) => {
     setPresetsOpen(false);
+    requestedZoomRef.current = null;
+    const surface = surfaceRef.current;
+    const current = getViewport();
+    const currentLevel = canvasViewLevelForZoom(current.zoom);
+    const now = performance.now();
+    if (surface?.clientWidth && surface.clientHeight
+      && now >= fitAnimationUntilRef.current && currentLevel !== "overview") {
+      workAreaRef.current = {
+        center: {
+          x: (surface.clientWidth / 2 - current.x) / current.zoom,
+          y: (surface.clientHeight / 2 - current.y) / current.zoom,
+        },
+        zoom: currentLevel === "work" ? current.zoom : 1,
+      };
+    }
+    const duration = navigationDuration(FIT_DURATION);
+    fitAnimationUntilRef.current = now + duration;
     void fitView({
-      padding: 0.2,
-      duration: FIT_DURATION,
-      maxZoom: 1.5,
+      padding: overview ? 0.18 : 0.2,
+      duration,
+      maxZoom: overview ? 0.75 : 1.5,
     });
-  }, [fitView]);
+  }, [fitView, getViewport, surfaceRef]);
 
   const fitSelection = useCallback(() => {
-    const selectedNodes = getNodes().filter((node) => node.selected);
-    if (selectedNodes.length === 0) return false;
+    const selected = selectedNodes();
+    if (selected.length === 0) return false;
     setPresetsOpen(false);
+    requestedZoomRef.current = null;
+    fitAnimationUntilRef.current = 0;
     void fitView({
-      nodes: selectedNodes,
+      nodes: selected,
       padding: 0.24,
-      duration: FIT_DURATION,
+      duration: navigationDuration(FIT_DURATION),
       maxZoom: 1.5,
     });
     return true;
-  }, [fitView, getNodes]);
+  }, [fitView, selectedNodes]);
 
   const navigateToViewLevel = useCallback((level: CanvasViewLevel) => {
     setPresetsOpen(false);
-    const selectedNodes = getNodes().filter((node) => node.selected);
+    requestedZoomRef.current = null;
     if (level === "overview") {
-      void fitView({ padding: 0.18, duration: FIT_DURATION, maxZoom: 0.75 });
+      fitAll(true);
       return;
     }
+    const wasFitting = performance.now() < fitAnimationUntilRef.current;
+    fitAnimationUntilRef.current = 0;
+    const duration = navigationDuration(FIT_DURATION);
+    const selected = selectedNodes();
     if (level === "work") {
-      if (selectedNodes.length > 0) {
-        void fitView({ nodes: selectedNodes, padding: 0.3, duration: FIT_DURATION, maxZoom: 1 });
+      if (selected.length > 0) {
+        void fitView({ nodes: selected, padding: 0.3, duration, maxZoom: 1 });
       } else {
+        const currentLevel = canvasViewLevelForZoom(getViewport().zoom);
+        const workArea = workAreaRef.current;
+        if (workArea && (currentLevel === "overview" || wasFitting)) {
+          void setCenter(workArea.center.x, workArea.center.y, { zoom: workArea.zoom, duration });
+          return;
+        }
         const surface = surfaceRef.current;
-        const centeredViewport = surface
-          ? centeredViewportForItems(getNodes(), surface.clientWidth, surface.clientHeight, 1)
+        const centeredViewport = currentLevel === "overview" && surface
+          ? centeredViewportForItems(store.getState().nodes, surface.clientWidth, surface.clientHeight, 1)
           : null;
         if (centeredViewport) {
-          void setViewport(centeredViewport, { duration: FIT_DURATION });
+          void setViewport(centeredViewport, { duration });
         } else {
-          void zoomTo(1, { duration: FIT_DURATION });
+          zoomAtFocus(1);
         }
       }
       return;
     }
-    if (selectedNodes.length > 0) {
-      void fitView({ nodes: selectedNodes, padding: 0.34, duration: FIT_DURATION, maxZoom: 1.4 });
+    if (selected.length > 0) {
+      void fitView({ nodes: selected, padding: 0.34, duration, maxZoom: 1.4 });
     } else {
-      void zoomTo(1.35, { duration: FIT_DURATION });
+      zoomAtFocus(1.35);
     }
-  }, [fitView, getNodes, setViewport, surfaceRef, zoomTo]);
+  }, [fitAll, fitView, getViewport, selectedNodes, setCenter, setViewport, store, surfaceRef, zoomAtFocus]);
 
   const contextualFit = useCallback(() => {
     if (activeViewLevel !== "overview" && fitSelection()) return;
@@ -122,9 +201,9 @@ export function CanvasZoomControls({
 
       event.preventDefault();
       event.stopPropagation();
-      if (action === "zoom-in") void zoomIn({ duration: BUTTON_ZOOM_DURATION });
-      if (action === "zoom-out") void zoomOut({ duration: BUTTON_ZOOM_DURATION });
-      if (action === "zoom-reset") void zoomTo(1, { duration: BUTTON_ZOOM_DURATION });
+      if (action === "zoom-in") stepZoom(1, true);
+      if (action === "zoom-out") stepZoom(-1, true);
+      if (action === "zoom-reset") zoomAtFocus(1, true);
       if (action === "fit-all") fitAll();
     };
 
@@ -135,48 +214,58 @@ export function CanvasZoomControls({
     fitAll,
     fitSelection,
     surfaceRef,
-    zoomIn,
-    zoomOut,
-    zoomTo,
+    stepZoom,
+    zoomAtFocus,
   ]);
 
   useEffect(() => {
     const surface = surfaceRef.current;
     if (!surface) return;
 
-    // React Flow handles Ctrl + wheel and trackpad pinch. This fills the macOS
-    // Cmd + wheel gap while preserving the point under the cursor.
-    const onWheel = (event: WheelEvent) => {
-      if (!event.metaKey || event.ctrlKey) return;
-      const bounds = surface.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
+    const samples: WheelEvent[] = [];
+    let frameId: number | null = null;
+    const isCanvasTarget = (target: EventTarget | null) => (
+      target instanceof Element && target.closest(".react-flow__renderer") && !target.closest(".nowheel")
+    );
+    const trackPointer = (event: PointerEvent) => {
+      pointerRef.current = event.pointerType !== "touch" && isCanvasTarget(event.target)
+        ? { x: event.clientX, y: event.clientY }
+        : null;
+    };
+    const clearPointer = () => {
+      pointerRef.current = null;
+    };
+    const applyWheelZoom = () => {
+      frameId = null;
+      const current = getViewport();
+      const next = viewportAfterWheelZoom(current, samples, surface.getBoundingClientRect());
+      samples.length = 0;
+      if (next !== current) void setViewport(next);
+    };
 
+    const onWheel = (event: WheelEvent) => {
+      if (!isCanvasTarget(event.target)) return;
+      requestedZoomRef.current = null;
+      fitAnimationUntilRef.current = 0;
+      if ((!event.metaKey && !event.ctrlKey) || !event.deltaY) return;
+      const { userSelectionActive, connection } = store.getState();
+      if (userSelectionActive || connection.inProgress) return;
       event.preventDefault();
       event.stopPropagation();
-
-      const viewport = getViewport();
-      const delta =
-        event.deltaMode === WheelEvent.DOM_DELTA_LINE
-          ? event.deltaY * 16
-          : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-            ? event.deltaY * bounds.height
-            : event.deltaY;
-      const nextZoom = clampZoom(viewport.zoom * Math.exp(-delta * 0.002));
-      if (Math.abs(nextZoom - viewport.zoom) < 0.0001) return;
-
-      const pointerX = event.clientX - bounds.left;
-      const pointerY = event.clientY - bounds.top;
-      const scale = nextZoom / viewport.zoom;
-      void setViewport({
-        x: pointerX - (pointerX - viewport.x) * scale,
-        y: pointerY - (pointerY - viewport.y) * scale,
-        zoom: nextZoom,
-      });
+      samples.push(event);
+      if (frameId === null) frameId = window.requestAnimationFrame(applyWheelZoom);
     };
 
     surface.addEventListener("wheel", onWheel, { passive: false, capture: true });
-    return () => surface.removeEventListener("wheel", onWheel, { capture: true });
-  }, [getViewport, setViewport, surfaceRef]);
+    surface.addEventListener("pointermove", trackPointer, { passive: true });
+    surface.addEventListener("pointerleave", clearPointer);
+    return () => {
+      surface.removeEventListener("wheel", onWheel, { capture: true });
+      surface.removeEventListener("pointermove", trackPointer);
+      surface.removeEventListener("pointerleave", clearPointer);
+      if (frameId !== null) window.cancelAnimationFrame(frameId);
+    };
+  }, [getViewport, setViewport, store, surfaceRef]);
 
   useEffect(() => {
     if (!presetsOpen) return;
@@ -219,6 +308,9 @@ export function CanvasZoomControls({
               type="button"
               className={activeViewLevel === level ? "is-active" : ""}
               aria-pressed={activeViewLevel === level}
+              title={level === "work"
+                ? tr("Volver a la zona de trabajo o encuadrar la selección", "Return to your work area or fit the selection")
+                : undefined}
               onClick={() => navigateToViewLevel(level)}
             >
               {label}
@@ -244,7 +336,7 @@ export function CanvasZoomControls({
                   className={selected ? "is-active" : ""}
                   onClick={() => {
                     setPresetsOpen(false);
-                    void zoomTo(preset, { duration: BUTTON_ZOOM_DURATION });
+                    zoomAtFocus(preset);
                   }}
                 >
                   {percent}%
@@ -254,41 +346,39 @@ export function CanvasZoomControls({
           </div>
         )}
 
-        {activeViewLevel !== "overview" && (
-          <button
-            type="button"
-            className="canvas-zoom-button canvas-zoom-fine-control"
-            aria-label={tr("Alejar canvas", "Zoom out canvas")}
-            title={tr("Alejar · Ctrl/Cmd + -", "Zoom out Ctrl/Cmd + -")}
-            onClick={() => void zoomOut({ duration: BUTTON_ZOOM_DURATION })}
-          >
-            <Minus aria-hidden="true" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="canvas-zoom-button canvas-zoom-fine-control"
+          aria-label={tr("Alejar canvas", "Zoom out canvas")}
+          title={tr("Alejar · Ctrl/Cmd + -", "Zoom out · Ctrl/Cmd + -")}
+          disabled={zoom <= CANVAS_MIN_ZOOM}
+          onClick={() => stepZoom(-1)}
+        >
+          <Minus aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="canvas-zoom-percentage"
           data-testid="canvas-zoom-percentage"
           data-zoom={zoom.toFixed(4)}
-          aria-label={`Zoom actual: ${zoomPercent}%. Elegir nivel`}
+          aria-label={tr(`Zoom al ${zoomPercent}%. Elegir nivel`, `Zoom at ${zoomPercent}%. Choose level`)}
           aria-haspopup="menu"
           aria-expanded={presetsOpen}
-          title={tr("Elegir nivel · Ctrl/Cmd + 0 vuelve a 100%", "Choose level · Ctrl/Cmd + 0 returns to 100%")}
+          title={tr("Ctrl/Cmd + rueda o pellizco para acercar y alejar", "Ctrl/Cmd + wheel or pinch to zoom in and out")}
           onClick={() => setPresetsOpen((open) => !open)}
         >
           {zoomPercent}%
         </button>
-        {activeViewLevel !== "overview" && (
-          <button
-            type="button"
-            className="canvas-zoom-button canvas-zoom-fine-control"
-            aria-label={tr("Acercar canvas", "Zoom in canvas")}
-            title={tr("Acercar · Ctrl/Cmd + +", "Zoom in · Ctrl/Cmd + +")}
-            onClick={() => void zoomIn({ duration: BUTTON_ZOOM_DURATION })}
-          >
-            <Plus aria-hidden="true" />
-          </button>
-        )}
+        <button
+          type="button"
+          className="canvas-zoom-button canvas-zoom-fine-control"
+          aria-label={tr("Acercar canvas", "Zoom in canvas")}
+          title={tr("Acercar · Ctrl/Cmd + +", "Zoom in · Ctrl/Cmd + +")}
+          disabled={zoom >= CANVAS_MAX_ZOOM}
+          onClick={() => stepZoom(1)}
+        >
+          <Plus aria-hidden="true" />
+        </button>
         <span className="canvas-zoom-divider" aria-hidden="true" />
         <button
           type="button"
