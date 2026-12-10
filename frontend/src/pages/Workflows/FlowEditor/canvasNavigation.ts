@@ -1,4 +1,10 @@
+import { normalizeCanvasZoom } from "./canvasViewport";
+
 export const CANVAS_ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5] as const;
+export const CANVAS_ZOOM_STEP = 1.12;
+
+const WHEEL_LOG_ZOOM_PER_PIXEL = 0.0015;
+const MAX_WHEEL_LOG_ZOOM = 0.15;
 
 export type CanvasViewLevel = "overview" | "work" | "detail";
 
@@ -13,6 +19,45 @@ export interface CanvasViewport {
   x: number;
   y: number;
   zoom: number;
+}
+
+export type CanvasPoint = Pick<CanvasViewport, "x" | "y">;
+
+export function viewportAtZoom(
+  viewport: CanvasViewport,
+  value: number,
+  anchor: CanvasPoint,
+): CanvasViewport {
+  const zoom = normalizeCanvasZoom(value);
+  if (zoom === viewport.zoom) return viewport;
+  const scale = zoom / viewport.zoom;
+  return {
+    x: anchor.x - (anchor.x - viewport.x) * scale,
+    y: anchor.y - (anchor.y - viewport.y) * scale,
+    zoom,
+  };
+}
+
+type CanvasWheelSample = Pick<WheelEvent, "clientX" | "clientY" | "deltaMode" | "deltaY">;
+
+export function viewportAfterWheelZoom(
+  viewport: CanvasViewport,
+  samples: readonly CanvasWheelSample[],
+  bounds: Pick<DOMRect, "left" | "top" | "width" | "height">,
+): CanvasViewport {
+  if (bounds.width <= 0 || bounds.height <= 0) return viewport;
+  let next = viewport;
+  for (const sample of samples) {
+    // Convert wheel line/page units to the same scale as trackpad pixels.
+    const unit = sample.deltaMode === 1 ? 16 : sample.deltaMode === 2 ? bounds.height : 1;
+    const logarithmicStep = Math.max(-MAX_WHEEL_LOG_ZOOM,
+      Math.min(MAX_WHEEL_LOG_ZOOM, -sample.deltaY * unit * WHEEL_LOG_ZOOM_PER_PIXEL));
+    next = viewportAtZoom(next, next.zoom * Math.exp(logarithmicStep), {
+      x: sample.clientX - bounds.left,
+      y: sample.clientY - bounds.top,
+    });
+  }
+  return next;
 }
 
 /** Centers a graph at a fixed semantic zoom without moving any canvas element. */

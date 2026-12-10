@@ -6686,6 +6686,30 @@ def _email_body_table_node_keys(value: Any) -> list[str]:
     return list(dict.fromkeys(_email_attachment_node_keys(value)))
 
 
+def _email_body_table_sources(ctx: ExecutionContext, email_node_key: str) -> dict[str, Any]:
+    from .runner import _load_execution_graph, _visible_upstream_keys_for_scope
+
+    workflow = ctx.db.get(Workflow, ctx.workflow_id)
+    if workflow is None:
+        return {}
+    execution = ctx.db.get(Execution, ctx.execution_id)
+    run_config = (execution.run_config or {}) if execution else {}
+    nodes, edges, _ = _load_execution_graph(ctx.db, workflow, run_config)
+
+    def connected_sources(scope_nodes: list, scope_edges: list) -> dict[str, Any] | None:
+        if any(node.node_key == email_node_key for node in scope_nodes):
+            upstream = _visible_upstream_keys_for_scope(scope_nodes, scope_edges, {email_node_key})
+            return {node.node_key: node for node in scope_nodes if node.node_key in upstream}
+        for node in scope_nodes:
+            if coerce_node_type(node.type) == NodeType.SUPER_NODE:
+                sources = connected_sources(super_node_children(node), super_node_edges(node))
+                if sources is not None:
+                    return sources
+        return None
+
+    return connected_sources(nodes, edges) or {}
+
+
 def _email_body_with_selected_tables(
     ctx: ExecutionContext,
     config: dict[str, Any],
@@ -6698,18 +6722,13 @@ def _email_body_with_selected_tables(
     if not selected_keys:
         return body
 
-    upstream_keys = set(_email_upstream_node_keys(ctx, email_node_key))
+    source_nodes = _email_body_table_sources(ctx, email_node_key)
     html_mode = bool(config.get("html", True))
     sections: list[str] = []
     for node_key in selected_keys:
-        source_node = ctx.db.scalar(
-            select(Node)
-            .where(Node.workflow_id == ctx.workflow_id)
-            .where(Node.node_key == node_key)
-        )
+        source_node = source_nodes.get(node_key)
         if (
-            node_key not in upstream_keys
-            or source_node is None
+            source_node is None
             or coerce_node_type(source_node.type) not in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ}
         ):
             ctx.log(
@@ -6745,8 +6764,13 @@ def _email_body_with_selected_tables(
 
     if not sections:
         return body
-    separator = "\n" if html_mode else "\n\n"
-    return separator.join(part for part in (body, *sections) if part)
+    if not html_mode:
+        return "\n\n".join(part for part in (body, *sections) if part)
+    tables = "\n".join(sections)
+    closing_tag = re.search(r"</body\s*>", body, re.I) or re.search(r"</html\s*>", body, re.I)
+    if closing_tag:
+        return f"{body[:closing_tag.start()]}\n{tables}\n{body[closing_tag.start():]}"
+    return "\n".join(part for part in (body, tables) if part)
 
 
 _EMAIL_ATTACHMENT_XCOM_KEYS = (

@@ -8,6 +8,7 @@ import {
 } from "../../../../lib/corporateEmail";
 import type { IntegrationConnection } from "../../../../lib/types";
 import type { EtlAttachmentOption } from "../NodeConfigModal";
+import { emailBodyTableNodeKeys } from "../nodeConfig/email";
 import { emailResultMessage, type EmailOutcome } from "../nodeConfig/emailMessages";
 
 type Translate = (es: string, en: string) => string;
@@ -139,12 +140,7 @@ export function SendEmailConfig({
     else next.delete(nodeId);
     setCfg("attachment_node_keys", [...next]);
   };
-  const bodyTableNodeKeys = Array.isArray(config.body_table_node_keys)
-    ? (config.body_table_node_keys as unknown[]).map(String).filter(Boolean)
-    : String(config.body_table_node_keys ?? "")
-        .split(/[\n,;]+/)
-        .map((item) => item.trim())
-        .filter(Boolean);
+  const bodyTableNodeKeys = emailBodyTableNodeKeys(config.body_table_node_keys);
   const ingestionTableOptions = flowAttachmentOptions.filter((option) => ["table_ingestion_stats", "data_quality_lz"].includes(option.type));
   const setBodyTableNode = (nodeId: string, checked: boolean) => {
     const next = new Set(bodyTableNodeKeys);

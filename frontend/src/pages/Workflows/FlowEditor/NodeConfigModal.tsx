@@ -2165,6 +2165,7 @@ export function NodeConfigModal({
         <SendEmailPreviewPortals
           attachmentHtmlPreview={sendEmail.attachmentHtmlPreview}
           bodyPreviewOpen={sendEmail.emailBodyPreviewOpen}
+          bodyTablePreview={sendEmail.bodyTablePreview}
           config={sendEmail.config}
           onCloseAttachmentPreview={sendEmail.closeAttachmentPreview}
           onCloseBodyPreview={sendEmail.closeBodyPreview}

@@ -5495,6 +5495,8 @@ function FlowEditorInner({
           label: data.label || nodeId,
           type: data.type,
           config: data.config ?? {},
+          reportExecutionId: runtime?.history?.find((run) => run.html_path || run.status === "success")?.execution_id
+            ?? runtime?.execution_id,
           detectedPath: detected.path,
           detectedBytes: detected.bytes,
           reportBytes: detected.reportBytes,
