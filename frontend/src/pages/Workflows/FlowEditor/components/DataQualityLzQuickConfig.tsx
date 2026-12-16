@@ -1,3 +1,4 @@
+import { NodeConnectionCheck } from "./NodeDependencyCheck";
 import { SIMPLE_QUALITY_CHECKS, simpleQualityTableText, qualityConfigErrors } from "../dataQualityLz";
 import type { IntegrationConnection } from "../../../../lib/types";
 
@@ -9,10 +10,11 @@ export function DataQualityLzQuickConfig({ config, setCfg, impalaConnections, tr
   const errors = qualityConfigErrors(config);
   return <div className="space-y-4 text-ink-primary" data-testid="quality-lz-quick">
     <label className="block text-sm font-medium">{tr("Conexión", "Connection")}
-      <select className="input mt-1" value={String(config.connection_id ?? "")} onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}>
+      <select data-config-field="connection_id" className="input mt-1" value={String(config.connection_id ?? "")} onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}>
         <option value="">{tr("Selecciona una conexión", "Select a connection")}</option>
         {impalaConnections.filter((connection) => connection.is_active).map((connection) => <option key={connection.id} value={connection.id}>{connection.name}</option>)}
       </select>
+      <NodeConnectionCheck id={config.connection_id} />
     </label>
     <label className="block text-sm font-medium">{tr("Tablas a revisar", "Tables to check")}
       <textarea className="input mt-1 min-h-20" value={simpleQualityTableText(config)} onChange={(event) => setCfg("simple_tables", event.target.value)} placeholder={"resultados_riesgos.clientes\ns_productos.productos"} />

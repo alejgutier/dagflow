@@ -215,11 +215,17 @@ export function openExecutionStream(
   executionId: number,
   handlers: StreamHandlers,
   afterId?: number,
+  { includeLogs = true }: { includeLogs?: boolean } = {},
 ): StreamConnection {
+  const params = new URLSearchParams();
+  if (afterId !== undefined) params.set("after_id", String(afterId));
+  if (!includeLogs) params.set("include_logs", "false");
+  const queryString = params.toString();
+  const query = queryString ? `?${queryString}` : "";
   return openSharedStream({
-    key: `execution:${executionId}${afterId === undefined ? "" : `:after:${afterId}`}`,
-    url: `/api/executions/${executionId}/stream${afterId === undefined ? "" : `?after_id=${afterId}`}`,
-    events: ["log", "node", "status"],
+    key: `execution:${executionId}${afterId === undefined ? "" : `:after:${afterId}`}${includeLogs ? "" : ":state"}`,
+    url: `/api/executions/${executionId}/stream${query}`,
+    events: includeLogs ? ["log", "node", "status"] : ["node", "status"],
     onEvent: (event, payload) => {
       if (event === "log") handlers.onLog?.(payload as ExecutionLog);
       else if (event === "node") handlers.onNode?.(payload as NodeExecution);

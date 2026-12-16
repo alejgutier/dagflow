@@ -1,6 +1,12 @@
+import { ResourceImpactPreview } from "../../components/ResourceImpactPreview";
+import { useListDetail } from "../../hooks/useListDetail";
+import { DraftModal } from "../../components/DraftModal";
+import { ListLoadError } from "../../components/ListLoadError";
+import { useListPreference, useListScroll, useListSelection } from "../../hooks/useListContext";
+import { useRememberOpened } from "../../hooks/useWorkspacePreferences";
 import { T, useTr } from "../../lib/i18n";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   AlertTriangle,
@@ -15,6 +21,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -29,6 +36,7 @@ import { ViewModeToggle, type ViewMode } from "../../components/ViewModeToggle";
 import { ProjectForm } from "./ProjectForm";
 import { formatDate } from "../../lib/format";
 import { isTunneledAccess } from "../../lib/networkProfile";
+import { normalizeWorkspaceSearch } from "../../lib/workspaceNavigation";
 import type { Project, ProjectSourceStatus } from "../../lib/types";
 
 const loadProjectOrchestratorPanel = () =>
@@ -74,15 +82,24 @@ export function ProjectsList() {
     queryFn: ProjectsApi.list,
     staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
   });
-  const [editing, setEditing] = useState<Project | null>(null);
+
+  const { item: editing, open: openDetail, close: closeDetail } = useListDetail(
+    "project", projects.data, projects.isSuccess && !projects.isFetching,
+  );
   const [creating, setCreating] = useState(false);
+  const closeForm = () => {
+    setCreating(false);
+    closeDetail();
+  };
   const [orchestratorProject, setOrchestratorProject] = useState<Project | null>(null);
   const [orchestratorHasChanges, setOrchestratorHasChanges] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>("cards");
+  useRememberOpened("project", (orchestratorProject ?? editing)?.id);
+  const [viewMode, setViewMode] = useListPreference<ViewMode>("projects.view", "cards");
+  const [projectSearch, setProjectSearch] = useListPreference("projects.search", "");
   const [sourceMessages, setSourceMessages] = useState<Record<number, { type: "success" | "error"; text: string }>>({});
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [selectedProjectIds, setSelectedProjectIds] = useState<Set<number>>(() => new Set());
+  const [selectedProjectIds, setSelectedProjectIds] = useListSelection("projects.selection");
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const stableProjectListRef = useRef<Project[]>([]);
   const queriedProjects = projects.data;
@@ -98,26 +115,17 @@ export function ProjectsList() {
     }
   }, [queriedProjects, projects.isFetching]);
 
-  const sourceStatusQueries = useQueries({
-    queries: projectList.map((project) => ({
-      queryKey: ["project-source-status", project.id],
-      queryFn: () => ProjectsApi.sourceStatus(project.id),
-      enabled: !tunneledAccess,
-      staleTime: tunneledAccess ? 5 * 60_000 : 15_000,
-      gcTime: tunneledAccess ? 20 * 60_000 : 5 * 60_000,
-      retry: tunneledAccess ? 0 : 1,
-    })),
+  const overview = useQuery({
+    queryKey: ["projects", "overview"],
+    queryFn: ProjectsApi.overview,
+    enabled: !tunneledAccess,
+    staleTime: 30_000,
+    retry: 1,
   });
-  const orchestratorQueries = useQueries({
-    queries: projectList.map((project, index) => ({
-      queryKey: ["project-orchestrator", project.id],
-      queryFn: () => ProjectsApi.orchestrator(project.id),
-      enabled: !tunneledAccess && Boolean(sourceStatusQueries[index]?.data?.prepared),
-      staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
-      gcTime: tunneledAccess ? 20 * 60_000 : 5 * 60_000,
-      retry: tunneledAccess ? 0 : 1,
-    })),
-  });
+  const term = normalizeWorkspaceSearch(projectSearch);
+  const visibleProjects = term ? projectList.filter((project) =>
+    [project.name, project.description, project.local_path, project.repo_url, project.entry_point]
+      .some((value) => value && normalizeWorkspaceSearch(value).includes(term))) : projectList;
   const localCount = projectList.filter((project) => project.source === "local").length;
   const azureCount = projectList.filter((project) => project.source === "azure_devops").length;
   const selectedProjectList = useMemo(
@@ -126,9 +134,10 @@ export function ProjectsList() {
   );
   const selectedProjectCount = selectedProjectList.length;
   const allProjectsSelected =
-    projectList.length > 0 && projectList.every((project) => selectedProjectIds.has(project.id));
+    visibleProjects.length > 0 && visibleProjects.every((project) => selectedProjectIds.has(project.id));
   const initialLoading =
     projects.isLoading && !projects.data && stableProjectListRef.current.length === 0;
+  useListScroll("projects", !initialLoading);
 
   const openOrchestrator = useCallback((project: Project) => {
     setOrchestratorHasChanges(false);
@@ -160,14 +169,16 @@ export function ProjectsList() {
 
   const toggleAllProjects = () => {
     setSelectedProjectIds((previous) => {
-      if (allProjectsSelected) return new Set();
       const next = new Set(previous);
-      projectList.forEach((project) => next.add(project.id));
+      visibleProjects.forEach(({ id }) => {
+        if (allProjectsSelected) next.delete(id);
+        else next.add(id);
+      });
       return next;
     });
   };
   const selectAllProjects = () => {
-    setSelectedProjectIds(new Set(projectList.map((project) => project.id)));
+    setSelectedProjectIds((previous) => new Set([...previous, ...visibleProjects.map(({ id }) => id)]));
   };
 
   const remove = useMutation({
@@ -192,12 +203,13 @@ export function ProjectsList() {
   });
 
   useEffect(() => {
+    if (!projects.data) return;
     const validIds = new Set(projectList.map((project) => project.id));
     setSelectedProjectIds((previous) => {
       const next = new Set([...previous].filter((projectId) => validIds.has(projectId)));
       return next.size === previous.size ? previous : next;
     });
-  }, [projectList]);
+  }, [projectList, projects.data, setSelectedProjectIds]);
 
   const prepareSource = useMutation({
     mutationFn: ({ id, forceRefresh }: { id: number; forceRefresh: boolean }) =>
@@ -223,15 +235,9 @@ export function ProjectsList() {
         has_credentials: current?.has_credentials,
         error: null,
       }));
-      void qc.invalidateQueries({ queryKey: ["projects"] });
-      void qc
-        .refetchQueries({ queryKey: ["project-source-status", variables.id], type: "active" })
-        .catch(() => undefined);
-      void qc.fetchQuery({
-        queryKey: ["project-orchestrator", variables.id],
-        queryFn: () => ProjectsApi.orchestrator(variables.id),
-        staleTime: 0,
-      }).catch(() => undefined);
+      void qc.invalidateQueries({ queryKey: ["projects", "overview"] });
+      void qc.invalidateQueries({ queryKey: ["project-source-status", variables.id] });
+      void qc.invalidateQueries({ queryKey: ["project-orchestrator", variables.id] });
     },
     onError: (err: any, variables) => {
       setSourceMessages((messages) => ({
@@ -260,13 +266,21 @@ export function ProjectsList() {
         }
       />
 
+      {projects.isError && (
+        <ListLoadError message={tr("No se pudieron cargar los proyectos.", "Projects could not be loaded.")}
+          onRetry={() => void projects.refetch()} retrying={projects.isFetching} />
+      )}
+      {overview.isError && (
+        <ListLoadError message={tr("No se pudo comprobar el estado de los proyectos.", "Project status could not be checked.")}
+          onRetry={() => void overview.refetch()} retrying={overview.isFetching} />
+      )}
       {initialLoading ? (
         <PageLoading
           variant="panel"
           title={tr("Cargando proyectos", "Loading projects")}
           description={tr("Preparando repositorios, fuentes y estado del orquestador.", "Preparing repositories, sources and orchestrator status.")}
         />
-      ) : projectList.length === 0 ? (
+      ) : projects.isError && !projectList.length ? null : projectList.length === 0 ? (
         <EmptyState
           title={tr("Sin proyectos todavía", "No projects yet")}
           description={tr("Registra un proyecto local o un repo de Azure DevOps para empezar.", "Register a local project or Azure DevOps repo to get started.")}
@@ -278,6 +292,15 @@ export function ProjectsList() {
         />
       ) : (
         <div className="space-y-5">
+          <label className="relative block max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+            <input type="search" className="input w-full pl-9" aria-label={tr("Buscar proyectos", "Search projects")}
+              placeholder={tr("Buscar por nombre, ruta o repositorio", "Search by name, path or repository")}
+              value={projectSearch} onChange={(event) => setProjectSearch(event.target.value)} />
+          </label>
+          {term && <p className="text-xs text-ink-muted" role="status">
+            {tr(`${visibleProjects.length} de ${projectList.length} proyectos`, `${visibleProjects.length} of ${projectList.length} projects`)}
+          </p>}
           {selectedProjectCount > 0 && (
             <section className="flex flex-col gap-3 rounded-2xl border border-rose-200/70 bg-rose-50/90 p-3 shadow-card dark:border-brand-400/35 dark:bg-slate-950 dark:shadow-[0_18px_50px_-32px_rgba(0,0,0,0.92)] sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-center gap-3">
@@ -298,10 +321,10 @@ export function ProjectsList() {
                 <button
                   className="btn-secondary"
                   onClick={selectAllProjects}
-                  disabled={allProjectsSelected || projectList.length === 0 || bulkRemove.isPending}
+                  disabled={allProjectsSelected || visibleProjects.length === 0 || bulkRemove.isPending}
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  {allProjectsSelected ? "Todos seleccionados" : tr("Seleccionar todos", "Select all")}
+                  {term ? tr("Seleccionar resultados", "Select results") : tr("Seleccionar todos", "Select all")}
                 </button>
                 <button
                   className="btn-secondary"
@@ -369,20 +392,16 @@ export function ProjectsList() {
             className="grid justify-start gap-4"
             style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 320px), 390px))" }}
           >
-            {projectList.map((p, index) => {
-              const sourceStatus = sourceStatusQueries[index]?.data;
-              const checkingSource = Boolean(
-                sourceStatusQueries[index]?.isLoading || sourceStatusQueries[index]?.isFetching,
-              );
+            {visibleProjects.map((p) => {
+              const summary = overview.data?.[p.id];
+              const sourceStatus = summary?.source;
+              const checkingSource = overview.isLoading;
               const sourcePrepared = Boolean(sourceStatus?.prepared);
               const sourceMessage = sourceMessages[p.id];
               const isPreparing = prepareSource.isPending && prepareSource.variables?.id === p.id;
-              const orchestrator = orchestratorQueries[index]?.data;
-              const checkingOrchestrator = Boolean(
-                sourcePrepared &&
-                  (orchestratorQueries[index]?.isLoading || orchestratorQueries[index]?.isFetching),
-              );
-              const orchestratorError = sourcePrepared ? queryErrorDetail(orchestratorQueries[index]?.error) : null;
+              const orchestrator = summary?.orchestrator;
+              const checkingOrchestrator = overview.isLoading;
+              const orchestratorError = summary?.error;
               const canOpenOrchestrator = Boolean(sourcePrepared && orchestrator?.available);
               const entrypoint = p.entry_point
                 ? p.run_as_module
@@ -442,7 +461,7 @@ export function ProjectsList() {
                       </div>
                       {canOpenOrchestrator && (
                         <span className="shrink-0 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-xs font-semibold text-emerald-300">
-                          {orchestrator?.steps.length ?? 0} <T es={"pasos"} en={"steps"} />
+                          {orchestrator?.step_count ?? 0} <T es={"pasos"} en={"steps"} />
                         </span>
                       )}
                     </div>
@@ -613,7 +632,7 @@ export function ProjectsList() {
                     <div className="flex items-center gap-1">
                       <button
                         className="btn-ghost"
-                        onClick={() => setEditing(p)}
+                        onClick={() => openDetail(p)}
                         title={tr("Editar", "Edit")}
                       >
                         <Pencil className="h-4 w-4" />
@@ -640,7 +659,8 @@ export function ProjectsList() {
                   className="h-4 w-4 rounded border-line text-brand-500 focus:ring-brand-500"
                   checked={allProjectsSelected}
                   onChange={toggleAllProjects}
-                  aria-label={tr("Seleccionar todos los proyectos", "Select all projects")}
+                  aria-label={term ? tr("Seleccionar los resultados de proyectos", "Select project results")
+                    : tr("Seleccionar todos los proyectos", "Select all projects")}
                 />
               </div>
               <div><T es={"Proyecto"} en={"Project"} /></div>
@@ -651,20 +671,16 @@ export function ProjectsList() {
               <div className="text-right"><T es={"Acciones"} en={"Actions"} /></div>
             </div>
             <div className="divide-y divide-line">
-              {projectList.map((p, index) => {
-                const sourceStatus = sourceStatusQueries[index]?.data;
-                const checkingSource = Boolean(
-                  sourceStatusQueries[index]?.isLoading || sourceStatusQueries[index]?.isFetching,
-                );
+              {visibleProjects.map((p) => {
+                const summary = overview.data?.[p.id];
+                const sourceStatus = summary?.source;
+                const checkingSource = overview.isLoading;
                 const sourcePrepared = Boolean(sourceStatus?.prepared);
                 const sourceMessage = sourceMessages[p.id];
                 const isPreparing = prepareSource.isPending && prepareSource.variables?.id === p.id;
-                const orchestrator = orchestratorQueries[index]?.data;
-                const checkingOrchestrator = Boolean(
-                  sourcePrepared &&
-                    (orchestratorQueries[index]?.isLoading || orchestratorQueries[index]?.isFetching),
-                );
-                const orchestratorError = sourcePrepared ? queryErrorDetail(orchestratorQueries[index]?.error) : null;
+                const orchestrator = summary?.orchestrator;
+                const checkingOrchestrator = overview.isLoading;
+                const orchestratorError = summary?.error;
                 const canOpenOrchestrator = Boolean(sourcePrepared && orchestrator?.available);
                 const entrypoint = p.entry_point
                   ? p.run_as_module
@@ -743,7 +759,7 @@ export function ProjectsList() {
                           onPointerEnter={preloadProjectOrchestratorPanel}
                           onFocus={preloadProjectOrchestratorPanel}
                         >
-                          {orchestrator?.steps.length ?? 0} <T es={"pasos"} en={"steps"} />
+                          {orchestrator?.step_count ?? 0} <T es={"pasos"} en={"steps"} />
                         </button>
                       ) : (
                         <span className="text-xs font-medium text-ink-muted"><T es={"No disponible"} en={"Not available"} /></span>
@@ -782,7 +798,7 @@ export function ProjectsList() {
                           <span>{sourcePrepared ? tr("Actualizar", "Update") : "Clonar"}</span>
                         </button>
                       )}
-                      <button className="btn-ghost" onClick={() => setEditing(p)} title={tr("Editar", "Edit")}>
+                      <button className="btn-ghost" onClick={() => openDetail(p)} title={tr("Editar", "Edit")}>
                         <Pencil className="h-4 w-4" />
                       </button>
                       <button
@@ -802,23 +818,18 @@ export function ProjectsList() {
         </div>
       )}
 
-      <Modal
+      <DraftModal
         open={creating || editing !== null}
-        onClose={() => {
-          setCreating(false);
-          setEditing(null);
-        }}
+        onClose={closeForm}
         title={editing ? tr(`Editar proyecto: ${editing.name}`, `Edit project: ${editing.name}`) : tr("Nuevo proyecto", "New project")}
         widthClassName="max-w-3xl"
       >
         <ProjectForm
+          key={editing?.id ?? "new"}
           initial={editing}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          onClose={closeForm}
         />
-      </Modal>
+      </DraftModal>
 
       <Modal
         open={orchestratorProject !== null}
@@ -912,6 +923,7 @@ export function ProjectsList() {
             </div>
           )}
         </div>
+        {deletingProject && <ResourceImpactPreview kind="project" id={deletingProject.id} />}
       </Modal>
       <ConfirmDialog
         open={bulkDeleteOpen}

@@ -1,6 +1,6 @@
 # Dagflow
 
-**Versión 1.0.5 · Fecha de producción: 9 de diciembre de 2026.**
+**Versión 1.1.0 · Fecha de producción: 16 de diciembre de 2026.**
 
 Consulta las novedades, correcciones y limitaciones conocidas en
 **Ayuda → Novedades** o en el [changelog completo](CHANGELOG.md).
@@ -323,6 +323,81 @@ de XCom:
 La huella se consulta desde el detalle de la ejecucion y la capacidad disponible
 desde **Configuracion > Plano de ejecucion**. Guia operacional:
 [docs/execution-platform.md](docs/execution-platform.md).
+
+## Nodos de desarrollo
+
+Abre Dagflow con su lanzador habitual y entra en **Configuración → Nodos de desarrollo**.
+La primera vez crea una contraseña de desarrollo en la pestaña que abre el lanzador.
+Después basta con la contraseña para desbloquear la consola local. Allí puedes habilitar
+Semantic, Mimic, Paradox y Nexo por revisión y crear un flujo privado de prueba.
+**Bloquear sesión** vuelve a ocultar los flujos de prueba y su historial en esa sesión.
+Las revisiones habilitadas y sus versiones se conservan en tu perfil habitual.
+
+En instalaciones con inicio de sesión, `DAGFLOW_DEVELOPMENT_ADMIN_EMAIL` identifica
+la cuenta administradora autorizada para las pruebas.
+
+La primera revisión de **Semantic** resuelve conceptos registrados en esa
+consola sobre salidas Parquet ya publicadas por Dagflow. La definición registra
+los nodos productores, la relación entre fuentes y las reglas de filtrado. El
+flujo guarda la versión elegida y publica un dataset para los nodos siguientes.
+
+La revisión 2 de **Semantic** prepara datasets de entrenamiento. Describe la
+pregunta en el nodo para buscar en los nombres de columnas y en los alias de
+los conceptos registrados sobre las salidas Parquet de tu cuenta. Si enumeras
+`variables: uso mensual, antigüedad`, el asistente señala
+cuáles de esos nombres carecen de coincidencias en el catálogo consultado.
+Selecciona observaciones con etiqueta y fin de observación, e historial con
+fecha de disponibilidad. Semantic cruza cada entidad con el registro más
+reciente que ya existía en su fecha de corte, comprueba que las etiquetas cubran
+el horizonte y registra la cobertura de las variables. Las fechas sin zona se
+interpretan en hora Bogotá. El plan queda versionado con ambas salidas de origen.
+
+La revisión 3, **Semantic · Asistente de modelación**, propone un dataset a partir
+de una pregunta, explica las variables encontradas, detecta faltantes y calcula
+ventanas históricas sobre varias fuentes. Para explorar el caso de cancelación
+sin configurar fuentes, habilita la revisión 3 en tu consola privada y selecciona
+**Probar con datos sintéticos** en el nodo. La [guía de Semantic](docs/semantic.md)
+explica cómo pasar de la demostración a tus salidas de Dagflow, interpretar la
+validación temporal y fijar una versión reproducible.
+
+La revisión 4, **Semantic · Inteligencia semántica**, añade un modelo neuronal
+local, un grafo de entidades y fuentes, consulta opcional de metadatos de Impala
+y generación de etiquetas por eventos con evaluación temporal de cada variable.
+La [demostración de Semantic 4](docs/semantic.md#revisión-4) permite comparar
+horizontes de 15, 30 y 60 días sobre los mismos 180 casos sintéticos. Se habilita
+por separado y conserva los planes y diccionarios anteriores.
+
+La revisión 5, **Semantic · Laboratorio de modelación**, relaciona vocabulario
+de negocio con columnas de Dagflow, propone fórmulas, compara conjuntos de
+variables en varios cortes y recupera evidencia de modelos anteriores. También
+permite seguir cambios de esquema en Impala desde una instalación local.
+Consulta la [guía del laboratorio](docs/semantic.md#revisión-5) y la
+[plantilla de catálogo](docs/semantic-catalogo-ejemplo.csv). Sigue siendo un
+nodo de desarrollo con autorización independiente.
+
+La revisión 6, **Semantic · Modelación asistida**, permite importar definiciones
+externas, aclarar objetivos, aprender de decisiones privadas y generar un flujo
+editable de preparación de datos con control de calidad. Incluye evaluaciones
+sintéticas y una prueba para proyectos propios, con descarga de métricas agregadas.
+Consulta la [guía de la revisión 6](docs/semantic.md#revisión-6). Requiere
+habilitación independiente en la consola de desarrollo.
+
+**Mimic · Aprender con ejemplos**, revisión 1, permite enseñar una transformación
+con tablas de entrada y resultado, contrastar reglas posibles y validarlas con
+un caso independiente. Una receta aprobada se puede ejecutar sobre publicaciones
+de Dagflow y, cuando hay equivalencia, convertir en un flujo privado editable.
+Su habilitación es independiente de Semantic. La [guía de Mimic](docs/mimic.md)
+incluye una prueba sin archivos y un ejemplo para ejecutar de principio a fin.
+
+La [revisión 2 de Mimic](docs/mimic-2.md) combina hasta cuatro fuentes,
+acepta CSV y Excel, interpreta instrucciones breves y comprueba la receta
+con casos independientes. Se activa por separado. El [ejemplo mensual](docs/mimic-2-ejemplo.zip)
+incluye datos de enseñanza, validación, aplicación y evaluación.
+En esa misma revisión, la [búsqueda profunda](docs/mimic-2.md#búsqueda-profunda)
+permite descubrir y revisar transformaciones encadenadas. Es opcional y está
+desactivada de forma predeterminada. Los [ejercicios avanzados](docs/mimic-avanzado.zip)
+incluyen una cadena de ocho etapas y una decisión entre tres reglas.
+Consulta también la [evaluación por lotes](docs/mimic-2.md#evaluar-por-lotes).
 
 ## DataFrames en Python Script
 

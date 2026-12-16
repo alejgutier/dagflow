@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
-from typing import Any, Optional
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Annotated, Any, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
+from ..services.development_nodes import can_manage_development_nodes
 from ..crud import executions as crud_executions, workflows as crud_workflows
 from ..database import get_db
 from ..engine import (
@@ -39,6 +41,7 @@ from ..schemas.execution import (
     ExecutionCanvasHistoryItem,
     ExecutionCanvasRead,
     ExecutionDetailRead,
+    ExecutionHistoryRead,
     ExecutionLogRead,
     ApprovalDecisionRequest,
     ApprovalRequestRead,
@@ -209,6 +212,38 @@ def list_executions(
 ):
     return crud_executions.list_executions(
         db, workflow_id=workflow_id, limit=limit, owner_id=user.id
+    )
+
+
+@router.get("/history", response_model=ExecutionHistoryRead)
+def execution_history(
+    workflow_id: Annotated[int | None, Query(ge=1)] = None,
+    q: Annotated[str, Query(max_length=255)] = "",
+    kind: crud_executions.ExecutionKind | None = None,
+    execution_status: Annotated[ExecutionStatus | None, Query(alias="status")] = None,
+    started_from: date | None = None,
+    started_to: date | None = None,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 50,
+    compact: bool = False,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if started_from and started_to and started_from > started_to:
+        raise HTTPException(status_code=422, detail="La fecha final debe ser igual o posterior a la inicial.")
+    if started_to == date.max:
+        raise HTTPException(status_code=422, detail="La fecha final debe ser anterior a 9999-12-31.")
+    bogota = ZoneInfo("America/Bogota")
+
+    def utc_boundary(day: date | None) -> datetime | None:
+        if day is None:
+            return None
+        return datetime.combine(day, time.min, bogota).astimezone(timezone.utc).replace(tzinfo=None)
+
+    return crud_executions.execution_history(
+        db, owner_id=user.id, workflow_id=workflow_id, query=q, kind=kind, status=execution_status,
+        page=page, page_size=page_size, start_utc=utc_boundary(started_from),
+        end_utc=utc_boundary(started_to + timedelta(days=1) if started_to else None), compact=compact,
     )
 
 
@@ -735,11 +770,12 @@ def get_execution_xcoms(
     node_key: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    limit: Annotated[Optional[int], Query(ge=1, le=500)] = None,
 ):
     execution = crud_executions.get_execution(db, execution_id, owner_id=user.id)
     if not execution:
         raise HTTPException(status_code=404, detail="Execution not found")
-    return crud_executions.list_xcoms(db, execution_id, node_key=node_key)
+    return crud_executions.list_xcoms(db, execution_id, node_key=node_key, limit=limit)
 
 
 @router.post(
@@ -846,6 +882,7 @@ def retry(
             db,
             execution_id,
             server_local_resources_allowed=can_use_server_local_resources(user, request),
+            development_actor_id=user.id if workflow.development_mode and can_manage_development_nodes(user, request) else None,
         )
     except ExecutionConcurrencyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
@@ -892,6 +929,7 @@ def replay(
             logical_date=execution.logical_date,
             run_config=replay_config,
             server_local_resources_allowed=can_use_server_local_resources(user, request),
+            development_actor_id=user.id if workflow.development_mode and can_manage_development_nodes(user, request) else None,
         )
     except ExecutionConcurrencyError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

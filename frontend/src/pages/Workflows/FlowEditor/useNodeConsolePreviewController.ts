@@ -1,27 +1,12 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Node } from "@xyflow/react";
 
 import { ExecutionsApi } from "../../../lib/api";
 import { openExecutionStream } from "../../../lib/stream";
-import type {
-  ExecutionDetail,
-  ExecutionLog,
-  ExecutionStatus,
-  NodeExecution,
-} from "../../../lib/types";
-import {
-  buildNodeConsoleSnapshot,
-  isNodeConsoleLog,
-  mergeExecutionLogs,
-  selectNodeConsoleExecutionDetail,
-} from "./nodeObservability";
+import type { ExecutionDetail, ExecutionLog, ExecutionStatus, NodeExecution } from "../../../lib/types";
+import { mergeNodeExecution } from "./executionState";
+import { buildNodeConsoleSnapshot, isNodeConsoleLog, mergeExecutionLogs, selectNodeConsoleExecutionDetail } from "./nodeObservability";
 
 type ConsoleNodeData = {
   label?: string;
@@ -29,17 +14,21 @@ type ConsoleNodeData = {
   config?: Record<string, unknown>;
 };
 
-export interface NodeConsolePreviewControllerParams {
+interface NodeConsolePreviewControllerParams {
   workflowId: number;
   nodes: Node[];
   activeFlowExecutionDetail?: ExecutionDetail | null;
 }
 
-const TERMINAL_EXECUTION_STATUSES = new Set<ExecutionStatus>(["success", "failed", "cancelled", "skipped"]);
-
-function isTerminalExecutionStatus(status?: ExecutionStatus | null) {
-  return Boolean(status && TERMINAL_EXECUTION_STATUSES.has(status));
+interface ConsoleRun {
+  id: number;
+  node: NodeExecution | null;
+  status: ExecutionStatus;
+  stateVersion?: number;
 }
+
+const LOG_PAGE_SIZE = 500;
+const LOG_FLUSH_INTERVAL_MS = 40;
 
 function consoleNodeLabels(node?: Node | null) {
   const data = node?.data as ConsoleNodeData | undefined;
@@ -61,33 +50,24 @@ export function useNodeConsolePreviewController({
 }: NodeConsolePreviewControllerParams) {
   const qc = useQueryClient();
   const [nodeId, setNodeId] = useState<string | null>(null);
-  const [executionId, setExecutionId] = useState<number | null>(null);
-  const [status, setStatus] = useState<ExecutionStatus | null>(null);
-  const [nodeExecution, setNodeExecution] = useState<NodeExecution | null>(null);
-  const [logs, setLogs] = useState<ExecutionLog[]>([]);
-  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [run, setRun] = useState<ConsoleRun | null>(null);
+  const [liveLogs, setLiveLogs] = useState<ExecutionLog[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
   const [logError, setLogError] = useState<string | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const latestLogIdRef = useRef(0);
+  const syncRef = useRef<(() => void) | null>(null);
+  const executionId = run?.id ?? null;
 
-  const resetConsoleState = useCallback(() => {
-    setNodeId(null);
-    setExecutionId(null);
-    setStatus(null);
-    setNodeExecution(null);
-    setLogs([]);
-    setLoadingLogs(false);
+  const open = useCallback((nextNodeId: string | null) => {
+    setNodeId(nextNodeId);
+    setRun(null);
+    setLiveLogs([]);
     setStreamConnected(false);
     setLogError(null);
-    latestLogIdRef.current = 0;
   }, []);
 
   useEffect(() => {
-    if (nodeId && !nodes.some((node) => node.id === nodeId)) {
-      resetConsoleState();
-    }
-  }, [nodeId, nodes, resetConsoleState]);
+    if (nodeId && !nodes.some((node) => node.id === nodeId)) open(null);
+  }, [nodeId, nodes, open]);
 
   const recentExecution = useQuery({
     queryKey: ["node-console-recent-execution", workflowId, nodeId],
@@ -101,313 +81,208 @@ export function useNodeConsolePreviewController({
     enabled: Boolean(nodeId),
     staleTime: 0,
     retry: 1,
-    // A child of a Super Node may not have its execution row yet when the
-    // console opens. Discover it while waiting, then use the pinned stream.
+    // A child of a Super Node may not have its execution row when the console opens.
     refetchInterval: nodeId && !executionId ? 1500 : false,
     refetchIntervalInBackground: false,
   });
 
-  const recentExecutionData = recentExecution.data;
-  const recentExecutionFetching = recentExecution.isFetching;
-  const refetchRecentExecution = recentExecution.refetch;
-
-  useEffect(() => {
-    if (!nodeId) {
-      setExecutionId(null);
-      setStatus(null);
-      setNodeExecution(null);
-      setLogs([]);
-      setLoadingLogs(false);
-      setStreamConnected(false);
-      setLogError(null);
-      return;
-    }
-
-    const detail = selectNodeConsoleExecutionDetail(
-      nodeId,
-      executionId,
-      [activeFlowExecutionDetail, recentExecutionData],
-    );
-
-    if (!detail) {
-      // A newer execution for another canvas node may replace the editor's
-      // globally tracked detail. Preserve this console's pinned execution
-      // until its own stream/poll reaches a terminal state.
-      if (!recentExecutionFetching && !executionId) {
-        setExecutionId(null);
-        setStatus(null);
-        setNodeExecution(null);
-      }
-      return;
-    }
-
-    const matchingNodeExecution = detail.node_executions.find((node) => node.node_key === nodeId) ?? null;
-    setExecutionId((current) => {
-      if (current !== detail.id) {
-        setLogs([]);
-        setLogError(null);
-        latestLogIdRef.current = 0;
-      }
-      return detail.id;
-    });
-    setNodeExecution(matchingNodeExecution);
-    setStatus(matchingNodeExecution?.status ?? detail.status ?? null);
-  }, [
-    activeFlowExecutionDetail,
-    executionId,
-    nodeId,
-    recentExecutionData,
-    recentExecutionFetching,
-    setExecutionId,
-    setLogError,
-    setLogs,
-    setLoadingLogs,
-    setNodeExecution,
-    setStatus,
-    setStreamConnected,
-  ]);
-
-  useEffect(() => {
-    if (!nodeId || !executionId) {
-      setStreamConnected(false);
-      return;
-    }
-
-    let cancelled = false;
-    const mergeLogs = (incoming: ExecutionLog[]) => {
-      if (cancelled) return;
-      const filtered = incoming.filter((log) => isNodeConsoleLog(log, nodeId));
-      if (!filtered.length) return;
-      latestLogIdRef.current = Math.max(
-        latestLogIdRef.current,
-        ...filtered.map((log) => Number(log.id) || 0),
-      );
-      setLogs((current) => mergeExecutionLogs(current, filtered));
-    };
-
-    setLoadingLogs(true);
-    setLogError(null);
-    ExecutionsApi.allLogs(executionId, nodeId)
-      .then((incomingLogs) => {
-        if (!cancelled) mergeLogs(incomingLogs);
-      })
-      .catch((error: any) => {
-        if (!cancelled) {
-          setLogError(
-            error?.response?.data?.detail ??
-              error?.message ??
-              "No se pudieron cargar los logs iniciales.",
-          );
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingLogs(false);
-      });
-
-    if (isTerminalExecutionStatus(status)) {
-      setStreamConnected(false);
-      return () => {
-        cancelled = true;
+  const applyDetail = useCallback((detail: ExecutionDetail) => {
+    const incoming = detail.node_executions.find((node) => node.node_key === nodeId) ?? null;
+    setRun((current) => {
+      if (current && current.id > detail.id) return current;
+      const sameRun = current?.id === detail.id;
+      const previousNode = sameRun ? current.node : null;
+      const aggregate = sameRun && (current.stateVersion ?? 0) > (detail.state_version ?? 0) ? current : {
+        status: detail.status, stateVersion: detail.state_version,
       };
-    }
-
-    const stream = openExecutionStream(executionId, {
-      onLog: (log) => mergeLogs([log]),
-      onNode: (node) => {
-        if (cancelled || node.node_key !== nodeId) return;
-        setNodeExecution(node);
-        setStatus(node.status);
-      },
-      onStatus: (nextStatus) => {
-        if (cancelled) return;
-        setStatus((current) => {
-          if (current && isTerminalExecutionStatus(current)) return current;
-          return nextStatus.status;
-        });
-      },
-      onEnd: () => {
-        if (cancelled) return;
-        setStreamConnected(false);
-        qc.invalidateQueries({ queryKey: ["flow-execution-detail", executionId] });
-        qc.invalidateQueries({ queryKey: ["workflow-executions", workflowId] });
-        qc.invalidateQueries({ queryKey: ["node-console-recent-execution", workflowId, nodeId] });
-      },
-      onError: () => {
-        if (cancelled) return;
-        setStreamConnected(false);
-        setLogError("Stream de logs desconectado. Puedes actualizar para leer el historial.");
-      },
+      return {
+        id: detail.id,
+        node: previousNode && incoming ? mergeNodeExecution(previousNode, incoming) : incoming ?? previousNode,
+        status: aggregate.status,
+        stateVersion: aggregate.stateVersion,
+      };
     });
-    stream.onopen = () => { if (!cancelled) setStreamConnected(true); };
-    return () => {
-      cancelled = true;
-      stream.close();
-      setStreamConnected(false);
-    };
-  }, [
-    executionId,
-    nodeId,
-    qc,
-    setLoadingLogs,
-    setLogError,
-    setLogs,
-    setNodeExecution,
-    setStatus,
-    setStreamConnected,
-    status,
-    workflowId,
-  ]);
-
-  useEffect(() => {
-    if (!nodeId || !executionId || isTerminalExecutionStatus(status)) {
-      return undefined;
-    }
-    let cancelled = false;
-    let inFlight = false;
-
-    const syncConsole = () => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      Promise.allSettled([
-        ExecutionsApi.logs(executionId, latestLogIdRef.current, 500, nodeId),
-        ExecutionsApi.get(executionId),
-      ])
-        .then(([logsResult, detailResult]) => {
-          if (cancelled) return;
-          if (logsResult.status === "fulfilled") {
-            const filtered = logsResult.value.filter((log) => isNodeConsoleLog(log, nodeId));
-            if (filtered.length > 0) {
-              latestLogIdRef.current = Math.max(
-                latestLogIdRef.current,
-                ...filtered.map((log) => Number(log.id) || 0),
-              );
-              setLogs((current) => mergeExecutionLogs(current, filtered));
-            }
-            setLogError((current) =>
-              current?.startsWith("Stream de logs") ? null : current,
-            );
-          }
-          if (detailResult.status === "fulfilled") {
-            const detail = detailResult.value;
-            const matchingNodeExecution = detail.node_executions.find((node) => node.node_key === nodeId) ?? null;
-            setNodeExecution(matchingNodeExecution);
-            setStatus(matchingNodeExecution?.status ?? detail.status ?? null);
-          }
-          if (logsResult.status === "rejected" && detailResult.status === "rejected") {
-            setLogError("No se pudo sincronizar la consola en vivo. Intenta actualizar.");
-          }
-        })
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-
-    const initial = window.setTimeout(syncConsole, 250);
-    const timer = window.setInterval(syncConsole, 900);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
-    };
-  }, [executionId, nodeId, setLogError, setLogs, setNodeExecution, setStatus, status]);
-
-  const activeNode = useMemo(
-    () => nodes.find((node) => node.id === nodeId) ?? null,
-    [nodes, nodeId],
-  );
-  const { nodeLabel, sourceLabel } = useMemo(() => consoleNodeLabels(activeNode), [activeNode]);
-  const outputOnly = (activeNode?.data as ConsoleNodeData | undefined)?.type === "python_script";
-  const snapshot = useMemo(() => {
-    return buildNodeConsoleSnapshot({
-      nodeKey: nodeId,
-      nodeLabel,
-      executionId,
-      loading: loadingLogs,
-      fetchingRecent: recentExecutionFetching,
-      error: logError,
-      logs,
-      streamConnected,
-      status,
-      returnCode: nodeExecution?.return_code ?? null,
-      outputOnly,
-    });
-  }, [
-    executionId,
-    loadingLogs,
-    logError,
-    logs,
-    nodeId,
-    nodeLabel,
-    nodeExecution?.return_code,
-    outputOnly,
-    recentExecutionFetching,
-    streamConnected,
-    status,
-  ]);
+  }, [nodeId]);
 
   useEffect(() => {
     if (!nodeId) return;
-    requestAnimationFrame(() => {
-      const box = scrollRef.current;
-      if (box) box.scrollTop = box.scrollHeight;
-    });
-  }, [nodeId, scrollRef, snapshot.lines.length]);
+    const detail = selectNodeConsoleExecutionDetail(nodeId, executionId, [activeFlowExecutionDetail, recentExecution.data]);
+    if (detail) applyDetail(detail);
+  }, [activeFlowExecutionDetail, applyDetail, executionId, nodeId, recentExecution.data]);
 
-  const close = useCallback(() => {
-    resetConsoleState();
-  }, [resetConsoleState]);
+  const history = useInfiniteQuery({
+    queryKey: ["node-console-history", executionId, nodeId],
+    enabled: Boolean(executionId && nodeId),
+    initialPageParam: undefined as number | undefined,
+    queryFn: ({ pageParam, signal }) => ExecutionsApi.logPage(executionId!, {
+      before_id: pageParam,
+      node_key: nodeId!,
+      limit: LOG_PAGE_SIZE,
+    }, signal),
+    getNextPageParam: (lastPage) => lastPage.has_more ? lastPage.before_id ?? undefined : undefined,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+  const firstPage = history.data?.pages[0];
+  const streamCursor = firstPage?.logs.at(-1)?.id ?? 0;
+  const historyReady = Boolean(firstPage || history.isError);
 
-  const open = useCallback((nextNodeId: string) => {
-    setNodeId(nextNodeId);
-    setExecutionId(null);
-    setStatus(null);
-    setNodeExecution(null);
-    setLogs([]);
-    setLoadingLogs(false);
+  useEffect(() => {
+    setLiveLogs([]);
     setStreamConnected(false);
     setLogError(null);
-    latestLogIdRef.current = 0;
-  }, []);
+    if (!nodeId || !executionId || !historyReady) return;
 
-  const refresh = useCallback(() => {
-    if (!nodeId) return;
-    if (!executionId) {
-      void refetchRecentExecution();
-      return;
-    }
-    setLoadingLogs(true);
-    setLogError(null);
-    ExecutionsApi.allLogs(executionId, nodeId)
-      .then((incomingLogs) => {
-        const filtered = incomingLogs.filter((log) => isNodeConsoleLog(log, nodeId));
-        if (filtered.length > 0) {
-          latestLogIdRef.current = Math.max(...filtered.map((log) => Number(log.id) || 0));
+    const abort = new AbortController();
+    const { signal } = abort;
+    let flushTimer: number | null = null;
+    let pending: ExecutionLog[] = [];
+    let syncedLogId = streamCursor;
+    let syncing = false;
+    let connected = false;
+    let ended = false;
+
+    const appendLogs = (incoming: ExecutionLog[]) => {
+      if (signal.aborted) return;
+      for (const log of incoming) {
+        if (log.id > streamCursor && isNodeConsoleLog(log, nodeId)) pending.push(log);
+      }
+      if (pending.length && flushTimer === null) {
+        flushTimer = window.setTimeout(() => {
+          const batch = pending;
+          pending = [];
+          flushTimer = null;
+          setLiveLogs((current) => mergeExecutionLogs(current, batch));
+        }, LOG_FLUSH_INTERVAL_MS);
+      }
+    };
+
+    const syncStatus = () => ExecutionsApi.get(executionId, signal).then((detail) => {
+      if (!signal.aborted) applyDetail(detail);
+    });
+
+    const sync = () => {
+      if (signal.aborted || syncing) return;
+      syncing = true;
+      // A slow or busy log page should not hold the node state back.
+      const details = syncStatus();
+      const tail = async () => {
+        while (!signal.aborted) {
+          const rows = await ExecutionsApi.logs(executionId, syncedLogId, LOG_PAGE_SIZE, nodeId, signal);
+          appendLogs(rows);
+          const last = rows.at(-1)?.id ?? syncedLogId;
+          if (last <= syncedLogId) break;
+          syncedLogId = last;
+          if (rows.length < LOG_PAGE_SIZE) break;
         }
-        setLogs((current) => mergeExecutionLogs(current, filtered));
-      })
-      .catch((error: any) => {
-        setLogError(
-          error?.response?.data?.detail ??
-            error?.message ??
-            "No se pudieron actualizar los logs del nodo.",
-        );
-      })
-      .finally(() => setLoadingLogs(false));
-    void refetchRecentExecution();
-  }, [executionId, nodeId, refetchRecentExecution, setLoadingLogs, setLogError, setLogs]);
+      };
+      void Promise.allSettled([details, tail()]).then(([result, logs]) => {
+        if (!signal.aborted) {
+          setLogError(result.status === "rejected" && logs.status === "rejected"
+            ? "No se pudo sincronizar la consola en vivo. Intenta actualizar."
+            : null);
+        }
+        syncing = false;
+      });
+    };
+
+    syncRef.current = sync;
+    const stream = openExecutionStream(executionId, {
+      onLog: (log) => appendLogs([log]),
+      onNode: (node) => {
+        if (signal.aborted || node.node_key !== nodeId) return;
+        setRun((current) => current?.id === executionId ? {
+          ...current,
+          node: current.node ? mergeNodeExecution(current.node, node) : node,
+        } : current);
+      },
+      onStatus: (status) => {
+        if (signal.aborted) return;
+        setRun((current) => current?.id === executionId && (current.stateVersion ?? 0) <= (status.state_version ?? 0)
+          ? { ...current, status: status.status, stateVersion: status.state_version }
+          : current);
+      },
+      onEnd: () => {
+        if (signal.aborted) return;
+        // A connected stream drains the output before sending end.
+        if (connected) void syncStatus().catch(() => undefined);
+        else sync();
+        ended = true;
+        connected = false;
+        setStreamConnected(false);
+        void qc.invalidateQueries({ queryKey: ["workflow-executions", workflowId] });
+        void qc.invalidateQueries({ queryKey: ["node-console-recent-execution", workflowId, nodeId] });
+      },
+      onError: () => {
+        if (signal.aborted) return;
+        connected = false;
+        setStreamConnected(false);
+        sync();
+      },
+    }, streamCursor);
+    stream.onopen = () => {
+      if (signal.aborted) return;
+      connected = true;
+      setStreamConnected(true);
+      sync();
+    };
+    const timer = window.setInterval(() => {
+      if (!connected && !ended) sync();
+    }, 900);
+
+    return () => {
+      abort.abort();
+      stream.close();
+      window.clearInterval(timer);
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      syncRef.current = null;
+    };
+  }, [applyDetail, executionId, historyReady, nodeId, qc, streamCursor, workflowId]);
+
+  const logs = useMemo(() => {
+    const older = history.data?.pages.slice().reverse().flatMap((page) => page.logs) ?? [];
+    return mergeExecutionLogs(older, liveLogs);
+  }, [history.data, liveLogs]);
+  const activeNode = nodes.find((node) => node.id === nodeId);
+  const { nodeLabel, sourceLabel } = consoleNodeLabels(activeNode);
+  const outputOnly = (activeNode?.data as ConsoleNodeData | undefined)?.type === "python_script";
+  const status = run?.node?.status ?? run?.status ?? null;
+  const returnCode = run?.node?.return_code;
+  const loadingLogs = Boolean(executionId && history.isPending);
+  const displayedError = logError ?? (history.isError ? "No se pudieron cargar los logs del nodo." : null);
+  const snapshot = useMemo(() => buildNodeConsoleSnapshot({
+    nodeKey: nodeId,
+    nodeLabel,
+    executionId,
+    loading: loadingLogs,
+    fetchingRecent: recentExecution.isFetching,
+    error: displayedError,
+    logs,
+    streamConnected,
+    status,
+    returnCode,
+    outputOnly,
+  }), [displayedError, executionId, loadingLogs, logs, nodeId, nodeLabel, outputOnly, recentExecution.isFetching, returnCode, status, streamConnected]);
+
+  const refresh = () => {
+    if (syncRef.current) syncRef.current();
+    void recentExecution.refetch();
+    if (history.isError) void history.refetch();
+  };
 
   return {
     isOpen: Boolean(nodeId),
-    nodeId,
     loadingLogs,
-    scrollRef,
-    recentExecutionFetching,
-    refetchRecentExecution,
+    recentExecutionFetching: recentExecution.isFetching,
     nodeLabel,
     sourceLabel,
     snapshot,
+    hasOlderLogs: history.hasNextPage,
+    loadingOlderLogs: history.isFetchingNextPage,
+    loadOlderLogs: () => void history.fetchNextPage(),
     open,
-    close,
+    close: () => open(null),
     refresh,
   };
 }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import platform
 import re
 import shutil
@@ -203,6 +204,34 @@ def list_projects(
     user: User = Depends(get_current_user),
 ):
     return crud_projects.list_projects(db, owner_id=user.id)
+
+
+@router.get("/overview")
+def project_overview(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if not can_use_server_local_resources(user, request):
+        return {}
+    overview = {}
+    for project in crud_projects.list_projects(db, owner_id=user.id):
+        source = None
+        orchestrator = None
+        error = None
+        try:
+            source = source_manager.get_project_source_status(project)
+            if source.get("prepared"):
+                orchestrator = project_orchestrator.read_orchestrator_overview(project, source)
+        except (HTTPException, OSError, ValueError, RuntimeError):
+            logging.getLogger(__name__).warning("Could not read project %s overview", project.id, exc_info=True)
+            error = "No se pudo comprobar el estado del proyecto."
+        overview[project.id] = {
+            "source": {key: source.get(key) for key in ("prepared", "error")} if source is not None else None,
+            "orchestrator": orchestrator,
+            "error": error,
+        }
+    return overview
 
 
 @router.post("", response_model=ProjectRead, status_code=status.HTTP_201_CREATED)

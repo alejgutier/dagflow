@@ -1,3 +1,4 @@
+import { NodeConnectionCheck, NodeVariableCheck } from "./NodeDependencyCheck";
 import { T } from "../../../../lib/i18n";
 import { CheckCircle2, Eye, File, FileCode2, FolderOpen, Loader2, Mail, ShieldAlert, Table2, X } from "lucide-react";
 
@@ -17,6 +18,7 @@ interface SendEmailConfigProps {
   config: Record<string, unknown>;
   messageConfig: Record<string, unknown>;
   outlookConnections: IntegrationConnection[];
+  canResolveDefaultConnection: boolean;
   activeOutcome: EmailOutcome;
   onSelectOutcome: (outcome: EmailOutcome) => void;
   onMessageModeChange: (enabled: boolean) => void;
@@ -101,6 +103,7 @@ export function SendEmailConfig({
   config,
   messageConfig,
   outlookConnections,
+  canResolveDefaultConnection,
   activeOutcome,
   onSelectOutcome,
   onMessageModeChange,
@@ -132,6 +135,10 @@ export function SendEmailConfig({
   const savedEngine = String(messageConfig.mail_engine ?? "").trim().toLowerCase();
   const mailEngine = ["graph", "microsoft_graph"].includes(savedEngine) ? "graph" : savedEngine === "classic" ? "classic" : "auto";
   const selectedConnectionId = String(messageConfig.connection_id ?? "");
+  const defaultConnection = canResolveDefaultConnection && !selectedConnectionId
+    ? mailEngine === "graph" ? [...outlookConnections].sort((a, b) => b.id - a.id)[0]
+      : mailEngine === "auto" && outlookConnections.length === 1 ? outlookConnections[0] : undefined
+    : undefined;
   const editingFailure = messageConfig.message_mode === "by_result" && activeOutcome === "failure";
   const independentRecipients = messageConfig.message_mode === "by_result" && messageConfig.share_recipients === false;
   const setAttachmentNode = (nodeId: string, checked: boolean) => {
@@ -170,7 +177,7 @@ export function SendEmailConfig({
         {mailEngine !== "classic" && (
           <label className="block text-xs font-semibold text-ink-primary">
             {tr("Conexión Microsoft Graph", "Microsoft Graph connection")}
-            <select className="input mt-1" value={selectedConnectionId} onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}>
+            <select data-config-field="connection_id" className="input mt-1" value={selectedConnectionId} onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}>
               <option value="">{tr("Conexión predeterminada", "Default connection")}</option>
               {selectedConnectionId && !outlookConnections.some((connection) => String(connection.id) === selectedConnectionId) && (
                 <option value={selectedConnectionId}>{tr("Conexión no disponible", "Connection unavailable")} (#{selectedConnectionId})</option>
@@ -179,6 +186,12 @@ export function SendEmailConfig({
                 <option key={connection.id} value={connection.id}>{connection.name} · {connection.default_mailbox}</option>
               ))}
             </select>
+            {defaultConnection && <span className="mt-1 block text-xs text-ink-secondary">
+              {mailEngine === "graph" ? tr("Conexión predeterminada de Graph", "Default Graph connection")
+                : tr("Conexión si Dagflow recurre a Graph", "Connection if Dagflow falls back to Graph")}
+              {" · "}{defaultConnection.name}
+            </span>}
+            <NodeConnectionCheck id={selectedConnectionId || defaultConnection?.id} />
           </label>
         )}
         <p className="text-xs text-ink-secondary">
@@ -309,7 +322,7 @@ export function SendEmailConfig({
       <div>
         <label className="label" htmlFor="send-email-subject">{tr("Asunto", "Subject")}</label>
         <input
-          id="send-email-subject"
+          data-config-field="subject" id="send-email-subject"
           className="input mt-1"
           value={(config.subject as string) ?? ""}
           onChange={(event) => setCfg("subject", event.target.value)}
@@ -317,6 +330,7 @@ export function SendEmailConfig({
             ? tr("Revisar ejecución del flujo $fechahoy", "Review workflow run $fechahoy")
             : tr("Resultado del flujo $fechahoy", "Workflow result $fechahoy")}
         />
+        <NodeVariableCheck value={config.subject} />
       </div>
 
       <div>
@@ -344,7 +358,7 @@ export function SendEmailConfig({
           </div>
         </div>
         <textarea
-          id="send-email-body"
+          data-config-field="body" id="send-email-body"
           className="input-mono mt-1 min-h-[180px]"
           rows={8}
           value={(config.body as string) ?? ""}
@@ -357,6 +371,7 @@ export function SendEmailConfig({
             "Hi,\n\nThe workflow completed successfully for $fechahoy.",
           )}
         />
+        <NodeVariableCheck value={config.body} />
         <div className="helper">
           {tr(
             "Puedes escribir texto simple o HTML. La previsualización resuelve parámetros como $fechahoy antes de renderizar.",

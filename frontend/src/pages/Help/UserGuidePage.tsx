@@ -1,15 +1,18 @@
 import { T, useTr } from "../../lib/i18n";
 import { ExternalLink, FileText, History, Printer, Sparkles } from "lucide-react";
 import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { PageHeader } from "../../components/PageHeader";
 import { FIRST_FLOW_GUIDE_REQUEST_EVENT } from "../../lib/firstFlowGuide";
+import { MANUAL_DESTINATIONS, MANUAL_URL, manualTopic } from "../../lib/manualTopics";
 import { ChangelogView } from "./ChangelogView";
-
-const MANUAL_URL = "/manual-usuario.html";
 
 export function UserGuidePage() {
   const tr = useTr();
+  const [params] = useSearchParams();
+  const topic = manualTopic(params.get("section"));
+  const manualUrl = topic ? `${MANUAL_URL}#${topic}` : MANUAL_URL;
   const [activeTab, setActiveTab] = useState<"manual" | "changelog">("manual");
   return (
     <div className="min-h-[calc(100vh-2rem)]">
@@ -27,7 +30,7 @@ export function UserGuidePage() {
               <Sparkles className="h-4 w-4" />
               <T es={"Guía inicial"} en={"Getting started guide"} />
             </button>
-            <a className="btn-secondary" href={MANUAL_URL} target="_blank" rel="noreferrer">
+            <a className="btn-secondary" href={manualUrl} target="_blank" rel="noreferrer">
               <ExternalLink className="h-4 w-4" />
               <T es={"Abrir HTML"} en={"Open HTML"} />
             </a>
@@ -59,7 +62,7 @@ export function UserGuidePage() {
       </nav>
 
       {activeTab === "changelog" ? <ChangelogView /> : <section className="overflow-hidden rounded-lg border border-line bg-bg-panel shadow-card">
-        <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <FileText className="h-4 w-4 shrink-0 text-brand-500" />
             <div className="min-w-0">
@@ -69,11 +72,14 @@ export function UserGuidePage() {
               </p>
             </div>
           </div>
+          {topic && <Link className="btn-secondary shrink-0" to={MANUAL_DESTINATIONS[topic]}>
+            {tr("Abrir comprobación", "Open check")}
+          </Link>}
         </div>
         <iframe
           id="dagflow-user-guide"
           title={tr("Manual de usuario Dagflow", "Dagflow User Manual")}
-          src={MANUAL_URL}
+          src={manualUrl}
           className="h-[calc(100vh-13rem)] min-h-[620px] w-full bg-bg-base"
         />
       </section>}

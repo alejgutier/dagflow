@@ -3,7 +3,7 @@ const CREDENTIAL = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
 let credentialInMemory: string | undefined;
 
 function desktopCredential() {
-  if (typeof window === "undefined" || window.location?.hostname !== "127.0.0.1") return;
+  if (typeof window === "undefined" || !["127.0.0.1", "localhost"].includes(window.location?.hostname)) return;
   const fragment = window.location.hash;
   if (fragment.startsWith("#dagflow-desktop=")) {
     const credential = fragment.slice("#dagflow-desktop=".length);

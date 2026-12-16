@@ -16,6 +16,11 @@ export function canvasFromExecutionDetail(
   const approvals = new Map(detail.approval_requests?.map((request) => [request.node_key, request.status]));
   const snapshot = detail.run_config?._dagflow_execution_graph_snapshot as
     { nodes?: unknown; edges?: unknown } | null | undefined;
+  const scopeParent = detail.run_config?._dagflow_super_node_key;
+  const scopeTarget = detail.run_config?.target_node_key;
+  const internalScope = detail.run_config?.dagflow_scope === "run_until_super_node_child"
+    && typeof scopeParent === "string" && scopeParent && typeof scopeTarget === "string" && scopeTarget
+    ? { super_node_key: scopeParent, target_node_key: scopeTarget } : null;
   const savedNodes = records(snapshot?.nodes).filter((node) => typeof node.node_key === "string");
   const projectGraph = (rawNodes: Record<string, unknown>[], rawEdges: unknown): ExecutionCanvasGraph => {
     const nodes: ExecutionCanvasNode[] = rawNodes.map((node, index) => {
@@ -66,6 +71,7 @@ export function canvasFromExecutionDetail(
     finished_at: detail.finished_at,
     error_message: detail.error_message,
     graph_source: savedNodes.length ? "execution" : "unavailable",
+    internal_scope: internalScope,
     ...projectGraph(savedNodes.length ? savedNodes : records(detail.node_executions), snapshot?.edges),
   };
 }

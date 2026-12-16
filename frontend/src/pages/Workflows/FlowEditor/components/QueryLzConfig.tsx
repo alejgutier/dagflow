@@ -1,3 +1,4 @@
+import { NodeConnectionCheck, NodeVariableCheck } from "./NodeDependencyCheck";
 import { Clock3, Minimize2 } from "lucide-react";
 
 import type {
@@ -149,7 +150,7 @@ export function QueryLzConfig({
   <>
     <div>
       <label className="label">{tr("Conexión Impala ODBC", "Impala ODBC connection")}</label>
-      <select
+      <select data-config-field="connection_id"
         className="input mt-1"
         value={(state.config.connection_id as number | null) ?? ""}
         onChange={(e) => {
@@ -165,6 +166,7 @@ export function QueryLzConfig({
           </option>
         ))}
       </select>
+      <NodeConnectionCheck id={state.config.connection_id} />
       {impalaConnections.length === 0 && (
         <div className="helper">
           {tr("Crea primero una conexión Impala ODBC en la sección Conexiones.", "Create an Impala ODBC connection in Connections first.")}
@@ -228,7 +230,9 @@ export function QueryLzConfig({
       </div>
     </div>
     {!queryLzFullscreen && (
-      <QueryLzSqlWorkbench
+      <div data-config-field="sql">
+        <NodeVariableCheck value={queryLzSql} />
+        <QueryLzSqlWorkbench
         value={queryLzSql}
         onChange={setQueryLzSql}
         connectionId={queryLzConnectionId}
@@ -270,6 +274,7 @@ export function QueryLzConfig({
         onToggleFullscreen={() => setQueryLzFullscreen(true)}
         onActiveStatementChange={setQueryLzActiveStatement}
       />
+      </div>
     )}
 	            <div className="helper">
 	              {tr(
@@ -291,7 +296,7 @@ export function QueryLzConfig({
             </div>
             <label className="min-w-[16rem] flex-1 max-w-sm">
               <span className="sr-only">{tr("Conexión Impala ODBC", "Impala ODBC connection")}</span>
-              <select
+              <select data-config-field="connection_id"
                 className="input h-9 w-full text-sm"
                 value={(state.config.connection_id as number | null) ?? ""}
                 onChange={(event) => {
@@ -309,6 +314,7 @@ export function QueryLzConfig({
                   </option>
                 ))}
               </select>
+              <NodeConnectionCheck id={state.config.connection_id} />
             </label>
             {renderQueryLzResultModeControl(true)}
             <button
@@ -321,6 +327,7 @@ export function QueryLzConfig({
             </button>
           </div>
           <div className="min-h-0 flex-1">
+            <NodeVariableCheck value={queryLzSql} />
             <QueryLzSqlWorkbench
               value={queryLzSql}
               onChange={setQueryLzSql}

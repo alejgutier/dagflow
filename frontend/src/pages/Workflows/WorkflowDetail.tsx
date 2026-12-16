@@ -1,6 +1,11 @@
+import { useListPreference } from "../../hooks/useListContext";
+import type { CanvasReviewRequest } from "./FlowEditor/canvasReviewContext";
+import { newestWorkflowRevision } from "../../lib/workflowRevision";
+import type { ConfigurationTarget } from "../../lib/resourceConfiguration";
+import { useRememberOpened } from "../../hooks/useWorkspacePreferences";
 import { T, useTr } from "../../lib/i18n";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useState } from "react";
-import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useParams, Link, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Play,
@@ -51,6 +56,7 @@ import {
 import { useToast } from "../../components/Toast";
 import { PageLoading } from "../../components/PageLoading";
 import { formatDate, formatDuration, describeFrequency } from "../../lib/format";
+import { formatBogotaDate } from "../../lib/bogotaTime";
 import { executionReturnState } from "../../lib/executionNavigation";
 import type {
   Execution,
@@ -135,7 +141,7 @@ function hydrateWorkflowEditorBootstrap(
   payload: WorkflowEditorBootstrap,
 ) {
   const workflowId = payload.workflow.id;
-  qc.setQueryData(["workflow", workflowId], payload.workflow);
+  const workflow = qc.setQueryData<WorkflowDetailType>(["workflow", workflowId], (current) => newestWorkflowRevision(current, payload.workflow));
   if (payload.node_executions) {
     qc.setQueryData(["workflow-node-runtime", workflowId], payload.node_executions);
   }
@@ -180,6 +186,7 @@ function hydrateWorkflowEditorBootstrap(
       },
     );
   }
+  return workflow ?? payload.workflow;
 }
 
 function rowsFromParameters(parameters: Record<string, unknown> | null | undefined): WorkflowParameterRow[] {
@@ -262,6 +269,16 @@ function SavedWorkflowDetail() {
   const { id } = useParams();
   const wfId = Number(id);
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const requestedNode = searchParams.get("configure");
+  const requestedSuperNode = searchParams.get("supernode");
+  const requestedField = searchParams.get("field");
+  const configurationTarget = useMemo<ConfigurationTarget | undefined>(() => requestedNode ? {
+    nodeKey: requestedNode,
+    superNodeKey: requestedSuperNode ?? undefined,
+    field: requestedField ?? undefined,
+    requestKey: location.key,
+  } : undefined, [requestedNode, requestedSuperNode, requestedField, location.key]);
   const qc = useQueryClient();
   const toast = useToast();
   const tunneledAccess = isTunneledAccess();
@@ -279,7 +296,18 @@ function SavedWorkflowDetail() {
   const [deleteExecutionTarget, setDeleteExecutionTarget] = useState<Execution | null>(null);
   const requestedTab = searchParams.get("tab");
   const activeTab = requestedTab === "runs" || requestedTab === "dependencies" ? requestedTab : "canvas";
-  const [canvasView, setCanvasView] = useState<"design" | "execution">("design");
+  const [canvasView, setCanvasView] = useListPreference<"design" | "execution">(`canvas-view.${wfId}`, "design");
+  const showCanvasDesign = useCallback(() => setCanvasView("design"), [setCanvasView]);
+  const [reviewRequest, setReviewRequest] = useState<CanvasReviewRequest | null>(null);
+  const openCanvasReview = (request: CanvasReviewRequest) => {
+    setReviewRequest(request);
+    setCanvasView("execution");
+    if (activeTab !== "canvas") {
+      const next = new URLSearchParams(searchParams);
+      next.delete("tab");
+      setSearchParams(next);
+    }
+  };
   const [sensorMenuOpen, setSensorMenuOpen] = useState(false);
   const [resourceManagerOpen, setResourceManagerOpen] = useState(false);
   const [canvasResourceSummary, setCanvasResourceSummary] = useState<CanvasResourceSummary>({
@@ -307,8 +335,7 @@ function SavedWorkflowDetail() {
         queryFn: () => WorkflowsApi.editorBootstrap(wfId, signal),
         staleTime: 5_000,
       });
-      hydrateWorkflowEditorBootstrap(qc, payload);
-      return payload.workflow;
+      return hydrateWorkflowEditorBootstrap(qc, payload);
     },
     initialData: initialEditorBootstrap?.workflow,
     initialDataUpdatedAt: 0,
@@ -543,6 +570,7 @@ function SavedWorkflowDetail() {
     setRenameName(wf.data.name);
   }, [renameOpen, wf.data?.id, wf.data?.name]);
 
+  useRememberOpened("workflow", wf.isError ? undefined : wf.data?.id);
   if (wf.isLoading || !editorBootstrapHydrated) {
     return (
       <PageLoading
@@ -666,6 +694,9 @@ function SavedWorkflowDetail() {
               <h1 className="workflow-title truncate" title={w.name}>
                 {w.name}
               </h1>
+              {w.development_mode && <span className="shrink-0 rounded-full bg-brand-500/10 px-2 py-0.5 text-xs font-semibold text-brand-700 dark:text-brand-300">
+                {tr("Flujo privado de prueba", "Private test workflow")}
+              </span>}
               {w.can_edit && (
                 <button
                   type="button"
@@ -1147,6 +1178,10 @@ function SavedWorkflowDetail() {
             workflow={w}
             active={activeTab === "canvas"}
             canvasView={canvasView}
+            reviewRequest={reviewRequest}
+            onReviewExecution={openCanvasReview}
+            onShowDesign={showCanvasDesign}
+            configurationTarget={configurationTarget}
             readOnly={!w.can_edit}
             onRunWorkflow={() => setPreflightOpen(true)}
             runWorkflowPending={run.isPending}
@@ -1201,7 +1236,7 @@ function SavedWorkflowDetail() {
                     </div>
                     <div className="text-xs text-ink-secondary">{describeFrequency(s)}</div>
                     <div className="text-xs text-ink-muted">
-                      <T es={"Próximo:"} en={"Next:"} /> {formatDate(s.next_run_at)}
+                      <T es={"Próximo:"} en={"Next:"} /> {formatBogotaDate(s.next_run_at)}
                     </div>
                   </div>
                 ))
@@ -1502,8 +1537,26 @@ function SavedWorkflowDetail() {
                             {tr("Acción sugerida", "Suggested action")}: {item.action}
                           </div>
                         )}
-                        {item.node_key && (
-                          <div className="mt-1 font-mono text-[11px] opacity-75">{item.node_key}</div>
+                        {item.node_key && w.can_edit && (
+                          <button type="button" className="btn-secondary mt-2" onClick={() => {
+                            const node = w.nodes.find((candidate) => candidate.node_key === item.node_key);
+                            const field = item.key.startsWith("graph:python_project_") && item.key.includes("main_file") ? "main_file"
+                              : item.category === "projects" || item.key.startsWith("graph:python_project_missing_project") ? "project_id" : item.category === "connections"
+                              ? (["source_connection_id", "target_connection_id", "connection_id"].find((key) =>
+                                  node?.config?.[key] != null && item.key.endsWith(`:${node.config[key]}`)) ?? "connection_id")
+                              : item.category === "secrets" ? item.key.split(":").at(-1) : undefined;
+                            const next = new URLSearchParams(searchParams);
+                            next.delete("tab");
+                            next.delete("supernode");
+                            next.delete("field");
+                            next.set("configure", item.node_key!);
+                            if (field) next.set("field", field);
+                            setCanvasView("design");
+                            setPreflightOpen(false);
+                            setSearchParams(next);
+                          }}>
+                            {tr("Abrir configuración del nodo", "Open node configuration")}
+                          </button>
                         )}
                       </div>
                     </div>
@@ -1589,6 +1642,10 @@ function SavedWorkflowDetail() {
       <ExecutionStartedModal
         execution={startedExecution}
         onClose={() => setStartedExecution(null)}
+        onReviewInCanvas={(execution) => {
+          setStartedExecution(null);
+          openCanvasReview({ run: execution, path: [], nodeKey: null });
+        }}
         navigationState={executionReturnState(wfId, activeTab === "runs" ? "runs" : "canvas")}
       />
       <ConfirmDialog

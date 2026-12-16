@@ -6,7 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Focus, Minus, Plus } from "lucide-react";
+import { Focus, Hand, Minus, Plus } from "lucide-react";
 import { Panel, useReactFlow, useStore, useStoreApi, type Edge, type Node } from "@xyflow/react";
 
 import {
@@ -16,19 +16,26 @@ import {
   canvasViewLevelForZoom,
   centeredViewportForItems,
   isCanvasTypingTarget,
+  isDiscreteCanvasWheel,
   viewportAfterWheelZoom,
   viewportAtZoom,
   type CanvasPoint,
   type CanvasViewLevel,
+  type CanvasViewport,
 } from "../canvasNavigation";
 import { CANVAS_MAX_ZOOM, CANVAS_MIN_ZOOM } from "../canvasViewport";
 
 const BUTTON_ZOOM_DURATION = 150;
 const FIT_DURATION = 220;
+const TRACKPAD_SCROLL_GAP_MS = 160;
+
+type WebKitGestureEvent = Event & { scale: number; clientX: number; clientY: number };
 
 interface CanvasZoomControlsProps {
   canvasActiveRef: RefObject<boolean>;
   surfaceRef: RefObject<HTMLDivElement>;
+  panModeActive: boolean;
+  onTogglePanMode: () => void;
 }
 
 function navigationDuration(duration: number): number {
@@ -42,6 +49,8 @@ function isPointOnSurface(point: CanvasPoint, surface: Pick<DOMRect, "width" | "
 export function CanvasZoomControls({
   canvasActiveRef,
   surfaceRef,
+  panModeActive,
+  onTogglePanMode,
 }: CanvasZoomControlsProps) {
   const tr = useTr();
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -224,6 +233,9 @@ export function CanvasZoomControls({
 
     const samples: WheelEvent[] = [];
     let frameId: number | null = null;
+    let trackpadScrollUntil = -Infinity;
+    let nativeTouchActive = false;
+    let pinch: { viewport: CanvasViewport; anchor: CanvasPoint } | null = null;
     const isCanvasTarget = (target: EventTarget | null) => (
       target instanceof Element && target.closest(".react-flow__renderer") && !target.closest(".nowheel")
     );
@@ -247,20 +259,77 @@ export function CanvasZoomControls({
       if (!isCanvasTarget(event.target)) return;
       requestedZoomRef.current = null;
       fitAnimationUntilRef.current = 0;
-      if ((!event.metaKey && !event.ctrlKey) || !event.deltaY) return;
+      const explicitZoom = event.ctrlKey || event.metaKey;
+      const pixelScroll = event.deltaMode === 0;
+      const trackpadScrollActive = pixelScroll && event.timeStamp < trackpadScrollUntil;
+      if (!explicitZoom && (trackpadScrollActive || !isDiscreteCanvasWheel(event))) {
+        // A continuous gesture can briefly report whole wheel ticks as it accelerates.
+        if (pixelScroll && !event.shiftKey && (event.deltaX || event.deltaY)) {
+          trackpadScrollUntil = event.timeStamp + TRACKPAD_SCROLL_GAP_MS;
+        }
+        return;
+      }
+      if (!event.deltaY) return;
       const { userSelectionActive, connection } = store.getState();
       if (userSelectionActive || connection.inProgress) return;
       event.preventDefault();
       event.stopPropagation();
+      if (pinch) return;
       samples.push(event);
       if (frameId === null) frameId = window.requestAnimationFrame(applyWheelZoom);
     };
 
+    const trackTouches = (event: TouchEvent) => {
+      nativeTouchActive = event.touches.length > 0;
+      if (nativeTouchActive) pinch = null;
+    };
+    // Desktop Safari reports magnification through GestureEvent. React Flow handles touchscreens.
+    const startPinch = (event: Event) => {
+      if (nativeTouchActive || !isCanvasTarget(event.target)) return;
+      const { userSelectionActive, connection } = store.getState();
+      if (userSelectionActive || connection.inProgress) return;
+      const { clientX, clientY } = event as WebKitGestureEvent;
+      const bounds = surface.getBoundingClientRect();
+      const point = { x: clientX - bounds.left, y: clientY - bounds.top };
+      event.preventDefault();
+      requestedZoomRef.current = null;
+      fitAnimationUntilRef.current = 0;
+      pinch = {
+        viewport: getViewport(),
+        anchor: isPointOnSurface(point, bounds) ? point : { x: bounds.width / 2, y: bounds.height / 2 },
+      };
+    };
+    const changePinch = (event: Event) => {
+      if (!pinch) return;
+      event.preventDefault();
+      const { scale } = event as WebKitGestureEvent;
+      if (Number.isFinite(scale) && scale > 0) {
+        void setViewport(viewportAtZoom(pinch.viewport, pinch.viewport.zoom * scale, pinch.anchor));
+      }
+    };
+    const endPinch = (event: Event) => {
+      if (!pinch) return;
+      event.preventDefault();
+      pinch = null;
+    };
+
     surface.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    surface.addEventListener("gesturestart", startPinch, { passive: false, capture: true });
+    surface.addEventListener("gesturechange", changePinch, { passive: false, capture: true });
+    surface.addEventListener("gestureend", endPinch, { passive: false, capture: true });
+    surface.addEventListener("touchstart", trackTouches, { passive: true, capture: true });
+    surface.addEventListener("touchend", trackTouches, { passive: true, capture: true });
+    surface.addEventListener("touchcancel", trackTouches, { passive: true, capture: true });
     surface.addEventListener("pointermove", trackPointer, { passive: true });
     surface.addEventListener("pointerleave", clearPointer);
     return () => {
       surface.removeEventListener("wheel", onWheel, { capture: true });
+      surface.removeEventListener("gesturestart", startPinch, { capture: true });
+      surface.removeEventListener("gesturechange", changePinch, { capture: true });
+      surface.removeEventListener("gestureend", endPinch, { capture: true });
+      surface.removeEventListener("touchstart", trackTouches, { capture: true });
+      surface.removeEventListener("touchend", trackTouches, { capture: true });
+      surface.removeEventListener("touchcancel", trackTouches, { capture: true });
       surface.removeEventListener("pointermove", trackPointer);
       surface.removeEventListener("pointerleave", clearPointer);
       if (frameId !== null) window.cancelAnimationFrame(frameId);
@@ -364,7 +433,7 @@ export function CanvasZoomControls({
           aria-label={tr(`Zoom al ${zoomPercent}%. Elegir nivel`, `Zoom at ${zoomPercent}%. Choose level`)}
           aria-haspopup="menu"
           aria-expanded={presetsOpen}
-          title={tr("Ctrl/Cmd + rueda o pellizco para acercar y alejar", "Ctrl/Cmd + wheel or pinch to zoom in and out")}
+          title={tr("Rueda del mouse o pellizco para hacer zoom. Dos dedos para mover.", "Mouse wheel or pinch to zoom. Two fingers to pan.")}
           onClick={() => setPresetsOpen((open) => !open)}
         >
           {zoomPercent}%
@@ -380,6 +449,19 @@ export function CanvasZoomControls({
           <Plus aria-hidden="true" />
         </button>
         <span className="canvas-zoom-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="canvas-zoom-button"
+          aria-label={tr("Mover canvas", "Pan canvas")}
+          aria-pressed={panModeActive}
+          title={tr("Mover canvas con clic izquierdo y arrastre", "Pan the canvas with left click and drag")}
+          onClick={() => {
+            setPresetsOpen(false);
+            onTogglePanMode();
+          }}
+        >
+          <Hand aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="canvas-zoom-button"

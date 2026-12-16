@@ -291,11 +291,11 @@ def execute_etl_node(ctx: Any, node: Any) -> int:
 
     lf = pl.scan_parquet(_input_path(config))
     if node.type == NodeType.ETL_SELECT_COLUMNS:
-        lf = lf.select(_string_list(config.get("columns")))
+        lf = select_dataset_columns(lf, config)
     elif node.type == NodeType.ETL_RENAME_COLUMNS:
-        lf = lf.rename(_mapping(config.get("columns") or config.get("mapping")))
+        lf = rename_dataset_columns(lf, config)
     elif node.type == NodeType.ETL_FILTER_ROWS:
-        lf = lf.filter(_filter_expr(pl, config, lf.collect_schema()))
+        lf = filter_dataset_rows(pl, lf, config)
     elif node.type == NodeType.ETL_SORT_ROWS:
         lf = lf.sort(
             _string_list(config.get("columns") or config.get("by")),
@@ -304,13 +304,29 @@ def execute_etl_node(ctx: Any, node: Any) -> int:
     elif node.type == NodeType.ETL_CAST_TYPES:
         lf = _cast_types(pl, lf, config)
     elif node.type == NodeType.ETL_ADD_COLUMN:
-        lf = lf.with_columns(_add_column_expr(pl, config))
+        lf = add_dataset_column(pl, lf, config)
     elif node.type == NodeType.ETL_DROP_DUPLICATES:
         subset = _string_list(config.get("subset"))
         lf = lf.unique(subset=subset or None, keep=str(config.get("keep") or "first"))
     else:
         raise RuntimeError(f"Unsupported ETL node type: {node.type}")
     return _finish_dataset(ctx, node, lf, config)
+
+
+def select_dataset_columns(lf: Any, config: dict[str, Any]) -> Any:
+    return lf.select(_string_list(config.get("columns")))
+
+
+def rename_dataset_columns(lf: Any, config: dict[str, Any]) -> Any:
+    return lf.rename(_mapping(config.get("columns") or config.get("mapping")))
+
+
+def filter_dataset_rows(pl: Any, lf: Any, config: dict[str, Any]) -> Any:
+    return lf.filter(_filter_expr(pl, config, lf.collect_schema()))
+
+
+def add_dataset_column(pl: Any, lf: Any, config: dict[str, Any]) -> Any:
+    return lf.with_columns(_add_column_expr(pl, config))
 
 
 def _polars() -> Any:

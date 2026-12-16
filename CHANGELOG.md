@@ -1,5 +1,17 @@
 # Novedades de Dagflow
 
+## Versión 1.1.0
+
+**Fecha de producción:** 16 de diciembre de 2026.
+
+- **Sensor.** Comprueba si una fila de Impala cumple una igualdad y, opcionalmente, una fecha de corte. El inspector permite probar los valores del borrador y ver TRUE, FALSE y la fecha evaluada con una consulta independiente. La recurrencia muestra el intervalo y el tiempo máximo de espera dentro de los supernodos.
+- **Canvas.** La rueda del mouse acerca o aleja alrededor del cursor. El trackpad desplaza con dos dedos y admite zoom con pellizco. Los flujos y supernodos guardan su encuadre por separado. La herramienta de mano permite mover el canvas con clic izquierdo y arrastre.
+- **Calendarización.** Define horas, minutos y segundos para programar los flujos. Las programaciones existentes conservan el horario que tenían.
+- **Experiencia diaria.** Mejora la carga y las operaciones frecuentes en Proyectos, Ejecuciones y Recursos, con fechas consistentes en hora de Bogotá.
+- **Shell y Harbor.** Shell mejora el reconocimiento de comandos y ejecutables como Python en CMD, PowerShell y Bash. Harbor actualiza antes el estado al finalizar y mantiene ágil la consola durante ejecuciones largas.
+- **Salidas de Python Project y CDP Job.** Registra varias tablas de salida y sus fechas de corte para que Semantic y Paradox puedan consultar esos resultados.
+- **Nodos de desarrollo.** Semantic, Mimic, Paradox y Nexo se prueban en flujos privados desde Configuración. El catálogo ofrece la revisión más reciente de cada nodo y los flujos existentes conservan su revisión.
+
 ## Versión 1.0.5
 
 **Fecha de producción:** 9 de diciembre de 2026.

@@ -99,6 +99,17 @@ def system_date_parameters(*, today: date | None = None) -> dict[str, str]:
     }
 
 
+def logical_date_parameter_overrides(parameters: dict[str, Any] | None, *, today: date) -> dict[str, str]:
+    """Freeze relative dates for a run without overriding explicit parameter values."""
+    declared = parameters or {}
+    overrides = {key: value for key, value in system_date_parameters(today=today).items() if key not in declared}
+    overrides.update({
+        key: evaluate_date_offset_parameter(value, today=today)
+        for key, value in declared.items() if is_date_offset_parameter(value)
+    })
+    return overrides
+
+
 def effective_workflow_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
     """Return runtime parameters available to every workflow.
 

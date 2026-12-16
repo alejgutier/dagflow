@@ -22,6 +22,10 @@ import tempfile
 from urllib.parse import quote, urlsplit
 import webbrowser
 
+if __package__:
+    from .kadabra_fixtures import DOCUMENTED_CSV_SHA256, matches_documented_csv
+else:
+    from kadabra_fixtures import DOCUMENTED_CSV_SHA256, matches_documented_csv
 
 SCRIPT_PROJECT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = (
@@ -284,11 +288,15 @@ def stage_prepared_paths(clone: Path, paths: list[str]) -> None:
 
 
 def validate_staged_files(clone: Path) -> None:
-    names = git(clone, "diff", "--cached", "--name-only", "-z").stdout.split("\0")
+    names = git(clone, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").stdout.split("\0")
     forbidden = [
         name for name in names if name and (
-            Path(name).suffix.lower() in {".csv", ".env", ".key", ".pem", ".p12"}
+            Path(name).suffix.lower() in {".env", ".key", ".pem", ".p12"}
             or Path(name).name.startswith(".env")
+            or (Path(name).suffix.lower() == ".csv" and (
+                name not in DOCUMENTED_CSV_SHA256
+                or not matches_documented_csv(name, git(clone, "show", f":{name}").stdout.encode("utf-8"))
+            ))
         )
     ]
     if forbidden:

@@ -142,6 +142,7 @@ class CanvasNotesPayload(BaseModel):
 
 class WorkflowRead(WorkflowBase):
     id: int
+    development_mode: bool = False
     graph_revision: int = 0
     owner_id: Optional[int] = None
     access_level: str = "owner"
@@ -210,6 +211,22 @@ class WorkflowSensorOutputRead(BaseModel):
     true_dates: List[str] = Field(default_factory=list)
     false_dates: List[str] = Field(default_factory=list)
     updated_at: datetime
+
+
+class SensorConditionTestRequest(BaseModel):
+    workflow_id: int | None = Field(default=None, gt=0)
+    connection_id: int = Field(gt=0)
+    condition_table: str
+    condition_column: str
+    condition_value: str | int | float | bool
+    condition_date_column: str = ""
+    condition_date: str = ""
+    query_timeout_seconds: int = Field(default=60, ge=1)
+
+
+class SensorConditionTestRead(BaseModel):
+    matched: bool
+    evaluated_date: str | None
 
 
 class WorkflowSensorToggleRequest(BaseModel):

@@ -8,11 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 from sse_starlette.sse import EventSourceResponse
 
-from ..auth import authenticate_request, authenticate_with_query_token, get_current_user
+from ..auth import authenticate_request, get_current_user
+from ..config import settings
 from ..crud import workflows as crud_workflows
 from ..database import SessionLocal, get_db
 from ..engine.collaboration import GraphEvent, collaboration_graphs, collaboration_presence
 from ..models.user import User
+from ..services.development_access import unlocked
 from ..schemas.collaboration import (
     GraphBroadcast,
     GraphBroadcastEvent,
@@ -132,6 +134,7 @@ def broadcast_graph(
 async def _graph_stream_generator(
     request: Request,
     workflow_id: int,
+    development_user: User | None = None,
 ) -> AsyncGenerator[dict, None]:
     queue = collaboration_graphs.subscribe(workflow_id)
     try:
@@ -143,6 +146,8 @@ async def _graph_stream_generator(
             except asyncio.TimeoutError:
                 yield {"event": "ping", "data": "{}"}
                 continue
+            if development_user is not None and not unlocked(development_user, request):
+                return
             yield {"event": "graph", "data": json.dumps(_graph_event_payload(event))}
     finally:
         collaboration_graphs.unsubscribe(workflow_id, queue)
@@ -156,11 +161,7 @@ async def stream_graph(
 ):
     db = SessionLocal()
     try:
-        user = (
-            authenticate_with_query_token(token, db)
-            if token
-            else authenticate_request(request, db)
-        )
+        user = authenticate_request(request, db, token)
         workflow = crud_workflows.get_workflow(
             db,
             workflow_id,
@@ -169,9 +170,10 @@ async def stream_graph(
         )
         if not workflow:
             raise HTTPException(status_code=404, detail="Workflow not found")
+        development_user = user if workflow.development_mode and settings.desktop_development_password_gate else None
     finally:
         db.close()
-    return EventSourceResponse(_graph_stream_generator(request, workflow_id), ping=15)
+    return EventSourceResponse(_graph_stream_generator(request, workflow_id, development_user), ping=15)
 
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

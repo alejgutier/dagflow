@@ -1,3 +1,4 @@
+import { NodeVariableCheck } from "./NodeDependencyCheck";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, FolderOpen, ListOrdered, ShieldCheck, Terminal, X } from "lucide-react";
 
@@ -94,6 +95,19 @@ function InterpreterConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
                       value={String(config.command ?? "")} onChange={(event) => setCfg("command", event.target.value)}
                       placeholder={mode === "powershell" ? "Get-Date" : mode === "cmd" ? "dir /b" : "pwd"} />
           </label>
+          <p className="helper">
+            {mode === "powershell" ? tr(
+              'Usa python script.py, call "preparar.ps1" o call "preparar.bat" (Windows).',
+              'Use python script.py, call "prepare.ps1", or call "prepare.bat" (Windows).',
+            ) : mode === "cmd" ? tr(
+              'Usa call "preparar.bat" para ejecutar el archivo y continuar con la línea siguiente, por ejemplo python script.py.',
+              'Use call "prepare.bat" to run the file and continue with the next line, for example python script.py.',
+            ) : tr('Usa python script.py o call "preparar.sh".', 'Use python script.py or call "prepare.sh".')}
+            {" "}{tr(
+              "Las herramientas instaladas se pueden invocar por su nombre, por ejemplo conda activate datos, dbt run o aws --version.",
+              "Run installed tools by name, for example conda activate data, dbt run, or aws --version.",
+            )}
+          </p>
           <label className="block">
             <span className="label">{tr("Directorio de ejecución", "Working directory")}</span>
             <input className="input-mono mt-1" value={String(config.cwd ?? "")}
@@ -158,13 +172,14 @@ function ProtectedShellConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
         <div className="space-y-3 p-3">
           <textarea
             className="min-h-[170px] w-full resize-y rounded-lg border border-slate-800 bg-[#020617] px-3 py-3 font-mono text-sm leading-6 text-slate-100 outline-none transition focus:border-cyan-400/70 focus:ring-2 focus:ring-cyan-400/15"
-            value={command}
+            data-config-field="command" value={command}
             onChange={(event) => setCfg("command", event.target.value)}
             placeholder={"pwd\ndir /b\nwhoami"}
             spellCheck={false}
             maxLength={SHELL_MAX_TOTAL_LENGTH}
             aria-label={tr("Sentencias de terminal", "Terminal statements")}
           />
+        <NodeVariableCheck value={command} />
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-cyan-200">
               <ShieldCheck className="h-3 w-3" />
@@ -227,6 +242,7 @@ function ProtectedShellConfig({ config, setCfg, tr }: ShellCommandConfigProps) {
           <div className="flex gap-2"><ListOrdered className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("Una sentencia por línea; se ejecutan en orden. cd cambia la carpeta de las líneas siguientes.", "One statement per line; they run in order. cd changes the directory for subsequent lines.")}</div>
           <div className="flex gap-2"><CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />{tr("No se aceptan scripts, shells, pipes, redirecciones, descargas ni comandos destructivos.", "Scripts, shells, pipes, redirects, downloads, and destructive commands are not accepted.")}</div>
         </div>
+        <p className="helper mt-2">{tr("Para ejecutar Python o scripts, elige el intérprete correspondiente en Modo de ejecución.", "To run Python or scripts, choose the corresponding interpreter under Execution mode.")}</p>
         {policyCommands.length > 0 ? (
           <div className="mt-3">
             <div className="text-[11px] font-semibold text-ink-secondary">{tr("Comandos autorizados en este equipo", "Commands authorized on this computer")}</div>

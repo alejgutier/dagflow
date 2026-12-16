@@ -324,6 +324,7 @@ export function ProjectOrchestratorPanel({
     onSuccess: (data) => {
       qc.setQueryData(["project-orchestrator", projectId], data);
       qc.invalidateQueries({ queryKey: ["project-orchestrator", projectId] });
+      qc.invalidateQueries({ queryKey: ["projects", "overview"] });
       qc.invalidateQueries({ queryKey: ["project-orchestrator-studio", projectId] });
       qc.invalidateQueries({ queryKey: ["project-orchestrator-file", projectId, "execution"] });
       qc.invalidateQueries({ queryKey: ["project-orchestrator-tree", projectId] });

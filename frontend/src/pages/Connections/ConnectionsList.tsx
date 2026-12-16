@@ -1,3 +1,12 @@
+import { ResourceImpactPreview } from "../../components/ResourceImpactPreview";
+import { DraftModal } from "../../components/DraftModal";
+import { useFormDraft } from "../../hooks/useFormDraft";
+import { ListLoadError } from "../../components/ListLoadError";
+import { ResourceConfigurationReview } from "../../components/ResourceConfigurationReview";
+import { isListedConnection } from "../../lib/workspaceNavigation";
+import { useListDetail } from "../../hooks/useListDetail";
+import { useListPreference, useListScroll, useListSelection } from "../../hooks/useListContext";
+import { useRememberOpened } from "../../hooks/useWorkspacePreferences";
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -39,6 +48,10 @@ interface FormState {
   client_secret_secret_id: string;
   is_active: boolean;
 }
+
+const IMPACT_FIELDS: (keyof FormState)[] = [
+  "dsn", "tenant_id", "client_id", "default_mailbox", "client_secret_secret_id", "is_active",
+];
 
 function formFromConnection(conn: IntegrationConnection | null): FormState {
   const config = conn?.config ?? {};
@@ -205,7 +218,10 @@ function ConnectionForm({
   const tr = useTr();
   const qc = useQueryClient();
   const tunneledAccess = isTunneledAccess();
-  const [form, setForm] = useState<FormState>(formFromConnection(initial));
+  const { values: form, setValues: setForm, applyDefaults, accept, requestClose } = useFormDraft(
+    `connection:${initial?.id ?? "new"}`, () => formFromConnection(initial),
+  );
+  const savedForm = initial ? formFromConnection(initial) : form;
   const [error, setError] = useState<string | null>(null);
   const odbcDsns = useQuery({
     queryKey: ["odbc-dsns"],
@@ -232,8 +248,9 @@ function ConnectionForm({
       return;
     }
     const firstDsn = discoveredImpalaDsns[0];
-    setForm((current) => ({ ...current, dsn: firstDsn, name: firstDsn }));
-  }, [discoveredImpalaDsns, form.dsn, form.provider]);
+    applyDefaults((current) => current.provider === "impala_odbc" && !current.dsn
+      ? { ...current, dsn: firstDsn, name: firstDsn } : current);
+  }, [applyDefaults, discoveredImpalaDsns, form.dsn, form.provider]);
 
   const save = useMutation({
     mutationFn: () => {
@@ -265,6 +282,7 @@ function ConnectionForm({
       return IntegrationConnectionsApi.create(body);
     },
     onSuccess: () => {
+      accept();
       qc.invalidateQueries({ queryKey: ["integration-connections"] });
       onClose();
     },
@@ -286,6 +304,7 @@ function ConnectionForm({
         save.mutate();
       }}
     >
+      {initial && <ResourceConfigurationReview kind="connection" id={initial.id} testConnection={initial.is_active} />}
       <div>
         <label className="label"><T es="Tipo" en="Type" /></label>
         {initial ? (
@@ -324,6 +343,7 @@ function ConnectionForm({
         {discoveredImpalaDsns.length > 0 ? (
           <select
             className="input-mono mt-1"
+            data-config-field="dsn"
             value={form.dsn}
             onChange={(event) => {
               const dsn = event.target.value;
@@ -342,6 +362,7 @@ function ConnectionForm({
         ) : (
           <input
             className="input-mono mt-1"
+            data-config-field="dsn"
             value={form.dsn}
             onChange={(event) => {
               const dsn = event.target.value;
@@ -394,11 +415,11 @@ function ConnectionForm({
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="outlook-mailbox"><T es="Buzón predeterminado" en="Default mailbox" /></label>
-            <input id="outlook-mailbox" className="input-mono mt-1" type="email" value={form.default_mailbox} onChange={(event) => set("default_mailbox", event.target.value)} placeholder="buzon@empresa.com" maxLength={255} required />
+            <input id="outlook-mailbox" data-config-field="default_mailbox" className="input-mono mt-1" type="email" value={form.default_mailbox} onChange={(event) => set("default_mailbox", event.target.value)} placeholder="buzon@empresa.com" maxLength={255} required />
           </div>
           <div className="sm:col-span-2">
             <label className="label" htmlFor="outlook-secret"><T es="Client secret en Bóveda" en="Client secret in Vault" /></label>
-            <select id="outlook-secret" className="input mt-1" value={form.client_secret_secret_id} onChange={(event) => set("client_secret_secret_id", event.target.value)} required={!initial || Boolean(initial.config?.client_secret_secret_id)}>
+            <select id="outlook-secret" data-config-field="client_secret_secret_id" className="input mt-1" value={form.client_secret_secret_id} onChange={(event) => set("client_secret_secret_id", event.target.value)} required={!initial || Boolean(initial.config?.client_secret_secret_id)}>
               <option value=""><T es={initial && !initial.config?.client_secret_secret_id ? "Conservar credencial heredada" : "Selecciona un secreto activo"} en={initial && !initial.config?.client_secret_secret_id ? "Keep legacy credential" : "Select an active secret"} /></option>
               {selectableSecrets.map((secret) => <option key={secret.id} value={secret.id}>{secret.name}{secret.is_active ? "" : " · inactivo"}</option>)}
             </select>
@@ -412,6 +433,7 @@ function ConnectionForm({
       <label className="flex items-center gap-2 text-sm text-ink-primary">
         <input
           type="checkbox"
+          data-config-field="is_active"
           checked={form.is_active}
           onChange={(event) => set("is_active", event.target.checked)}
         />
@@ -422,8 +444,13 @@ function ConnectionForm({
           {error}
         </div>
       )}
+
+      {initial && IMPACT_FIELDS.some((key) => form[key] !== savedForm[key]) && (
+        <ResourceImpactPreview kind="connection" id={initial.id} />
+      )}
+
       <div className="flex justify-end gap-2">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" onClick={requestClose ?? onClose}>
           <T es={"Cancelar"} en={"Cancel"} />
         </button>
         <button className="btn-primary" disabled={save.isPending}>
@@ -445,17 +472,26 @@ export function ConnectionsList() {
     staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
   });
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<IntegrationConnection | null>(null);
+  const closeForm = () => {
+    setCreating(false);
+    closeDetail();
+  };
+
   const [deleteTarget, setDeleteTarget] = useState<IntegrationConnection | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [selectedConnectionIds, setSelectedConnectionIds] = useState<Set<number>>(() => new Set());
-  const [viewMode, setViewMode] = useState<ViewMode>("cards");
+  const [selectedConnectionIds, setSelectedConnectionIds] = useListSelection("connections.selection");
+  const [viewMode, setViewMode] = useListPreference<ViewMode>("connections.view", "cards");
   const [testingConnectionIds, setTestingConnectionIds] = useState<Set<number>>(new Set());
   const connectionList = useMemo(
-    () => (connections.data ?? []).filter((connection) => connection.provider === "impala_odbc" || connection.provider === "microsoft_outlook"),
+    () => (connections.data ?? []).filter(isListedConnection),
     [connections.data],
   );
+  const { item: editing, open: openDetail, close: closeDetail } = useListDetail(
+    "connection", connectionList, connections.isSuccess && !connections.isFetching,
+  );
+  useRememberOpened("connection", editing?.id);
   const initialLoading = connections.isLoading && !connections.data;
+  useListScroll("connections", !initialLoading);
   const activeCount = connectionList.filter((connection) => connection.is_active).length;
   const healthyCount = connectionList.filter((connection) => connection.last_health_status === "ok").length;
   const failingCount = connectionList.filter((connection) => connection.last_health_status === "failed").length;
@@ -581,12 +617,13 @@ export function ConnectionsList() {
   });
 
   useEffect(() => {
+    if (!connections.data) return;
     const validIds = new Set(connectionList.map((connection) => connection.id));
     setSelectedConnectionIds((previous) => {
       const next = new Set([...previous].filter((connectionId) => validIds.has(connectionId)));
       return next.size === previous.size ? previous : next;
     });
-  }, [connectionList]);
+  }, [connectionList, connections.data, setSelectedConnectionIds]);
 
   return (
     <>
@@ -612,13 +649,17 @@ export function ConnectionsList() {
         }
       />
 
+      {connections.isError && (
+        <ListLoadError message={tr("No se pudieron cargar las conexiones.", "Connections could not be loaded.")}
+          onRetry={() => void connections.refetch()} retrying={connections.isFetching} />
+      )}
       {initialLoading ? (
         <PageLoading
           variant="panel"
           title={tr("Cargando conexiones", "Loading connections")}
           description={tr("Consultando conexiones corporativas y estado operativo.", "Consulting corporate connections and operational status.")}
         />
-      ) : connectionList.length === 0 ? (
+      ) : connections.isError && !connectionList.length ? null : connectionList.length === 0 ? (
         <EmptyState
           title={tr("Sin conexiones todavía", "No connections yet")}
           description={tr("Crea conexiones Impala ODBC o Microsoft Outlook para reutilizarlas en tus flujos.", "Create Impala ODBC or Microsoft Outlook connections to reuse in your workflows.")}
@@ -832,7 +873,7 @@ export function ConnectionsList() {
                   <div className="flex items-center justify-between gap-2 border-t border-line bg-bg-base/45 px-4 py-3">
                     <HealthBadge conn={conn} />
                     <div className="flex items-center gap-1">
-                      <button className="btn-ghost" onClick={() => setEditing(conn)} title={tr("Editar", "Edit")}>
+                      <button className="btn-ghost" onClick={() => openDetail(conn)} title={tr("Editar", "Edit")}>
                         <Pencil className="h-4 w-4" />
                       </button>
                       <button
@@ -939,7 +980,7 @@ export function ConnectionsList() {
                       >
                         <Activity className={`h-4 w-4 ${isTesting ? "animate-spin" : ""}`} />
                       </button>
-                      <button className="btn-ghost" onClick={() => setEditing(conn)} title={tr("Editar", "Edit")}>
+                      <button className="btn-ghost" onClick={() => openDetail(conn)} title={tr("Editar", "Edit")}>
                         <Pencil className="h-4 w-4" />
                       </button>
                       <button
@@ -959,24 +1000,18 @@ export function ConnectionsList() {
         </div>
       )}
 
-      <Modal
+      <DraftModal
         open={creating || editing !== null}
-        onClose={() => {
-          setCreating(false);
-          setEditing(null);
-        }}
+        onClose={closeForm}
         title={editing ? tr(`Editar conexión: ${editing.name}`, `Edit connection: ${editing.name}`) : tr("Nueva conexión", "New connection")}
         widthClassName="max-w-3xl"
       >
         <ConnectionForm
           key={editing?.id ?? "new"}
           initial={editing}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          onClose={closeForm}
         />
-      </Modal>
+      </DraftModal>
       <ConfirmDialog
         open={deleteTarget !== null}
         title={tr("Eliminar conexión", "Delete connection")}
@@ -985,6 +1020,7 @@ export function ConnectionsList() {
             ? tr(`Se eliminará "${deleteTarget.name}". Los nodos que dependan de esta conexión podrían quedar sin configuración.`, `"${deleteTarget.name}" will be removed. Nodes that depend on this connection could be left unconfigured.`)
             : ""
         }
+        details={deleteTarget && <ResourceImpactPreview kind="connection" id={deleteTarget.id} />}
         confirmLabel={remove.isPending ? "Eliminando..." : tr("Eliminar", "Eliminate")}
         loading={remove.isPending}
         onCancel={() => setDeleteTarget(null)}

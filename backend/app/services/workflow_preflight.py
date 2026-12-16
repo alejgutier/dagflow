@@ -736,6 +736,66 @@ def build_workflow_preflight(
         )
 
     for node in iter_workflow_nodes(scoped_nodes):
+        if node.type == NodeType.NEXO:
+            from .nexo import resolve_node as resolve_nexo
+
+            try:
+                resolve_nexo(db, workflow, node, preflight=True)
+            except (ValueError, OSError) as exc:
+                _add(items, key=f"nexo:{node.node_key}", category="configuration", status="error",
+                     label="Nexo requiere atención", message=str(exc), node_key=node.node_key)
+        if node.type == NodeType.PARADOX:
+            from .paradox import resolve_node as resolve_paradox
+            try:
+                resolve_paradox(db, workflow, node, preflight=True)
+            except (ValueError, OSError) as exc:
+                _add(items, key=f"paradox:{node.node_key}", category="configuration", status="error",
+                     label="Paradox requiere atención", message=str(exc), node_key=node.node_key)
+        if node.type == NodeType.MIMIC:
+            from .mimic import resolve_node
+
+            try:
+                resolve_node(db, workflow, node, preflight=True)
+            except (ValueError, OSError) as exc:
+                _add(items, key=f"mimic:{node.node_key}", category="configuration", status="error",
+                     label="Mimic requiere atención", message=str(exc), node_key=node.node_key)
+        if node.type == NodeType.SEMANTIC:
+            from .development_nodes import SEMANTIC_CONTEXT_REVISION, SEMANTIC_ENTERPRISE_REVISION, SEMANTIC_KNOWLEDGE_REVISION, SEMANTIC_DATASET_REVISION, SEMANTIC_TRAINING_REVISION, development_graph_error
+            from .semantic_development import resolve_concept, resolved_sources
+
+            try:
+                error = development_graph_error(db, workflow, [node])
+                if error:
+                    raise ValueError(error)
+                config = node.config or {}
+                if config.get("development_revision") == SEMANTIC_CONTEXT_REVISION:
+                    from .semantic_context import resolve_context
+
+                    resolve_context(db, workflow.owner_id, config.get("context_plan_id"), destination=(workflow.id, node.node_key))
+                elif config.get("development_revision") == SEMANTIC_ENTERPRISE_REVISION:
+                    from .semantic_enterprise import resolve_enterprise
+
+                    resolve_enterprise(db, workflow.owner_id, config.get("enterprise_plan_id"), destination=(workflow.id, node.node_key))
+                elif config.get("development_revision") == SEMANTIC_KNOWLEDGE_REVISION:
+                    from .semantic_knowledge import resolve_knowledge_plan
+
+                    resolve_knowledge_plan(db, workflow.owner_id, config.get("knowledge_plan_id"), destination=(workflow.id, node.node_key))
+                elif config.get("development_revision") == SEMANTIC_DATASET_REVISION:
+                    from .semantic_plans import resolve_dataset_plan
+
+                    resolve_dataset_plan(db, workflow.owner_id, config.get("dataset_plan_id"), destination=(workflow.id, node.node_key))
+                elif config.get("development_revision") == SEMANTIC_TRAINING_REVISION:
+                    from .semantic_training import resolve_training_plan
+
+                    resolve_training_plan(db, workflow.owner_id, config.get("training_plan_id"), destination=(workflow.id, node.node_key))
+                else:
+                    version = config.get("definition_version")
+                    if type(version) is not int or version < 1:
+                        raise ValueError("Resuelve el concepto y fija una versión en Semantic.")
+                    resolved_sources(db, resolve_concept(db, workflow.owner_id, config.get("concept") or "", version))
+            except (ValueError, OSError) as exc:
+                _add(items, key=f"semantic:{node.node_key}", category="configuration", status="error",
+                     label="Semantic requiere atención", message=str(exc), node_key=node.node_key)
         if node.type != NodeType.SHELL_COMMAND:
             continue
         if not server_local_resources_allowed:

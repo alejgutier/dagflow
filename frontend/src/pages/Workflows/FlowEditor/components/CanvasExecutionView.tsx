@@ -1,18 +1,20 @@
-import { useCallback, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Handle, MarkerType, Position, ReactFlowProvider, type Edge, type Node, type NodeProps } from "@xyflow/react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
-import { ChevronRight, Loader2, Terminal, Timer, Workflow, X } from "lucide-react";
+import { ChevronRight, CircleAlert, Database, Loader2, Settings2, Terminal, Timer, Workflow, X } from "lucide-react";
 
 import { StatusBadge } from "../../../../components/StatusBadge";
 import { ExecutionsApi } from "../../../../lib/api";
 import { friendlyErrorMessage } from "../../../../lib/errors";
 import { executionLogColor, executionLogSeverity } from "../../../../lib/executionLogSeverity";
-import { formatDuration } from "../../../../lib/format";
+import { formatDate, formatDuration } from "../../../../lib/format";
 import { useLanguage, useTr } from "../../../../lib/i18n";
+import { useListPreference } from "../../../../hooks/useListContext";
 import { pollInterval } from "../../../../lib/networkProfile";
 import type { ExecutionCanvas, ExecutionCanvasNode } from "../../../../lib/types";
 import { isRoutineExecutionLog } from "../../../Executions/executionLogVisibility";
+import { canvasAtPath, canvasSkipReason, firstCanvasFailure, type CanvasReviewLocation, type CanvasReviewRequest } from "../canvasReviewContext";
 import { canvasFromExecutionDetail } from "../canvasExecutionCompatibility";
 import { durationMs, isTerminalExecutionStatus } from "../executionState";
 import { edgeLabelPropsForSource } from "../flowEdgeVisuals";
@@ -66,7 +68,7 @@ function NodeRunBadge({ node, status }: { node: ExecutionCanvasNode; status: Exe
 
 function nodeRunDuration(node: ExecutionCanvasNode) {
   const run = node.run;
-  if (!run || isReusedRun(run) || run.status === "skipped") return "";
+  if (!run || isReusedRun(run) || (run.status === "skipped" && !run.started_at)) return "";
   const elapsed = run.elapsed_ms ?? run.live_elapsed_ms ?? durationMs(run.started_at, run.finished_at);
   return elapsed == null ? "" : formatResourceSeconds(elapsed / 1000);
 }
@@ -186,16 +188,24 @@ const DEFAULT_LOG_PANEL_HEIGHT = 32;
 const MIN_LOG_PANEL_HEIGHT = 20;
 const MAX_LOG_PANEL_HEIGHT = 82;
 
-function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, onHeightChange }: {
+function ExecutionNodeDetails({ canvas, node, active, onClose, onOpenInternal, onConfigure, height, onHeightChange }: {
   canvas: ExecutionCanvas;
   node: ExecutionCanvasNode;
+  active: boolean;
   onClose: () => void;
   onOpenInternal?: () => void;
+  onConfigure?: () => void;
   height: number;
   onHeightChange: (height: number) => void;
 }) {
+  const { language } = useLanguage();
   const tr = useTr();
-  const [showLogs, setShowLogs] = useState(true);
+  const [tab, setTab] = useState<"logs" | "outputs" | null>("logs");
+  const showLogs = tab === "logs";
+  const showOutputs = tab === "outputs";
+  const showContent = showLogs || showOutputs;
+  const live = active && !isTerminalExecutionStatus(canvas.status);
+  const resultKey = ["canvas-execution-node", canvas.id, node.node_key];
   const panelRef = useRef<HTMLElement>(null);
   const logsId = useId();
   const drag = useRef<{ pointerId: number; startY: number; startHeight: number; availableHeight: number } | null>(null);
@@ -203,22 +213,31 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
   const run = node.run;
   const needsErrorLog = Boolean(node.failure && (!run?.error_message || /^Node failed with return code\b/i.test(run.error_message)));
   const errors = useQuery({
-    queryKey: ["canvas-execution-log-errors", canvas.id, node.node_key],
+    queryKey: [...resultKey, "errors"],
     queryFn: ({ signal }) => ExecutionsApi.logPage(canvas.id, {
       node_key: node.node_key, limit: 8, errors_only: true, exclude_runtime_events: true,
     }, signal),
-    enabled: needsErrorLog,
+    enabled: active && needsErrorLog,
     retry: 1,
   });
   const logs = useInfiniteQuery({
-    queryKey: ["canvas-execution-logs", canvas.id, node.node_key],
+    queryKey: [...resultKey, "logs"],
     queryFn: ({ pageParam, signal }) => ExecutionsApi.logPage(canvas.id, {
       node_key: node.node_key, limit: 80, before_id: pageParam, exclude_runtime_events: true,
     }, signal),
     initialPageParam: undefined as number | undefined,
     getNextPageParam: (page) => page.has_more ? page.before_id ?? undefined : undefined,
-    enabled: showLogs,
+    enabled: active && showLogs,
+    refetchInterval: live && showLogs ? pollInterval(3_000, 10_000) : false,
     retry: 1,
+  });
+  const outputs = useQuery({
+    queryKey: [...resultKey, "outputs"],
+    queryFn: ({ signal }) => ExecutionsApi.xcoms(canvas.id, node.node_key, { signal, limit: 101 }),
+    enabled: active && showOutputs,
+    placeholderData: undefined,
+    refetchInterval: live && showOutputs ? pollInterval(3_000, 10_000) : false,
+    retry: false,
   });
   const diagnosticLogs = needsErrorLog ? errors.data?.logs.slice().reverse() ?? [] : [];
   const lastError = diagnosticLogs.find(
@@ -226,26 +245,34 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
   )?.line ?? diagnosticLogs.find(
     (line) => line.stream === "stderr" && executionLogSeverity(line.line) === "neutral",
   )?.line;
-  const incoming = node.run?.status === "skipped" && node.type !== "send_email" && node.type !== "flow_control"
-    ? canvas.edges.filter((edge) => edge.target_node_key === node.node_key) : [];
-  const upstream = incoming.length === 1 && incoming[0].condition === "on_success"
-    ? canvas.nodes.find((candidate) => candidate.node_key === incoming[0].source_node_key && candidate.failure)
-    : undefined;
+  const skipped = canvasSkipReason(canvas, node);
+  const expectedRoute = skipped?.expected === "true" ? "TRUE" : "FALSE";
+  const sensor = node.sensor;
+  const conditions: Record<string, string> = {
+    query_lz_ingestion: tr("Disponibilidad de datos en Impala", "Impala data availability"),
+    table_condition: tr("Condición de tabla", "Table condition"),
+    recurrence: tr("Recurrencia", "Recurrence"),
+    file_exists: tr("Existencia de archivo", "File exists"),
+    file_missing: tr("Ausencia de archivo", "File missing"),
+    http_status: tr("Estado HTTP", "HTTP status"),
+  };
+  const condition = sensor?.condition_type && (conditions[sensor.condition_type] ?? sensor.condition_type);
+  const published = outputs.data?.filter((item) => !item.key.startsWith("_dagflow_") && item.key !== "project_source_snapshot").slice(0, 100) ?? [];
   const duration = nodeRunDuration(node);
   const lines = useMemo(() => logs.data?.pages.slice().reverse().flatMap(
     (page) => page.logs.filter((log) => !isRoutineExecutionLog(log)),
   ) ?? [], [logs.data]);
   return (
     <section ref={panelRef} aria-label={tr("Detalle del nodo en la ejecución", "Node execution details")}
-      style={showLogs ? { height: `${height}%` } : undefined}
-      className={`relative flex min-h-0 shrink-0 flex-col border-t border-line bg-bg-panel px-3 pb-2 sm:px-4 ${
-        showLogs ? "pt-2.5" : "max-h-[34%] overflow-y-auto pt-2"
+      style={{ "--canvas-inspector-height": `${height}%` } as CSSProperties}
+      className={`relative flex min-h-0 shrink-0 flex-col border-t border-line bg-bg-panel px-3 pb-2 sm:px-4 min-[1366px]:w-[24rem] min-[1366px]:max-w-[42%] min-[1366px]:max-h-none min-[1366px]:border-l min-[1366px]:border-t-0 ${
+        showContent ? "h-[var(--canvas-inspector-height)] pt-2.5 min-[1366px]:h-auto" : "max-h-[34%] overflow-y-auto pt-2"
       }`}>
       {showLogs && <div role="separator" tabIndex={0} aria-orientation="horizontal" aria-controls={logsId}
         aria-label={tr("Cambiar altura del panel de logs", "Resize log panel")}
         title={tr("Arrastra para cambiar la altura", "Drag to resize")}
         aria-valuemin={MIN_LOG_PANEL_HEIGHT} aria-valuemax={MAX_LOG_PANEL_HEIGHT} aria-valuenow={height}
-        className="group absolute inset-x-0 -top-2 z-10 flex h-4 touch-none cursor-row-resize items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
+        className="group absolute inset-x-0 -top-2 z-10 flex h-4 min-[1366px]:hidden touch-none cursor-row-resize items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500"
         onPointerDown={(event) => {
           if (!event.isPrimary || event.button !== 0) return;
           const availableHeight = panelRef.current?.parentElement?.clientHeight;
@@ -276,20 +303,27 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
         <h3 className="min-w-0 break-words text-sm font-semibold text-ink-primary">{node.name}</h3>
         <NodeRunBadge node={node} status={canvas.status} />
         {duration && <span className="text-xs tabular-nums text-ink-secondary">{duration}</span>}
-        <div className="ml-auto flex gap-1">
+        <div className="ml-auto flex flex-wrap gap-1">
+          {onConfigure && <button className="btn-secondary" type="button" onClick={onConfigure}>
+            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />{tr("Configurar nodo", "Configure node")}
+          </button>}
           {onOpenInternal && <button className="btn-secondary" type="button" onClick={onOpenInternal}>
             {tr("Ver recorrido interno", "View internal path")} <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>}
-          <button className="btn-ghost" type="button" onClick={() => setShowLogs(!showLogs)} aria-expanded={showLogs} aria-controls={showLogs ? logsId : undefined}>
+          <button className="btn-ghost" type="button" onClick={() => setTab(showLogs ? null : "logs")} aria-expanded={showLogs} aria-controls={showLogs ? logsId : undefined}>
             <Terminal className="h-3.5 w-3.5" />
             {showLogs ? tr("Ocultar logs", "Hide logs") : tr("Ver logs", "View logs")}
+          </button>
+          <button className="btn-ghost" type="button" onClick={() => setTab(showOutputs ? "logs" : "outputs")}
+            aria-pressed={showOutputs}>
+            <Database className="h-3.5 w-3.5" />{tr("Salidas", "Outputs")}
           </button>
           <button className="btn-ghost" type="button" aria-label={tr("Cerrar detalle", "Close details")} onClick={onClose}>
             <X className="h-4 w-4" />
           </button>
         </div>
       </div>
-      <div className={`space-y-1 text-xs text-ink-secondary ${showLogs ? "max-h-[30%] overflow-y-auto" : ""}`} aria-live="polite">
+      <div className={`space-y-1 text-xs text-ink-secondary ${showContent ? "max-h-[40%] overflow-y-auto" : ""}`} aria-live="polite">
         {node.failure && <p className="font-semibold text-[rgb(var(--color-error))]">{node.failure.category}</p>}
         {(lastError || run?.error_message) && <p className="whitespace-pre-wrap break-words">{lastError || run?.error_message}</p>}
         {node.failure && !run?.error_message && !lastError && !errors.isLoading && (
@@ -297,10 +331,28 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
             : tr(`Código de salida ${run.return_code}.`, `Exit code ${run.return_code}.`)}</p>
         )}
         {node.failure && <p>{node.failure.action}</p>}
-        {upstream && <p>{tr(
-          `La conexión desde «${upstream.name}» requería que ese nodo terminara con éxito.`,
-          `The connection from “${upstream.name}” required that node to succeed.`,
-        )}</p>}
+        {skipped && <p>{skipped.expected === "success" ? tr(
+          `La conexión desde «${skipped.upstream}» requería que ese nodo terminara con éxito.`,
+          `The connection from “${skipped.upstream}” required that node to succeed.`,
+        ) : skipped.expected === "failure" ? tr(
+          `Esta ruta se activa cuando falla «${skipped.upstream}».`,
+          `This route runs when “${skipped.upstream}” fails.`,
+        ) : tr(`La ruta desde «${skipped.upstream}» requería ${expectedRoute}.`,
+          `The route from “${skipped.upstream}” required ${expectedRoute}.`)}</p>}
+        {run?.status === "skipped" && !skipped && !sensor?.observed && !node.decision && <p>
+          {tr("La corrida conserva el estado omitido. No hay una causa individual registrada para este nodo.",
+            "The run recorded this node as skipped. No individual reason was recorded.")}
+        </p>}
+        {sensor && (
+          <div className="mt-1 space-y-1 rounded-md border border-line bg-bg-base p-2">
+            {condition && <p><strong>{tr("Condición", "Condition")}</strong>{" · "}{condition}</p>}
+            {sensor.phase === "waiting" && !isTerminalExecutionStatus(canvas.status) && <p>{tr("Esperando para volver a comprobar", "Waiting to check again")}</p>}
+            {sensor.attempt != null && <p>{tr(`Intento ${sensor.attempt}`, `Attempt ${sensor.attempt}`)}</p>}
+            {sensor.observed && <p className="whitespace-pre-wrap break-words">{sensor.observed}</p>}
+            {sensor.next_check_at && <p><strong>{tr("Próxima comprobación registrada", "Next recorded check")}</strong>
+              {" · "}{formatDate(sensor.next_check_at, language)}</p>}
+          </div>
+        )}
         {run?.reused_from_execution_id && <p>{tr(
           `Resultado de la ejecución #${run.reused_from_execution_id}.`, `Result from run #${run.reused_from_execution_id}.`,
         )}</p>}
@@ -319,12 +371,34 @@ function ExecutionNodeDetails({ canvas, node, onClose, onOpenInternal, height, o
           )) : !logs.hasNextPage && !logs.isError && tr("Este nodo no registró mensajes adicionales.", "This node recorded no additional messages.")}
         </div>
       )}
+      {showOutputs && (
+        <div className="mt-2 min-h-0 flex-1 space-y-2 overflow-auto rounded-md border border-line bg-bg-base p-2 text-xs text-ink-secondary"
+          aria-label={tr("Salidas publicadas", "Published outputs")}>
+          {outputs.isLoading && <p role="status">{tr("Cargando salidas…", "Loading outputs…")}</p>}
+          {outputs.isError && (
+            <p role="alert">
+              {tr("No se pudieron cargar las salidas.", "Outputs could not be loaded.")}{" "}
+              <button className="underline" type="button" onClick={() => void outputs.refetch()}>{tr("Reintentar", "Retry")}</button>
+            </p>
+          )}
+          {outputs.isSuccess && published.length === 0 && <p>{tr("El nodo todavía no tiene salidas publicadas.", "This node has no published outputs yet.")}</p>}
+          {published.map((item) => {
+            const serialized = typeof item.value === "string" ? item.value : JSON.stringify(item.value, null, 2) ?? "null";
+            return <div key={item.id} className="rounded-md border border-line p-2">
+              <div className="break-all font-semibold text-ink-primary">{item.key}</div>
+              <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-all font-mono">{serialized.slice(0, 3000)}{serialized.length > 3000 ? "…" : ""}</pre>
+            </div>;
+          })}
+          {(outputs.data?.length ?? 0) > 100 && <p>{tr("Se muestran hasta 100 salidas.", "Showing up to 100 outputs.")}</p>}
+        </div>
+      )}
     </section>
   );
 }
 
 export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecutions, selectedExecution, onSelectExecution,
-  active, loadingExecutions, executionsError, onRefreshExecutions, theme, showGrid, showMiniMap, initialSuperNodeKey }: {
+  active, loadingExecutions, executionsError, onRefreshExecutions, theme, showGrid, showMiniMap, initialSuperNodeKey,
+  reviewRequest, canConfigureNode, onConfigureNode }: {
   workflowId: number;
   latestExecutionId: number | null;
   recentExecutions: CanvasRunSummary[];
@@ -338,11 +412,21 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
   showGrid: boolean;
   showMiniMap: boolean;
   initialSuperNodeKey?: string | null;
+  reviewRequest?: CanvasReviewRequest | null;
+  canConfigureNode?: (key: string, path: string[], type: string | null) => boolean;
+  onConfigureNode?: (key: string, path: string[]) => void;
 }) {
   const tr = useTr();
+  const queryClient = useQueryClient();
   const executionId = selectedExecution?.id ?? latestExecutionId;
-  const [selection, setSelection] = useState<{ scope: string; nodeKey: string | null }>();
-  const [navigation, setNavigation] = useState<{ runId: number | null; path: string[] }>();
+  const [navigation, setNavigation] = useListPreference<(CanvasReviewLocation & { runId: number }) | null>(
+    `canvas-review-cursor.${workflowId}`, null,
+  );
+  useEffect(() => {
+    if (!reviewRequest || reviewRequest.run.id !== executionId) return;
+    const { path, nodeKey } = reviewRequest;
+    setNavigation((previous) => previous?.runId === executionId ? previous : { runId: executionId, path, nodeKey });
+  }, [executionId, reviewRequest, setNavigation]);
   const [logPanelHeight, setLogPanelHeight] = useState(DEFAULT_LOG_PANEL_HEIGHT);
   const query = useQuery({
     queryKey: ["canvas-execution", executionId],
@@ -368,29 +452,36 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
     refetchIntervalInBackground: false,
     retry: 1,
   });
-  const rootCanvas = query.data?.canvas.workflow_id === workflowId ? query.data.canvas : undefined;
-  const path = navigation && navigation.runId === executionId ? navigation.path : initialSuperNodeKey ? [initialSuperNodeKey] : [];
-  const trail: ExecutionCanvasNode[] = [];
-  let canvas = rootCanvas;
-  for (const key of path) {
-    const container = canvas?.nodes.find((node) => node.node_key === key);
-    if (!canvas || !container?.internal_graph) break;
-    trail.push(container);
-    canvas = { ...canvas, ...container.internal_graph };
-  }
-  const scope = JSON.stringify([executionId, trail.map((node) => node.node_key)]);
-  const selectNode = useCallback((nodeKey: string | null) => setSelection({ scope, nodeKey }), [scope]);
-  const selected = selection?.scope === scope ? selection.nodeKey
-    : canvas?.nodes.find((node) => node.failure !== null)?.node_key ?? null;
+  const rootCanvas = query.data?.canvas.workflow_id === workflowId && query.data.canvas.id === executionId ? query.data.canvas : undefined;
+  const settledRunId = rootCanvas && isTerminalExecutionStatus(rootCanvas.status) ? rootCanvas.id : null;
+  useEffect(() => {
+    // A run can finish between the canvas and its log or output polls.
+    if (settledRunId !== null) void queryClient.invalidateQueries({ queryKey: ["canvas-execution-node", settledRunId] });
+  }, [queryClient, settledRunId]);
+  const internalScope = rootCanvas?.internal_scope;
+  const cursor = navigation?.runId === executionId ? navigation : reviewRequest?.run.id === executionId ? reviewRequest : undefined;
+  const path = useMemo(() => cursor?.path ?? (initialSuperNodeKey && !internalScope ? [initialSuperNodeKey] : []),
+    [cursor?.path, initialSuperNodeKey, internalScope]);
+  const { canvas, trail, trailKeys } = useMemo(() => canvasAtPath(rootCanvas, path), [rootCanvas, path]);
+  const configurationPath = internalScope ? [internalScope.super_node_key, ...trailKeys] : trailKeys;
+  const scope = JSON.stringify([executionId, trailKeys]);
+  const selectNode = useCallback((nodeKey: string | null) => {
+    if (executionId !== null) setNavigation({ runId: executionId, path: trailKeys, nodeKey });
+  }, [executionId, setNavigation, trailKeys]);
+  const defaultNode = canvas?.nodes.find((node) => node.failure !== null)?.node_key
+    ?? canvas?.nodes.find((node) => node.node_key === internalScope?.target_node_key)?.node_key ?? null;
+  const selected = cursor && trail.length === path.length && (cursor.nodeKey === null || canvas?.nodes.some((node) => node.node_key === cursor.nodeKey))
+    ? cursor.nodeKey : defaultNode;
   const graph = useMemo(() => canvas ? reviewGraph(canvas, selected, selectNode) : null, [canvas, selected, selectNode]);
   const selectedNode = canvas?.nodes.find((node) => node.node_key === selected);
-  const navigate = (nextPath: string[]) => {
-    setNavigation({ runId: executionId, path: nextPath });
-    setSelection(undefined);
+  const navigate = (nextPath: string[], nodeKey: string | null = null) => {
+    if (executionId !== null) setNavigation({ runId: executionId, path: nextPath, nodeKey });
   };
   const openInternal = (key: string) => {
     if (canvas?.nodes.some((node) => node.node_key === key && node.internal_graph)) {
-      navigate([...trail.map((node) => node.node_key), key]);
+      const internal = canvas?.nodes.find((node) => node.node_key === key)?.internal_graph;
+      const first = internal?.nodes.find((node) => node.failure)?.node_key ?? null;
+      navigate([...trailKeys, key], first);
     }
   };
   const runPicker = <CanvasExecutionPicker workflowId={workflowId} latestId={latestExecutionId} recent={recentExecutions}
@@ -399,7 +490,7 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
 
   if (!canvas || !graph) {
     const error = executionId === null ? executionsError : query.error;
-    const loading = executionId === null ? loadingExecutions : query.isPending;
+    const loading = executionId === null ? loadingExecutions : query.isPending || query.isFetching;
     const missingExecution = executionId !== null && isAxiosError(error) && error.response?.status === 404;
     return (
       <div className="flex min-h-0 flex-1 flex-col" data-testid="canvas-execution-view">
@@ -426,13 +517,18 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
 
   const finished = canvas.nodes.filter((node) => node.run?.status === "success" && !isReusedRun(node.run)).length;
   const hasUnknownRoutes = canvas.edges.some((edge) => edge.route === "unknown");
+  const firstFailure = rootCanvas ? firstCanvasFailure(rootCanvas) : null;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="canvas-execution-view">
       <div className={headerClass}>
         {runPicker}
         <StatusBadge compact status={canvas.status} />
         {canvas.started_at && <span className="tabular-nums">{formatDuration(canvas.started_at, canvas.finished_at)}</span>}
+        {internalScope && <span>{tr("Ejecución parcial del supernodo", "Partial supernode run")}</span>}
         {query.isFetching && !isTerminalExecutionStatus(canvas.status) && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+        {firstFailure && <button type="button" className="btn-ghost" onClick={() => navigate(firstFailure.path, firstFailure.nodeKey)}>
+          <CircleAlert className="h-3.5 w-3.5" />{tr("Ir al primer fallo", "Go to first failure")}
+        </button>}
         <span className="ml-auto tabular-nums">{tr(`${finished} con éxito`, `${finished} succeeded`)}</span>
       </div>
       {trail.length > 0 && <nav className={headerClass} aria-label={tr("Nivel del recorrido", "Execution path level")}>
@@ -466,8 +562,8 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
       {trail.length === 0 && canvas.error_message && !canvas.nodes.some((node) => node.failure) && (
         <p className="max-h-20 shrink-0 overflow-auto break-words border-b border-line px-3 py-1.5 text-xs text-[rgb(var(--color-error))]">{canvas.error_message}</p>
       )}
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div className="relative min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col min-[1366px]:flex-row">
+        <div className="relative min-h-0 min-w-0 flex-1">
           <ReactFlowProvider key={scope}>
             <CanvasFlowSurface workflowId={workflowId} canvasId={`execution-${scope}`}
               nodes={graph.nodes} edges={graph.edges} nodeTypes={REVIEW_NODE_TYPES} readOnly executionReview
@@ -477,9 +573,11 @@ export function CanvasExecutionView({ workflowId, latestExecutionId, recentExecu
               onPaneClick={() => selectNode(null)} />
           </ReactFlowProvider>
         </div>
-        {selectedNode && <ExecutionNodeDetails key={`${canvas.id}:${selectedNode.node_key}`} canvas={canvas} node={selectedNode}
-          onClose={() => selectNode(null)} height={logPanelHeight} onHeightChange={setLogPanelHeight}
-          onOpenInternal={selectedNode.internal_graph ? () => openInternal(selectedNode.node_key) : undefined} />}
+        {selectedNode && <ExecutionNodeDetails key={`${scope}:${selectedNode.node_key}`} canvas={canvas} node={selectedNode}
+          active={active} onClose={() => selectNode(null)} height={logPanelHeight} onHeightChange={setLogPanelHeight}
+          onOpenInternal={selectedNode.internal_graph ? () => openInternal(selectedNode.node_key) : undefined}
+          onConfigure={canConfigureNode?.(selectedNode.node_key, configurationPath, selectedNode.type)
+            ? () => onConfigureNode?.(selectedNode.node_key, configurationPath) : undefined} />}
       </div>
     </div>
   );

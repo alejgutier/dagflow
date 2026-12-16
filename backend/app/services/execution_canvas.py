@@ -1,12 +1,13 @@
 """Read the graph and the evidence available for a single canvas run."""
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Literal
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..engine.email_messages import uses_result_messages
@@ -15,7 +16,13 @@ from ..engine.graph import should_node_run
 from ..engine.sensor_contract import SENSOR_DISABLED_RETURN_CODE, SENSOR_NO_OUTPUT_RETURN_CODE, SENSOR_WAITING_RETURN_CODE
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus
 from ..schemas.execution import (
-    ExecutionCanvasEdgeRead, ExecutionCanvasGraphRead, ExecutionCanvasNodeRead, ExecutionCanvasRead, NodeExecutionRead,
+    ExecutionCanvasEdgeRead,
+    ExecutionCanvasGraphRead,
+    ExecutionCanvasInternalScopeRead,
+    ExecutionCanvasNodeRead,
+    ExecutionCanvasRead,
+    ExecutionCanvasSensorRead,
+    NodeExecutionRead,
 )
 from ..schemas.workflow import EdgeIn, GraphPayload, NodeIn
 from .execution_diagnostics import failure_advice, recorded_execution_graph
@@ -157,6 +164,48 @@ def _route_state(
     return "used" if satisfied else "unused"
 
 
+def _canvas_sensor_events(
+    db: Session, execution_id: int, node_keys: set[str],
+) -> dict[str, ExecutionCanvasSensorRead]:
+    if not node_keys:
+        return {}
+    prefix = "::dagflow:sensor "
+    latest_ids = (
+        select(func.max(ExecutionLog.id))
+        .where(ExecutionLog.execution_id == execution_id, ExecutionLog.node_key.in_(node_keys),
+               ExecutionLog.stream == "system", ExecutionLog.line.startswith(prefix))
+        .group_by(ExecutionLog.node_key)
+    )
+    result = {}
+    for key, line in db.execute(
+        select(ExecutionLog.node_key, ExecutionLog.line).where(ExecutionLog.id.in_(latest_ids))
+    ):
+        try:
+            payload = json.loads(line[len(prefix):])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        next_check = None
+        raw_next = payload.get("next_poke_at")
+        if isinstance(raw_next, str):
+            try:
+                next_check = datetime.fromisoformat(raw_next.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        condition = payload.get("sensor_type")
+        phase = payload.get("sensor_state")
+        observed = payload.get("observed")
+        attempt = payload.get("attempts", payload.get("attempt"))
+        result[key] = ExecutionCanvasSensorRead(
+            condition_type=condition[:64] if isinstance(condition, str) else None,
+            phase=phase[:64] if isinstance(phase, str) else None,
+            observed=sanitize_log_line(observed)[:1000] if isinstance(observed, str) else None,
+            attempt=attempt if type(attempt) is int and attempt >= 0 else None,
+            next_check_at=next_check,
+        )
+    return result
+
 def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExecutionRead]) -> ExecutionCanvasRead:
     snapshot, graph_source = recorded_execution_graph(db, execution)
     graph = None
@@ -180,8 +229,11 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
     internal_graphs: dict[str, GraphPayload] = {}
     missing: dict[str, NodeIn] = {}
     pending = list(graph.nodes)
+    sensor_keys = set(runs) if graph_source == "unavailable" else set()
     while pending:
         node = pending.pop()
+        if node.type == "sensor":
+            sensor_keys.add(node.node_key)
         if node.node_key not in runs:
             missing[node.node_key] = node
         if node.type != "super_node" or node.node_key in internal_graphs:
@@ -203,12 +255,20 @@ def execution_canvas(db: Session, execution: Execution, node_rows: list[NodeExec
         runs.update(recovered)
 
     approvals = {request.node_key: request.status for request in execution.approval_requests}
-    canvas_graph = _canvas_graph(graph, internal_graphs, runs, approvals, repeated, set())
+    sensor_events = _canvas_sensor_events(db, execution.id, sensor_keys)
+    canvas_graph = _canvas_graph(graph, internal_graphs, runs, approvals, repeated, sensor_events, set())
+    internal_scope = None
+    config = execution.run_config or {}
+    if config.get("dagflow_scope") == "run_until_super_node_child":
+        parent = config.get("_dagflow_super_node_key")
+        target = config.get("target_node_key")
+        if isinstance(parent, str) and parent and isinstance(target, str) and target:
+            internal_scope = ExecutionCanvasInternalScopeRead(super_node_key=parent, target_node_key=target)
     return ExecutionCanvasRead(
         id=execution.id, workflow_id=execution.workflow_id, status=execution.status,
         created_at=execution.created_at, started_at=execution.started_at, finished_at=execution.finished_at,
         error_message=sanitize_log_line(execution.error_message)[:4000] if execution.error_message else None,
-        graph_source=graph_source, nodes=canvas_graph.nodes, edges=canvas_graph.edges,
+        graph_source=graph_source, internal_scope=internal_scope, nodes=canvas_graph.nodes, edges=canvas_graph.edges,
     )
 
 
@@ -218,6 +278,7 @@ def _canvas_graph(
     runs: dict[str, NodeExecutionRead],
     approvals: dict[str, str],
     repeated: set[str],
+    sensor_events: dict[str, ExecutionCanvasSensorRead],
     ancestors: set[str],
 ) -> ExecutionCanvasGraphRead:
     canvas_nodes = []
@@ -240,13 +301,18 @@ def _canvas_graph(
                 failure = {"category": category, "action": action}
         internal = internal_graphs.get(node.node_key) if node.type == "super_node" else None
         internal_graph = (
-            _canvas_graph(internal, internal_graphs, runs, approvals, repeated, ancestors | {node.node_key})
+            _canvas_graph(internal, internal_graphs, runs, approvals, repeated, sensor_events, ancestors | {node.node_key})
             if internal is not None and node.node_key not in ancestors else None
         )
+        sensor = sensor_events.get(node.node_key)
+        if sensor is None and node.type == "sensor":
+            sensor = ExecutionCanvasSensorRead(
+                condition_type=str(node.config.get("sensor_type") or "query_lz_ingestion")[:64],
+            )
         canvas_nodes.append(ExecutionCanvasNodeRead(
             node_key=node.node_key, name=node.name, type=node.type or None,
             position_x=node.position_x, position_y=node.position_y,
-            run=row, decision=decision, failure=failure, internal_graph=internal_graph,
+            run=row, decision=decision, failure=failure, sensor=sensor, internal_graph=internal_graph,
         ))
 
     by_key = {node.node_key: node for node in graph.nodes}

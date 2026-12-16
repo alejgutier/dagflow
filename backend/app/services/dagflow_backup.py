@@ -213,7 +213,7 @@ def export_instance_backup(db: Session, user: User) -> dict[str, Any]:
         workflow
         for workflow in db.scalars(
             select(Workflow)
-            .where(Workflow.owner_id == user.id)
+            .where(Workflow.owner_id == user.id, Workflow.development_mode.is_(False))
             .order_by(Workflow.is_pinned.desc(), Workflow.updated_at.desc(), Workflow.id.desc())
         ).all()
     ]
@@ -505,6 +505,13 @@ def _validate_backup_payload(payload: dict[str, Any]) -> None:
         )
     if not isinstance(payload.get("data"), dict):
         raise ValueError("La transferencia no contiene una sección data válida.")
+    from .development_nodes import iter_development_nodes
+
+    for workflow in payload["data"].get("workflows") or []:
+        groups = [workflow.get("nodes")]
+        groups.extend((version.get("graph_snapshot") or {}).get("nodes") for version in workflow.get("versions") or [])
+        if any(next(iter_development_nodes(nodes), None) is not None for nodes in groups):
+            raise ValueError("La transferencia contiene nodos de desarrollo que requieren un flujo de prueba.")
 
 
 def inspect_instance_backup(payload: dict[str, Any]) -> dict[str, Any]:

@@ -114,7 +114,7 @@ export function SystemDiagnosticsAdmin() {
   });
   const diagnostics = useQuery({
     queryKey: ["system-diagnostics"],
-    queryFn: SystemApi.diagnostics,
+    queryFn: ({ signal }) => SystemApi.diagnostics({ signal }),
     refetchInterval: tunneledAccess ? false : pollInterval(60_000, 120_000),
     staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
   });

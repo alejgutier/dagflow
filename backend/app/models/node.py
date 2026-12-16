@@ -25,6 +25,10 @@ class NodeType(str, enum.Enum):
     SUB_WORKFLOW = "sub_workflow"       # Run another workflow as a step
     EMAIL_TRIGGER = "email_trigger"     # Start workflow when an email matches
     QUERY_LZ = "query_lz"               # Execute Impala SQL through an ODBC DSN
+    NEXO = "nexo"                     # Resolve a reviewed private relationship
+    PARADOX = "paradox"               # Compare scenarios on a private publication
+    MIMIC = "mimic"                    # Learn transformations from private examples
+    SEMANTIC = "semantic"               # Resolve a concept in a private development workflow
     HARBOR = "harbor"                   # Transport tables between DSN environments
     SPARKY = "sparky"                   # Upload files/dataframes to Impala/Hadoop with sparky-bc
     RUN_CDP_JOB = "run_cdp_job"         # Trigger a Cloudera AI/CML job run

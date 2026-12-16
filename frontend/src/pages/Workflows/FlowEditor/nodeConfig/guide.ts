@@ -3,6 +3,7 @@ import type { NodeType } from "../../../../lib/types";
 import { pythonScriptHubItems } from "./pythonConfig";
 import { enabledEmailConfigs } from "./emailMessages";
 import { isValidWaitSeconds } from "./waitDuration";
+import { sensorUsesExpectedDate, TABLE_CONDITION } from "./sensorLoopConfig";
 
 export function guideHasText(value: unknown) {
   return value != null && String(value).trim().length > 0;
@@ -67,6 +68,15 @@ export function guideRequiredItems(
     complete,
   });
   switch (type) {
+    case "nexo":
+      return [item("Versión de la integración fijada", "Pinned integration version",
+        typeof config.nexo_plan_id === "number" && Number.isSafeInteger(config.nexo_plan_id) && config.nexo_plan_id > 0)];
+    case "paradox":
+      return [item("Versión del experimento fijada", "Pinned experiment version",
+        typeof config.paradox_plan_id === "number" && Number.isSafeInteger(config.paradox_plan_id) && config.paradox_plan_id > 0)];
+    case "mimic":
+      return [item("Versión de la receta fijada", "Pinned recipe version",
+        typeof config.mimic_plan_id === "number" && Number.isSafeInteger(config.mimic_plan_id) && config.mimic_plan_id > 0)];
     case "python_project":
       return [
         item("Proyecto", "Project", Boolean(config.project_id)),
@@ -90,6 +100,18 @@ export function guideRequiredItems(
         return [item("Intervalo de recurrencia", "Recurrence interval", Number(config.poke_interval_seconds ?? 0) >= 1)];
       }
       const base = [item("Conexión Impala", "Impala connection", Boolean(config.connection_id))];
+      if (sensorType === TABLE_CONDITION) {
+        return [
+          ...base,
+          item("Tabla", "Table", guideHasText(config.condition_table)),
+          item("Columna del campo", "Field column", guideHasText(config.condition_column)),
+          item("Valor esperado", "Expected value", guideHasText(config.condition_value)),
+          ...(sensorUsesExpectedDate(config) ? [
+            item("Columna de fecha", "Date column", guideHasText(config.condition_date_column)),
+            item("Fecha esperada", "Expected date", guideHasText(config.condition_date)),
+          ] : []),
+        ];
+      }
       if (sensorIngestionMode === "table_has_date") {
         return [
           ...base,
@@ -280,7 +302,32 @@ export function guideCopy(
   tr: (es: string, en: string) => string,
 ) {
   switch (type) {
+    case "nexo":
+      return {
+        purpose: tr("Descubre relaciones y une tablas sin multiplicar las filas de la base.", "Discover relationships and join tables without multiplying base rows."),
+        firstStep: tr("Elige una base y las fuentes que quieres relacionar.", "Choose a base and the sources to link."),
+        nextStep: tr("Revisa las llaves, la cobertura y las fechas antes de fijar una ruta.", "Review keys, coverage and dates before pinning a path."),
+      };
+    case "paradox":
+      return {
+        purpose: tr("Compara escenarios históricos en una publicación privada.", "Compare historical scenarios on a private publication."),
+        firstStep: tr("Elige la publicación y define qué fechas y valores quieres simular.", "Choose a publication and the dates and values to simulate."),
+        nextStep: tr("Revisa los límites y fija una versión antes de ejecutar.", "Check the limits and pin a version before running."),
+      };
+    case "mimic":
+      return {
+        purpose: tr("Publica un dataset a partir de una receta aprendida con ejemplos.", "Publishes a dataset from a recipe learned from examples."),
+        firstStep: tr("Elige una versión o enseña la transformación y valídala con otro ejemplo.", "Choose a version or teach a transformation and validate it on a separate example."),
+        nextStep: tr("Revisa las fuentes de la versión fijada y ejecuta el flujo privado.", "Check the pinned version’s sources and run the private workflow."),
+      };
 	    case "sensor":
+        if (sensorType === TABLE_CONDITION) {
+          return {
+            purpose: tr("Comprueba si una fila de Impala cumple la condición.", "Checks whether a row in Impala meets the condition."),
+            firstStep: tr("Indica la tabla, el campo y su valor esperado.", "Enter the table, field and expected value."),
+            nextStep: tr("Si necesitas un corte, agrega la fecha. Conecta las salidas que vas a usar.", "Add a date if you need a cutoff. Connect the outputs you plan to use."),
+          };
+        }
 	      return sensorType === "recurrence"
         ? {
             purpose: tr("Dispara el flujo por una recurrencia simple.", "Starts the flow on a simple recurrence."),

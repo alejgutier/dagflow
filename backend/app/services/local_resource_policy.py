@@ -110,6 +110,10 @@ def _connection_requires_server_local_resource(db: Session, connection_id: objec
 
 def _connection_ids_for_node(node) -> list[object]:
     config = node.config or {}
+    if node.type in {NodeType.PYTHON_PROJECT, NodeType.RUN_CDP_JOB}:
+        outputs = config.get("output_tables")
+        if isinstance(outputs, list):
+            return [item["connection_id"] for item in outputs if isinstance(item, dict) and item.get("connection_id")]
     if node.type == NodeType.QUERY_LZ and config.get("connection_id"):
         return [config.get("connection_id")]
     if node.type in {NodeType.TABLE_INGESTION_STATS, NodeType.DATA_QUALITY_LZ} and config.get("connection_id"):

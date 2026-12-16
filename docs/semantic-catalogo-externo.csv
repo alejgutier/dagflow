@@ -1,0 +1,10 @@
+Concepto,Campo,Nodo Dagflow,Tabla origen,Rol,Entidad,Sinónimos,Objetivos,Definición,Relaciones
+Punto,k,base,demo.cortes,entity,punto,sucursal,,Identificador del punto,
+Corte,corte,base,demo.cortes,cutoff,,,,Fecha de la decisión,
+Cobertura,observado,base,demo.cortes,observed_through,,,,Última fecha con cobertura de resultados,
+Agotamiento,y9,base,demo.cortes,target,,quiebre de inventario|rotura de existencias,,No quedan unidades disponibles para atender pedidos.,Nivel de stock|Surtido
+Punto,k,datos,demo.inventario,entity,punto,sucursal,,Identificador del punto,
+Disponibilidad,disponible,datos,demo.inventario,available_at,,,,Primera fecha en que se conocía el dato,
+Nivel de stock,z3,datos,demo.inventario,feature,,inventario,Agotamiento,Unidades disponibles en bodega,
+Surtido,v5,datos,demo.inventario,feature,,variedad,Agotamiento,Número de referencias ofrecidas,
+Dato excluido,x4,datos,demo.inventario,exclude,,,,Dato reservado para control,

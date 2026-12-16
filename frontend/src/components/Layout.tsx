@@ -38,6 +38,9 @@ import {
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { setStoredUser } from "../lib/auth";
 import { useAuth } from "../hooks/useAuth";
+import { workspaceScope, WorkspaceScopeContext } from "../hooks/useWorkspacePreferences";
+import { clearFormDraftsOnScopeChange } from "../hooks/useFormDraft";
+import { openCommandPalette } from "../lib/workspaceNavigation";
 import { CommandPalette } from "./CommandPalette";
 import { LanguageToggle } from "./LanguageToggle";
 import { ThemeToggle } from "./ThemeToggle";
@@ -108,8 +111,8 @@ function prefetchSectionData(qc: QueryClient, path: string, tunneledAccess: bool
       });
     case "/executions":
       return qc.prefetchQuery({
-        queryKey: ["executions", undefined],
-        queryFn: () => ExecutionsApi.list(undefined, 200),
+        queryKey: ["execution-history", { page: 1 }],
+        queryFn: ({ signal }) => ExecutionsApi.history({ page: 1 }, signal),
         staleTime: tunneledAccess ? 2 * 60_000 : 5_000,
       });
     case "/connections":
@@ -146,6 +149,9 @@ export function Layout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
+  const [verifiedScope, setVerifiedScope] = useState<string | null>(null);
+  const draftScope = verifiedScope === workspaceScope(user) ? verifiedScope : null;
+  useEffect(() => clearFormDraftsOnScopeChange(draftScope), [draftScope]);
   const { t } = useLanguage();
   const qc = useQueryClient();
   const tunneledAccess = isTunneledAccess();
@@ -189,15 +195,17 @@ export function Layout() {
         const changed =
           !user ||
           user.id !== freshUser.id ||
+          user.created_at !== freshUser.created_at ||
           user.email !== freshUser.email ||
           user.username !== freshUser.username ||
           user.full_name !== freshUser.full_name ||
           user.role !== freshUser.role ||
           user.is_superuser !== freshUser.is_superuser;
+        setVerifiedScope(workspaceScope(freshUser));
         if (changed) setStoredUser(freshUser);
       })
       .catch(() => {
-        /* 401 handled by axios interceptor */
+        if (!cancelled) setVerifiedScope(null);
       });
     return () => {
       cancelled = true;
@@ -214,6 +222,7 @@ export function Layout() {
   useEffect(() => {
     if (!user) return;
     const path = location.pathname;
+    if (path === "/executions" && location.search) return;
     // On packaged localhost the API request can start while Windows loads and
     // scans the lazy route chunk. Detail screens are intentionally excluded so
     // their editor/bootstrap request never competes with a list refresh.
@@ -222,7 +231,7 @@ export function Layout() {
       tunneledAccess ? 200 : 0,
     );
     return () => window.clearTimeout(timer);
-  }, [location.pathname, qc, tunneledAccess, user]);
+  }, [location.pathname, location.search, qc, tunneledAccess, user]);
 
   useEffect(() => {
     const onFocusMode = (event: Event) => {
@@ -268,9 +277,6 @@ export function Layout() {
     Boolean(user) &&
     uiBootstrap.isPending &&
     !bootstrapGateExpired;
-  const openCommandPalette = () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true }));
-  };
   const sidebarWidthClass = sidebarCollapsed ? "app-sidebar-collapsed" : "app-sidebar-expanded";
 
   return (
@@ -419,16 +425,18 @@ export function Layout() {
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto">
-        <div className={(focusMode ? "px-2 py-2 " : "px-2 py-2 sm:px-3 lg:px-4 lg:py-3 ") + "mx-auto max-w-none"}>
-          {showTunnelBootstrapLoading ? (
-            <PageLoading description={tr("Preparando datos optimizados para esta conexión...", "Preparing optimized data for this connection...")} />
-          ) : (
-            <Outlet />
-          )}
-        </div>
-      </main>
-      <CommandPalette />
+      <WorkspaceScopeContext.Provider value={draftScope}>
+        <main data-dagflow-scroll-root className="min-w-0 flex-1 overflow-y-auto">
+          <div className={(focusMode ? "px-2 py-2 " : "px-2 py-2 sm:px-3 lg:px-4 lg:py-3 ") + "mx-auto max-w-none"}>
+            {showTunnelBootstrapLoading ? (
+              <PageLoading description={tr("Preparando datos optimizados para esta conexión...", "Preparing optimized data for this connection...")} />
+            ) : (
+              <Outlet />
+            )}
+          </div>
+        </main>
+        <CommandPalette />
+      </WorkspaceScopeContext.Provider>
     </div>
   );
 }

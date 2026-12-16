@@ -1,12 +1,16 @@
+import { ResourceImpactPreview } from "../../components/ResourceImpactPreview";
+import { DraftModal } from "../../components/DraftModal";
+import { useFormDraft } from "../../hooks/useFormDraft";
+import { ListLoadError } from "../../components/ListLoadError";
+import { useListDetail } from "../../hooks/useListDetail";
+import { ResourceConfigurationPanel, ResourceConfigurationReview } from "../../components/ResourceConfigurationReview";
 import { updateSecretMetadata } from "../../lib/secretQueries";
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   Clock3,
-  GitBranch,
   KeyRound,
   Map,
   Pencil,
@@ -58,7 +62,9 @@ function SecretForm({
   const tr = useTr();
   const qc = useQueryClient();
   const toast = useToast();
-  const [form, setForm] = useState<SecretFormState>(formFromSecret(initial));
+  const { values: form, setValues: setForm, accept, requestClose } = useFormDraft(
+    `secret:${initial?.id ?? "new"}`, () => formFromSecret(initial),
+  );
   const [error, setError] = useState<string | null>(null);
 
   const save = useMutation({
@@ -80,6 +86,7 @@ function SecretForm({
       return SecretsApi.create(payload);
     },
     onSuccess: (secret) => {
+      accept();
       updateSecretMetadata(qc, secret);
       qc.invalidateQueries({ queryKey: ["secrets"] });
       qc.invalidateQueries({ queryKey: ["secrets-vault"] });
@@ -104,6 +111,7 @@ function SecretForm({
         save.mutate();
       }}
     >
+      {initial && <ResourceConfigurationReview kind="secret" id={initial.id} />}
       <div>
         <label className="label"><T es={"Nombre"} en={"Name"} /></label>
         <input
@@ -121,6 +129,7 @@ function SecretForm({
         <input
           className="input-mono mt-1"
           type="password"
+          data-config-field="value"
           value={form.value}
           onChange={(event) => set("value", event.target.value)}
           required={!initial}
@@ -131,6 +140,7 @@ function SecretForm({
       <label className="flex items-center gap-2 text-sm text-ink-primary">
         <input
           type="checkbox"
+          data-config-field="is_active"
           checked={form.is_active}
           onChange={(event) => set("is_active", event.target.checked)}
         />
@@ -141,8 +151,13 @@ function SecretForm({
           {error}
         </div>
       )}
+
+      {initial && (Boolean(form.value) || form.is_active !== initial.is_active) && (
+        <ResourceImpactPreview kind="secret" id={initial.id} />
+      )}
+
       <div className="flex justify-end gap-2">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" onClick={requestClose ?? onClose}>
           <T es={"Cancelar"} en={"Cancel"} />
         </button>
         <button className="btn-primary" disabled={save.isPending}>
@@ -205,7 +220,7 @@ export function SecretsVault() {
     refetchOnWindowFocus: true,
   });
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<Secret | null>(null);
+
   const [usageSecret, setUsageSecret] = useState<Secret | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Secret | null>(null);
   useEffect(() => {
@@ -218,16 +233,10 @@ export function SecretsVault() {
   const snapshot = vault.data as Partial<SecretVaultSnapshot> | undefined;
   const secretList = Array.isArray(snapshot?.secrets) ? snapshot.secrets : cachedSecrets ?? [];
   const vaultStatus = snapshot?.status ?? cachedVaultStatus ?? FALLBACK_VAULT_STATUS;
+  const { item: editing, open: openDetail, close: closeDetail } = useListDetail("secret", snapshot?.secrets, vault.isSuccess && !vault.isFetching);
   const initialLoading = vault.isLoading && !vault.data && secretList.length === 0;
   const activeCount = secretList.filter((secret) => secret.is_active).length;
   const usedCount = secretList.filter((secret) => Boolean(secret.last_used_at)).length;
-  const usage = useQuery({
-    queryKey: ["secret-usage", usageSecret?.id],
-    queryFn: () => SecretsApi.usage(usageSecret!.id),
-    enabled: Boolean(usageSecret),
-    staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
-  });
-
   const remove = useMutation({
     mutationFn: SecretsApi.remove,
     onSuccess: (_, id) => {
@@ -266,12 +275,8 @@ export function SecretsVault() {
       )}
 
       {vault.isError && (
-        <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-700 dark:text-rose-300">
-          {text(
-            tr("No se pudo sincronizar la bóveda. La pantalla sigue disponible con los datos en caché.", "The vault could not be synchronized. The screen is still available with cached data."),
-            "The vault could not be synchronized. The screen remains available with cached data.",
-          )}
-        </div>
+        <ListLoadError message={tr("No se pudo sincronizar la Bóveda.", "Vault could not be synchronized.")}
+          onRetry={() => void vault.refetch()} retrying={vault.isFetching} />
       )}
 
       {initialLoading ? (
@@ -280,7 +285,7 @@ export function SecretsVault() {
           title={text(tr("Cargando bóveda", "Loading vault"), "Loading vault")}
           description={text(tr("Preparando secretos, rotación y mapa de uso.", "Preparing secrets, rotation and usage map."), "Preparing secrets, rotation, and usage map.")}
         />
-      ) : secretList.length === 0 ? (
+      ) : vault.isError && !secretList.length ? null : secretList.length === 0 ? (
         <EmptyState
           title={text(tr("Sin secretos todavía", "No secrets yet"), "No secrets yet")}
           description={text(
@@ -407,7 +412,7 @@ export function SecretsVault() {
                   <div className="flex items-center gap-1">
                     <button
                       className="btn-ghost"
-                      onClick={() => setEditing(secret)}
+                      onClick={() => openDetail(secret)}
                       title={tr("Editar o rotar", "Edit or rotate")}
                     >
                       <Pencil className="h-4 w-4" />
@@ -427,23 +432,24 @@ export function SecretsVault() {
         </div>
       )}
 
-      <Modal
+      <DraftModal
         open={creating || editing !== null}
         onClose={() => {
           setCreating(false);
-          setEditing(null);
+          closeDetail();
         }}
         title={editing ? tr(`Editar secreto: ${editing.name}`, `Edit secret: ${editing.name}`) : "Nuevo secreto"}
         widthClassName="max-w-2xl"
       >
         <SecretForm
+          key={editing?.id ?? "new"}
           initial={editing}
           onClose={() => {
             setCreating(false);
-            setEditing(null);
+            closeDetail();
           }}
         />
-      </Modal>
+      </DraftModal>
 
       <Modal
         open={usageSecret !== null}
@@ -451,49 +457,7 @@ export function SecretsVault() {
         title={usageSecret ? `Uso de secreto: ${usageSecret.name}` : "Uso de secreto"}
         widthClassName="max-w-3xl"
       >
-        {usage.isLoading ? (
-          <div className="text-sm text-ink-secondary"><T es={"Cargando mapa de uso..."} en={"Loading usage map..."} /></div>
-        ) : (usage.data ?? []).length === 0 ? (
-          <EmptyState
-            title={tr("Sin usos detectados", "No uses detected")}
-            description={tr("Este secreto no está referenciado por nodos de tus flujos.", "This secret is not referenced by nodes in your flows.")}
-          />
-        ) : (
-          <div className="overflow-hidden rounded-lg border border-line">
-            <table className="min-w-full divide-y divide-line">
-              <thead className="bg-bg-hover">
-                <tr>
-                  <th className="table-th"><T es={"Flujo"} en={"Workflow"} /></th>
-                  <th className="table-th"><T es={"Nodo"} en={"Node"} /></th>
-                  <th className="table-th"><T es={"campo"} en={"field"} /></th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line bg-bg-panel">
-                {usage.data!.map((item) => (
-                  <tr key={`${item.workflow_id}-${item.node_key}-${item.config_key}`}>
-                    <td className="table-td">
-                      <Link
-                        to={`/workflows/${item.workflow_id}`}
-                        className="inline-flex items-center gap-2 font-medium text-brand-600 hover:text-brand-500 dark:text-brand-300"
-                        onClick={() => setUsageSecret(null)}
-                      >
-                        <GitBranch className="h-4 w-4" />
-                        {item.workflow_name}
-                      </Link>
-                    </td>
-                    <td className="table-td">
-                      <div className="font-medium text-ink-primary">{item.node_name}</div>
-                      <div className="font-mono text-xs text-ink-muted">{item.node_type}</div>
-                    </td>
-                    <td className="table-td font-mono text-xs text-ink-secondary">
-                      {item.config_key}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        {usageSecret && <ResourceConfigurationPanel kind="secret" id={usageSecret.id} onLinkClick={() => setUsageSecret(null)} />}
       </Modal>
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -503,6 +467,7 @@ export function SecretsVault() {
             ? tr(`Se eliminará "${deleteTarget.name}". Los nodos que lo referencien podrían fallar hasta que se configuren de nuevo.`, `"${deleteTarget.name}" will be removed. Nodes referencing it may fail until they are configured again.`)
             : ""
         }
+        details={deleteTarget && <ResourceImpactPreview kind="secret" id={deleteTarget.id} />}
         confirmLabel={remove.isPending ? "Eliminando..." : tr("Eliminar", "Eliminate")}
         loading={remove.isPending}
         onCancel={() => setDeleteTarget(null)}

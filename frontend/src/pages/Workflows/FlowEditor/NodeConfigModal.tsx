@@ -1,3 +1,5 @@
+import { focusConfigurationField } from "../../../lib/resourceConfiguration";
+import { NodeDependencyContext } from "./components/NodeDependencyCheck";
 import { InputContractConfig } from "./components/InputContractConfig";
 import { T, useTr } from "../../../lib/i18n";
 import { Suspense, lazy, type MouseEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -48,6 +50,7 @@ import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { BranchConfig } from "./components/BranchConfig";
 import { FlowControlConfig } from "./components/FlowControlConfig";
 import { HumanApprovalConfig } from "./components/HumanApprovalConfig";
+import { OutputTablesConfig } from "./components/OutputTablesConfig";
 import { HttpRequestConfig } from "./components/HttpRequestConfig";
 import { NodeRetrySettings } from "./components/NodeRetrySettings";
 import { NodeConfigFooter } from "./components/NodeConfigFooter";
@@ -67,6 +70,7 @@ import { isValidWaitSeconds } from "./nodeConfig/waitDuration";
 import { TableIngestionStatsConfig } from "./components/TableIngestionStatsConfig";
 import { qualityConfigErrors } from "./dataQualityLz";
 import { monthlyLoopPreview, usesMonthlyRange } from "./nodeConfig/loopPeriods";
+import { NexoHost } from "./components/NexoHost";
 import { isEtlNodeType } from "./nodeContracts";
 import type { EtlNodeConfigContext } from "./components/etl/EtlTransformContext";
 import {
@@ -87,6 +91,7 @@ import type {
   Execution,
   EtlRuntimeState,
   ModelScoringDiagnostic,
+  DevelopmentConsole,
   NodeType,
   ProjectSource,
 } from "../../../lib/types";
@@ -172,6 +177,7 @@ import {
   SENSOR_INTERVAL_UNITS,
   normalizeLoopIterationMode,
   normalizeSensorIngestionMode,
+  normalizeSensorType,
   splitSensorInterval,
 } from "./nodeConfig/sensorLoopConfig";
 import { clearRemovedNodePolicy, normalizeNodeStateForSave } from "./nodeConfig/saveConfig";
@@ -200,6 +206,13 @@ const ModelScoringDiagnosticPanel = lazy(() =>
 );
 const PythonProjectConfig = lazy(() =>
   import("./components/PythonProjectConfig").then((module) => ({ default: module.PythonProjectConfig })),
+);
+const SemanticNodeConfig = lazy(() =>
+  import("./components/SemanticNodeConfig").then((module) => ({ default: module.SemanticNodeConfig })),
+);
+const ParadoxNodeConfig = lazy(() => import("./components/ParadoxNodeConfig"));
+const MimicNodeConfig = lazy(() =>
+  import("./components/MimicNodeConfig").then((module) => ({ default: module.MimicNodeConfig })),
 );
 const PythonScriptConfig = lazy(() =>
   import("./components/PythonScriptConfig").then((module) => ({ default: module.PythonScriptConfig })),
@@ -235,6 +248,7 @@ export function NodeConfigModal({
   onRunFromNodeLabel,
   onRunFromNodeTitle,
   nodeKey,
+  initialField,
   internalNode = false,
   nodeDatabaseId,
   runtimeExecutionId,
@@ -242,8 +256,12 @@ export function NodeConfigModal({
   type,
   initial,
   workflowId,
+  developmentAccess,
+  canResolveOwnerResources = false,
   workflowParameters = {},
   etlInputOptions = [],
+  onPrepareNexoInput,
+  onPersistNexoConnections,
   emailAttachmentOptions,
   sensorControlTargetOptions = [],
   sensorOutputParameters = [],
@@ -261,6 +279,7 @@ export function NodeConfigModal({
   onRunFromNodeLabel?: string;
   onRunFromNodeTitle?: string;
   nodeKey?: string | null;
+  initialField?: string;
   internalNode?: boolean;
   nodeDatabaseId?: number | null;
   runtimeExecutionId?: number | null;
@@ -268,8 +287,12 @@ export function NodeConfigModal({
   type: NodeType;
   initial: NodeFormState;
   workflowId?: number;
+  developmentAccess?: DevelopmentConsole;
+  canResolveOwnerResources?: boolean;
   workflowParameters?: Record<string, unknown>;
   etlInputOptions?: EtlDatasetOption[];
+  onPrepareNexoInput?: (nodeKey: string) => Promise<Execution>;
+  onPersistNexoConnections?: () => Promise<void>;
   emailAttachmentOptions?: EtlAttachmentOption[];
   sensorControlTargetOptions?: SensorControlTargetOption[];
   sensorOutputParameters?: SensorOutputParameterOption[];
@@ -362,7 +385,9 @@ export function NodeConfigModal({
       type === "data_quality_lz" ||
       type === "sensor" ||
       type === "harbor" ||
-      type === "sparky",
+      type === "sparky" ||
+      type === "python_project" ||
+      type === "run_cdp_job",
   });
   const impalaConnections = useMemo(
     () =>
@@ -1027,7 +1052,7 @@ export function NodeConfigModal({
       );
     },
   });
-  const sensorType = String(state.config.sensor_type ?? "query_lz_ingestion") === "recurrence" ? "recurrence" : "query_lz_ingestion";
+  const sensorType = normalizeSensorType(state.config.sensor_type);
   const sensorIngestionMode = normalizeSensorIngestionMode(
     state.config.ingestion_mode ??
       (state.config.expected_dates && !state.config.target_sql ? "parameters" : "reference_table"),
@@ -1307,6 +1332,9 @@ export function NodeConfigModal({
   const waitConfigurationError = type === "wait" && !isValidWaitSeconds(state.config.seconds ?? 0)
     ? tr("Ingresa una duración válida de 0 o más.", "Enter a valid duration of 0 or more.")
     : undefined;
+  const applyDevelopmentPlan = (patch: Record<string, unknown>) => {
+    onSave(normalizeNodeStateForSave({ ...state, config: { ...state.config, ...patch } }, type));
+  };
 
   const handleSave = async () => {
     if (waitConfigurationError) return;
@@ -1396,6 +1424,22 @@ export function NodeConfigModal({
       );
     }
   };
+
+  useEffect(() => {
+    const root = nodeConfigRootRef.current;
+    if (!open || !root || !initialField) return;
+    if (focusConfigurationField(root, initialField)) return;
+    // A node's lazy form may still be loading when its deep link opens the drawer.
+    const observer = new MutationObserver(() => {
+      if (focusConfigurationField(root, initialField)) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    const timeout = window.setTimeout(() => observer.disconnect(), 3000);
+    return () => {
+      window.clearTimeout(timeout);
+      observer.disconnect();
+    };
+  }, [open, initialField, nodeKey]);
 
   if (!open) return null;
 
@@ -1531,7 +1575,13 @@ export function NodeConfigModal({
   };
 
 	  return (
-	    <div
+	    <NodeDependencyContext.Provider value={{
+      connections: connections.isError ? undefined : connections.data,
+      secrets: secrets.isError ? undefined : secrets.data,
+      variables: globalVariables.isError ? undefined : globalVariables.data,
+      parameterKeys: definedParameterKeys,
+    }}>
+    <div
       ref={nodeConfigRootRef}
 	      className={
 	        "fixed z-50 flex w-full max-w-[calc(100vw-16px)] flex-col border-l border-line bg-bg-panel shadow-modal node-config-drawer " +
@@ -1585,9 +1635,9 @@ export function NodeConfigModal({
             onExpandedChange={setGuideExpanded}
           />}
           {!pythonScriptIsFullscreen && type !== "data_quality_lz" && <div className="grid grid-cols-3 gap-2 rounded-xl border border-line bg-bg-panel p-3 text-xs" aria-label={tr("Resumen del nodo", "Node summary")}>
-            <div className="min-w-0"><span className="label">{tr("Entrada", "Input")}</span><p className="truncate" title={selectedSingleInputOption?.label}>{selectedSingleInputOption?.label || (etlInputOptions.length ? tr("Datasets del flujo", "Workflow datasets") : tr("Configuración / dependencias", "Configuration / dependencies"))}</p></div>
+            <div className="min-w-0"><span className="label">{tr("Entrada", "Input")}</span><p className="truncate" title={selectedSingleInputOption?.label}>{type === "mimic" && state.config.development_revision === 2 ? tr("Archivos o publicaciones", "Files or publications") : type === "mimic" || type === "paradox" || type === "nexo" ? tr("Publicación de Dagflow", "Dagflow publication") : selectedSingleInputOption?.label || (etlInputOptions.length ? tr("Datasets del flujo", "Workflow datasets") : tr("Configuración / dependencias", "Configuration / dependencies"))}</p></div>
             <div className="min-w-0 border-l border-line pl-2"><span className="label">{tr("Operación", "Operation")}</span><p className="truncate" title={guide.purpose}>{nodeTypeLabel}</p></div>
-            <div className="min-w-0 border-l border-line pl-2"><span className="label">{tr("Salida", "Output")}</span><p className="truncate" title={String(state.config.output_path || "")}>{String(state.config.output_path || "").split(/[\\/]/).pop() || (type === "send_email" ? tr("Notificación por correo", "Email notification") : isEtlNode(type) || type === "python_script" ? tr("Dataset y resultados", "Dataset and results") : tr("Estado y registros", "Status and logs"))}</p></div>
+            <div className="min-w-0 border-l border-line pl-2"><span className="label">{tr("Salida", "Output")}</span><p className="truncate" title={String(state.config.output_path || "")}>{String(state.config.output_path || "").split(/[\\/]/).pop() || (type === "send_email" ? tr("Notificación por correo", "Email notification") : isEtlNode(type) || type === "python_script" || type === "mimic" || type === "paradox" || type === "nexo" ? tr("Dataset y resultados", "Dataset and results") : tr("Estado y registros", "Status and logs"))}</p></div>
           </div>}
           {!pythonScriptIsFullscreen && (
             <>
@@ -1780,6 +1830,13 @@ export function NodeConfigModal({
             </div>
           }
         >
+        <NexoHost type={type} workflowId={workflowId} nodeKey={nodeKey} config={state.config} onChange={setCfgMany}
+          applyPlan={type === "nexo" && !internalNode
+            ? id => applyDevelopmentPlan({ nexo_plan_id: id })
+            : undefined}
+          prepareInput={onPrepareNexoInput}
+          persistConnections={onPersistNexoConnections}
+          inputs={etlInputOptions} access={developmentAccess} hidden={pythonScriptIsFullscreen}>
         {isEtlNode(type) && <EtlNodeConfig ctx={etlNodeConfigContext} />}
 
         {type === "python_project" && (
@@ -1831,6 +1888,13 @@ export function NodeConfigModal({
             setCmlScriptSaved={cdpJob.setCmlScriptSaved}
             tr={tr}
           />
+        )}
+
+        {(type === "python_project" || type === "run_cdp_job") && (
+          <OutputTablesConfig value={state.config.output_tables} connections={impalaConnections}
+            detached={type === "run_cdp_job" && state.config.wait_for_completion === false}
+            onChange={outputs => setCfg("output_tables", outputs)}
+            waitForJob={() => setCfg("wait_for_completion", true)} />
         )}
 
         {type === "sparky" && (
@@ -1903,6 +1967,23 @@ export function NodeConfigModal({
           </>
         )}
 
+        {type === "semantic" && (
+          <Suspense fallback={null}><SemanticNodeConfig config={state.config} onChange={setCfgMany}
+            applyPlan={applyDevelopmentPlan} /></Suspense>
+        )}
+
+        {type === "paradox" && (
+          <Suspense fallback={<p role="status">{tr("Cargando Paradox…", "Loading Paradox…")}</p>}>
+            <ParadoxNodeConfig key={`${workflowId}:${nodeKey}`} workflowId={workflowId} config={state.config} onChange={setCfgMany}
+              applyPlan={applyDevelopmentPlan} />
+          </Suspense>
+        )}
+
+        {type === "mimic" && (
+          <Suspense fallback={null}><MimicNodeConfig config={state.config} onChange={setCfgMany}
+            applyPlan={applyDevelopmentPlan} /></Suspense>
+        )}
+
         {type === "python_script" && (
           <PythonScriptConfig
             state={state}
@@ -1936,6 +2017,7 @@ export function NodeConfigModal({
             pythonScriptFileName={pythonScriptFileName}
           />
         )}
+        </NexoHost>
         </Suspense>
 
         <Suspense
@@ -1987,6 +2069,7 @@ export function NodeConfigModal({
             sensorIngestionMode={sensorIngestionMode}
             sensorInterval={sensorInterval}
             impalaConnections={impalaConnections}
+            workflowId={workflowId}
             nodeKey={nodeKey}
             internalNode={internalNode}
             tr={tr}
@@ -2025,6 +2108,7 @@ export function NodeConfigModal({
             config={sendEmail.config}
             messageConfig={state.config}
             outlookConnections={(connections.data ?? []).filter((connection) => connection.provider === "microsoft_outlook" && connection.is_active)}
+            canResolveDefaultConnection={canResolveOwnerResources && connections.isSuccess}
             activeOutcome={sendEmail.activeOutcome}
             onSelectOutcome={sendEmail.setActiveOutcome}
             onMessageModeChange={sendEmail.setMessageMode}
@@ -2108,7 +2192,10 @@ export function NodeConfigModal({
         onClose={onClose}
         onDelete={onDelete}
         configurationError={waitConfigurationError}
-        runConfigurationError={type === "data_quality_lz" ? qualityConfigErrors(state.config)[0] : type === "loop_start" && usesMonthlyRange(state.config) ? monthlyLoopPreview(state.config).error : undefined}
+        runConfigurationError={type === "nexo" && !state.config.nexo_plan_id
+          ? tr("Revisa y aplica una propuesta para ejecutar Nexo.", "Review and apply a proposal to run Nexo.")
+          : type === "data_quality_lz" ? qualityConfigErrors(state.config)[0]
+          : type === "loop_start" && usesMonthlyRange(state.config) ? monthlyLoopPreview(state.config).error : undefined}
         onRunFromNode={onRunFromNode ? () => {
           if (waitConfigurationError) return;
           if (type === "data_quality_lz" && qualityConfigErrors(state.config).length) return;
@@ -2188,5 +2275,6 @@ export function NodeConfigModal({
         }}
       />
     </div>
+    </NodeDependencyContext.Provider>
   );
 }

@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 from typing import Any, Mapping, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select
@@ -25,16 +25,21 @@ from ..auth import get_current_user
 from ..engine.csv_options import csv_read_options
 from ..engine.super_nodes import iter_workflow_nodes
 from ..engine.etl import (
+    add_dataset_column,
     diagnose_model_scoring,
     etl_config_hash,
     etl_report_html_is_usable,
+    filter_dataset_rows,
+    rename_dataset_columns,
     render_etl_report_html,
     resolve_existing_etl_report_html,
+    select_dataset_columns,
 )
 from ..models.execution import Execution, ExecutionStatus, NodeExecution, NodeXCom
 from ..models.workflow import Workflow
 from ..models.node import Node, NodeType, node_type_value
 from ..models.user import User
+from ..schemas.dataset_transform import DatasetTransformPreviewRequest, TransformRecipe
 from ..services.etl_response_cache import (
     clear_etl_response_caches,
     etl_inventory_response_cache,
@@ -43,6 +48,7 @@ from ..services.etl_response_cache import (
 )
 from ..services.etl_cache import delete_managed_path, managed_cache_file, managed_cache_path, managed_cache_root, safe_cache_part
 from ..services.excel_io import read_polars_excel
+from ..services.local_resource_policy import assert_server_local_resource_allowed
 from ..services.variable_resolver import (
     VariableResolutionError,
     contains_variable_reference,
@@ -56,6 +62,9 @@ router = APIRouter(prefix="/api/etl", tags=["etl"])
 DEFAULT_ETL_PREVIEW_ROWS = 10_000
 MAX_ETL_PREVIEW_ROWS = 1_000_000
 MAX_ETL_PREVIEW_COLUMNS = 500
+TRANSFORM_SAMPLE_ROWS = 200
+TRANSFORM_DISPLAY_ROWS = 50
+TRANSFORM_DISPLAY_COLUMNS = 40
 
 
 def _response_signature(value: Any) -> str:
@@ -72,6 +81,11 @@ def _path_stat_signature(path: Path) -> tuple[str, int, int]:
 def _node_type_can_expose_dataset(node_type: NodeType) -> bool:
     return node_type.value.startswith("etl_") or node_type in {
         NodeType.QUERY_LZ,
+        NodeType.SEMANTIC,
+        NodeType.NEXO,
+        NodeType.PARADOX,
+        NodeType.MIMIC,
+        NodeType.PYTHON_SCRIPT,
         NodeType.TABLE_INGESTION_STATS,
         NodeType.DATA_QUALITY_LZ,
     }
@@ -115,6 +129,7 @@ class ModelScoringDiagnosticRequest(BaseModel):
 class EtlCacheFileDeleteRequest(BaseModel):
     workflow_id: int
     paths: list[str] = Field(default_factory=list)
+    node_key: str | None = Field(default=None, min_length=1, max_length=255)
     delete_xcom_rows: bool = True
     dry_run: bool = False
 
@@ -496,6 +511,7 @@ def _latest_xcom_value(
     workflow_id: int,
     node_key: str,
     keys: tuple[str, ...],
+    execution_id: int | None = None,
 ) -> tuple[Any, Optional[int], Optional[str]]:
     preferred_keys = tuple(dict.fromkeys(str(key) for key in keys if str(key)))
     if not preferred_keys:
@@ -515,6 +531,8 @@ def _latest_xcom_value(
         .order_by(Execution.id.desc(), NodeXCom.created_at.desc())
         .limit(50)
     )
+    if execution_id is not None:
+        stmt = stmt.where(Execution.id == execution_id)
     rows = db.execute(stmt).all()
     if not rows:
         return None, None, None
@@ -697,7 +715,7 @@ def _etl_state_payload(
         node
         for node in iter_workflow_nodes(workflow.nodes)
         if node_type_value(node.type).startswith("etl_")
-        or node_type_value(node.type) in {NodeType.QUERY_LZ.value, NodeType.TABLE_INGESTION_STATS.value, NodeType.DATA_QUALITY_LZ.value}
+        or node_type_value(node.type) in {NodeType.QUERY_LZ.value, NodeType.SEMANTIC.value, NodeType.MIMIC.value, NodeType.NEXO.value, NodeType.PARADOX.value, NodeType.TABLE_INGESTION_STATS.value, NodeType.DATA_QUALITY_LZ.value}
     ]
     node_keys = [node.node_key for node in etl_nodes]
     if not node_keys:
@@ -1063,13 +1081,6 @@ def _workflow_cache_scan_roots(db: Session, workflow_id: int, root: Path) -> lis
     return roots
 
 
-def _cache_scan_roots_for_workflows(db: Session, workflow_ids: list[int], root: Path) -> list[Path]:
-    roots: list[Path] = []
-    for workflow_id in workflow_ids:
-        roots.extend(_workflow_cache_scan_roots(db, workflow_id, root))
-    return roots
-
-
 def _workflow_id_from_cache_path(path: Path, root: Path, execution_workflow_ids: Mapping[int, int]) -> int | None:
     try:
         parts = path.relative_to(root).parts
@@ -1183,13 +1194,8 @@ def _cache_reference_index(
     if not workflow_ids:
         return references
     rows = db.execute(
-        select(NodeXCom, Execution, NodeExecution, Workflow)
+        select(NodeXCom, Execution.workflow_id, Workflow.name)
         .join(Execution, Execution.id == NodeXCom.execution_id)
-        .outerjoin(
-            NodeExecution,
-            (NodeExecution.execution_id == NodeXCom.execution_id)
-            & (NodeExecution.node_key == NodeXCom.node_key),
-        )
         .join(Workflow, Workflow.id == Execution.workflow_id)
         .where(Execution.workflow_id.in_(workflow_ids))
         .where(
@@ -1205,22 +1211,22 @@ def _cache_reference_index(
         .where(Node.workflow_id.in_(workflow_ids))
     ).scalars().all()
     node_by_workflow_key = {(node.workflow_id, node.node_key): node for node in node_lookup_rows}
-    for xcom, execution, _node_execution, _workflow in rows:
-        by_node_execution.setdefault((xcom.node_key, execution.id), {})[xcom.key] = xcom.value
+    for xcom, _workflow_id, _workflow_name in rows:
+        by_node_execution.setdefault((xcom.node_key, xcom.execution_id), {})[xcom.key] = xcom.value
 
-    for xcom, execution, _node_execution, workflow in rows:
+    for xcom, workflow_id, workflow_name in rows:
         if xcom.key not in {"output_path", "report_path", "html_path"}:
             continue
         cache_path = managed_cache_path(xcom.value, root)
         if cache_path is None:
             continue
         resolved = cache_path.resolve()
-        node = node_by_workflow_key.get((execution.workflow_id, xcom.node_key))
+        node = node_by_workflow_key.get((workflow_id, xcom.node_key))
         payload = references.setdefault(
             resolved,
             {
-                "workflow_id": execution.workflow_id,
-                "workflow_name": workflow.name,
+                "workflow_id": workflow_id,
+                "workflow_name": workflow_name,
                 "workflow_ids": [],
                 "node_key": xcom.node_key,
                 "node_keys": [],
@@ -1228,7 +1234,7 @@ def _cache_reference_index(
                 "node_ids": [],
                 "node_name": getattr(node, "name", None),
                 "node_type": node_type_value(getattr(node, "type", None)) if node is not None else None,
-                "execution_id": execution.id,
+                "execution_id": xcom.execution_id,
                 "execution_ids": [],
                 "xcom_ids": [],
                 "xcom_keys": [],
@@ -1245,18 +1251,18 @@ def _cache_reference_index(
                 "schema_columns": None,
             },
         )
-        if execution.workflow_id not in payload["workflow_ids"]:
-            payload["workflow_ids"].append(execution.workflow_id)
+        if workflow_id not in payload["workflow_ids"]:
+            payload["workflow_ids"].append(workflow_id)
         if xcom.node_key not in payload["node_keys"]:
             payload["node_keys"].append(xcom.node_key)
         if node is not None and node.id not in payload["node_ids"]:
             payload["node_ids"].append(node.id)
-        if execution.id not in payload["execution_ids"]:
-            payload["execution_ids"].append(execution.id)
+        if xcom.execution_id not in payload["execution_ids"]:
+            payload["execution_ids"].append(xcom.execution_id)
         payload["xcom_ids"].append(xcom.id)
         if xcom.key not in payload["xcom_keys"]:
             payload["xcom_keys"].append(xcom.key)
-        details = by_node_execution.get((xcom.node_key, execution.id), {})
+        details = by_node_execution.get((xcom.node_key, xcom.execution_id), {})
         payload["row_count"] = payload["row_count"] if payload["row_count"] is not None else details.get("row_count")
         payload["memory_bytes"] = (
             payload["memory_bytes"] if payload["memory_bytes"] is not None else details.get("memory_bytes")
@@ -1363,7 +1369,6 @@ def _cache_inventory_payload(workflow_id: int | None, db: Session, user: User) -
         workflows = crud_workflows.list_workflows(db, owner_id=owner_scope)
         workflow_ids = [int(workflow.id) for workflow in workflows if workflow.id is not None]
         workflow_names = {int(workflow.id): workflow.name for workflow in workflows if workflow.id is not None}
-        scan_roots = _cache_scan_roots_for_workflows(db, workflow_ids, root)
         scope = "all"
     else:
         workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=owner_scope, min_permission="view")
@@ -1371,7 +1376,6 @@ def _cache_inventory_payload(workflow_id: int | None, db: Session, user: User) -
             raise HTTPException(status_code=404, detail="Workflow not found")
         workflow_ids = [workflow_id]
         workflow_names = {workflow_id: workflow.name}
-        scan_roots = _workflow_cache_scan_roots(db, workflow_id, root)
         scope = "workflow"
     node_rows = db.execute(select(Node).where(Node.workflow_id.in_(workflow_ids))).scalars().all() if workflow_ids else []
     node_by_workflow_key = {
@@ -1389,6 +1393,8 @@ def _cache_inventory_payload(workflow_id: int | None, db: Session, user: User) -
             select(Execution.id, Execution.workflow_id).where(Execution.workflow_id.in_(workflow_ids))
         ).all()
     } if workflow_ids else {}
+    scan_roots = [root / f"workflow_{workflow_id}" for workflow_id in workflow_ids]
+    scan_roots.extend(root / f"execution_{execution_id}" for execution_id in execution_workflow_ids)
 
     items: list[dict[str, Any]] = []
     seen_files: set[Path] = set()
@@ -1408,7 +1414,10 @@ def _cache_inventory_payload(workflow_id: int | None, db: Session, user: User) -
             if resolved in seen_files:
                 continue
             seen_files.add(resolved)
-            stat = resolved.stat()
+            try:
+                stat = resolved.stat()
+            except OSError:
+                continue  # Cache files can disappear during cleanup.
             reference = references.get(resolved, {})
             inferred_node = _node_reference_from_cache_path(
                 resolved,
@@ -1582,8 +1591,11 @@ def _cache_inventory_payload_cached(workflow_id: int | None, db: Session, user: 
 def _candidate_path(payload: EtlPreviewRequest, db: Session, user: User) -> tuple[str, str, Optional[int]]:
     config = payload.config or {}
     forced_key = payload.path_key if payload.path_key in {"output_path", "report_path"} else None
-    if forced_key == "report_path":
+    if payload.node_type in {NodeType.PYTHON_SCRIPT, NodeType.SEMANTIC, NodeType.MIMIC, NodeType.NEXO, NodeType.PARADOX}:
+        forced_key = "output_path"
         config_keys: tuple[str, ...] = ()
+    elif forced_key == "report_path":
+        config_keys = ()
     elif forced_key == "output_path":
         config_keys = ("output_path",)
     else:
@@ -1628,6 +1640,114 @@ def _candidate_path(payload: EtlPreviewRequest, db: Session, user: User) -> tupl
         status_code=422,
         detail="No previewable path found. Run the ETL node first or configure a local file path.",
     )
+
+
+def _transform_file_options(path: Path, config: dict[str, Any]) -> dict[str, Any]:
+    return csv_read_options(config) if path.suffix.lower() in {".csv", ".txt"} else {}
+
+
+def _transform_revision(path_signature: tuple[str, int, int], options: dict[str, Any]) -> str:
+    return _response_signature([path_signature, options])
+
+
+def _can_transform_source(node_type: NodeType, suffix: str, source: str) -> bool:
+    if source == "config.path":
+        return node_type in {NodeType.ETL_READ_CSV, NodeType.ETL_READ_PARQUET} and suffix in {".csv", ".txt", ".parquet"}
+    return suffix == ".parquet" and source.startswith("xcom.") and source.endswith(".output_path") and node_type not in {
+        NodeType.ETL_MODEL_BACKTESTING, NodeType.DATA_QUALITY_LZ, NodeType.TABLE_INGESTION_STATS,
+    }
+
+
+def _transform_source_path(
+    payload: DatasetTransformPreviewRequest, request: Request, workflow: Workflow, db: Session, user: User,
+) -> tuple[Path, dict[str, Any]]:
+    candidates = [node for node in iter_workflow_nodes(workflow.nodes) if node.node_key == payload.node_key]
+    if len(candidates) != 1 or not _node_type_can_expose_dataset(candidates[0].type):
+        raise HTTPException(status_code=404, detail="No se encontró un nodo de datos con ese identificador.")
+    node = candidates[0]
+    if payload.execution_id is not None:
+        value, _, _ = _latest_xcom_value(
+            db, workflow_id=workflow.id, node_key=node.node_key, keys=("output_path",), execution_id=payload.execution_id,
+        )
+        path = managed_cache_file(value, _managed_cache_root(db, workflow.owner_id))
+        source = f"xcom.{node.node_key}.output_path"
+        options = {}
+    else:
+        assert_server_local_resource_allowed(user, request, action="probar una transformación sobre un archivo local")
+        config = _resolve_config_for_workflow(node.config, workflow=workflow, db=db)
+        value = config.get("path")
+        path = Path(str(value)).expanduser() if value else None
+        source = "config.path"
+        options = _transform_file_options(path, config) if path else {}
+    if path is None or not path.is_file():
+        raise HTTPException(status_code=404, detail="El dataset de la muestra ya no está disponible.")
+    if not _can_transform_source(node.type, path.suffix.lower(), source):
+        raise HTTPException(status_code=422, detail="Este resultado no admite transformaciones de muestra.")
+    return path, options
+
+
+def _apply_sample_recipe(pl: Any, sample: Any, recipe: TransformRecipe) -> tuple[NodeType, dict[str, Any], Any]:
+    if recipe.kind == "select":
+        config = {"columns": recipe.columns}
+        return NodeType.ETL_SELECT_COLUMNS, config, select_dataset_columns(sample, config)
+    if recipe.kind == "rename":
+        name = recipe.name.strip()
+        if not name or name == recipe.column:
+            raise ValueError("Indica un nombre nuevo para la columna.")
+        config = {"columns": {recipe.column: name}}
+        return NodeType.ETL_RENAME_COLUMNS, config, rename_dataset_columns(sample, config)
+    if recipe.kind == "filter":
+        config = {"filters": [{"column": recipe.column, "op": recipe.operator, "value": recipe.value}], "combine": "and"}
+        return NodeType.ETL_FILTER_ROWS, config, filter_dataset_rows(pl, sample, config)
+    name = recipe.name.strip()
+    if not name or name in sample.collect_schema():
+        raise ValueError("Elige un nombre de columna que no exista en el dataset.")
+    if recipe.operator == "divide" and recipe.value == 0:
+        raise ValueError("El divisor debe ser diferente de cero.")
+    config = {"name": name, "mode": recipe.operator, "left": recipe.column, "right_kind": "literal", "right": recipe.value}
+    return NodeType.ETL_ADD_COLUMN, config, add_dataset_column(pl, sample, config)
+
+
+@router.post("/transform-preview")
+def preview_dataset_transform(
+    payload: DatasetTransformPreviewRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    workflow = crud_workflows.get_workflow(db, payload.workflow_id, owner_id=user.id, min_permission="edit")
+    if workflow is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    path, options = _transform_source_path(payload, request, workflow, db, user)
+    try:
+        if _transform_revision(_path_stat_signature(path), options) != payload.revision:
+            raise HTTPException(status_code=409, detail="El dataset cambió. Actualiza la vista previa para volver a probar.")
+        pl = _polars()
+        frame = pl.scan_parquet(str(path)) if path.suffix.lower() == ".parquet" else pl.scan_csv(str(path), **options)
+        sample = frame.head(TRANSFORM_SAMPLE_ROWS)
+        node_type, config, result = _apply_sample_recipe(pl, sample, payload.recipe)
+        schema = result.collect_schema()
+        display_columns = schema.names()[:TRANSFORM_DISPLAY_COLUMNS]
+        if payload.recipe.kind in {"rename", "calculate"} and payload.recipe.name.strip() not in display_columns:
+            display_columns[-1:] = [payload.recipe.name.strip()]
+        preview = result.select(display_columns).head(TRANSFORM_DISPLAY_ROWS).collect(engine="streaming")
+        input_rows = int(sample.select(pl.len()).collect(engine="streaming").item())
+        output_rows = int(result.select(pl.len()).collect(engine="streaming").item())
+        if _transform_revision(_path_stat_signature(path), options) != payload.revision:
+            raise HTTPException(status_code=409, detail="El dataset cambió durante la prueba. Actualiza la vista previa.")
+    except HTTPException:
+        raise
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="El dataset de la muestra ya no está disponible.") from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"No se pudo aplicar la transformación a la muestra. {exc}") from exc
+    return {
+        "node_type": node_type.value, "config": config,
+        "input_rows": input_rows, "output_rows": output_rows,
+        "columns": display_columns, "output_columns": len(schema),
+        "schema": {column: str(schema[column]) for column in display_columns},
+        "rows": json.loads(preview.write_json()),
+    }
 
 
 def _preview_limit(value: int) -> int | None:
@@ -2115,6 +2235,13 @@ def _preview_etl_payload(
         "format": suffix.lstrip(".") or "file",
         **preview,
     }
+    if _can_transform_source(payload.node_type, suffix, source) and (
+        execution_id is None or managed_cache_path(path, _managed_cache_root(db, workflow.owner_id)) is not None
+    ):
+        result["transform_source"] = {
+            "revision": _transform_revision((path_id, path_size, path_mtime_ns), _transform_file_options(path, payload.config)),
+            "execution_id": execution_id,
+        }
     if payload.limit <= DEFAULT_ETL_PREVIEW_ROWS:
         return etl_preview_response_cache.set(
             preview_cache_key,
@@ -2323,10 +2450,48 @@ def etl_cache_inventory(
 
 @router.get("/cache/inventory/all")
 def etl_cache_inventory_all(
+    overview: bool = False,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    return _cache_inventory_payload_cached(None, db, user)
+    inventory = _cache_inventory_payload_cached(None, db, user)
+    if not overview:
+        return inventory
+
+    workflow_totals: dict[int | None, dict[str, Any]] = {}
+    node_keys_by_workflow: dict[int | None, set[str]] = {}
+    for item in inventory["items"]:
+        workflow_id = item["workflow_id"]
+        if workflow_id not in workflow_totals:
+            workflow_totals[workflow_id] = {
+                "workflow_id": workflow_id, "workflow_name": item.get("workflow_name"),
+                "total_bytes": 0, "file_count": 0,
+            }
+            node_keys_by_workflow[workflow_id] = set()
+        total = workflow_totals[workflow_id]
+        total["total_bytes"] += item["size_bytes"]
+        total["file_count"] += 1
+        node_keys_by_workflow[workflow_id].update(_inventory_item_node_keys(item))
+
+    workflows = sorted(workflow_totals.values(), key=lambda total: total["total_bytes"], reverse=True)
+    for total in workflows:
+        total["node_count"] = len(node_keys_by_workflow[total["workflow_id"]])
+        total["total_label"] = _compact_bytes(total["total_bytes"])
+    return {
+        "root": inventory["root"], "generated_at": inventory["generated_at"],
+        "summary": inventory["summary"], "workflows": workflows,
+        "nodes": [
+            {
+                **{key: value for key, value in node.items() if key != "largest_file"},
+                "has_cache_paths": node["node_key"] in node_keys_by_workflow.get(node["workflow_id"], ()),
+            }
+            for node in inventory["nodes"]
+        ],
+    }
+
+
+def _inventory_item_node_keys(item: Mapping[str, Any]) -> list[str]:
+    return item.get("node_keys") or ([item["node_key"]] if item.get("node_key") else [])
 
 
 def _open_path_in_file_manager(path: Path) -> None:
@@ -2583,16 +2748,26 @@ def delete_etl_cache_files(
     workflow = crud_workflows.get_workflow(db, payload.workflow_id, owner_id=user.id, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    paths = payload.paths
+    if payload.node_key is not None:
+        if not payload.dry_run or paths:
+            raise HTTPException(status_code=422, detail="A node can only be selected when previewing cleanup")
+        inventory = _cache_inventory_payload_cached(None, db, user)
+        paths = [
+            item["path"] for item in inventory["items"]
+            if item["workflow_id"] == payload.workflow_id and payload.node_key in _inventory_item_node_keys(item)
+        ]
     root = _managed_cache_root(db, user.id)
     scan_roots = _workflow_cache_scan_roots(db, payload.workflow_id, root)
     references = _cache_reference_index(db, workflow_ids=[payload.workflow_id], root=root)
 
     deleted_paths: list[str] = []
     rejected_paths: list[str] = []
-    deleted_xcom_ids: set[int] = set()
+    affected_xcom_ids: set[int] = set()
+    affected_node_keys: set[str] = set()
     deleted_bytes = 0
     seen_paths: set[Path] = set()
-    for raw_path in payload.paths:
+    for raw_path in paths:
         cache_path = managed_cache_path(raw_path, root)
         if cache_path is None:
             rejected_paths.append(str(raw_path))
@@ -2619,14 +2794,17 @@ def delete_etl_cache_files(
             except OSError:
                 rejected_paths.append(str(raw_path))
                 continue
-            if payload.delete_xcom_rows:
-                deleted_xcom_ids.update(int(value) for value in (references.get(resolved, {}).get("xcom_ids") or []))
+        reference = references.get(resolved, {})
+        affected_xcom_ids.update(reference.get("xcom_ids", ()))
+        affected_node_keys.update(reference.get("node_keys", ()))
         deleted_paths.append(str(resolved))
         deleted_bytes += size
 
-    if deleted_xcom_ids and not payload.dry_run:
-        db.execute(delete(NodeXCom).where(NodeXCom.id.in_(deleted_xcom_ids)))
+    deleted_xcoms = 0
+    if affected_xcom_ids and payload.delete_xcom_rows and not payload.dry_run:
+        db.execute(delete(NodeXCom).where(NodeXCom.id.in_(affected_xcom_ids)))
         db.commit()
+        deleted_xcoms = len(affected_xcom_ids)
     if deleted_paths and not payload.dry_run:
         clear_etl_response_caches(payload.workflow_id)
 
@@ -2638,7 +2816,9 @@ def delete_etl_cache_files(
         "deleted_label": _compact_bytes(deleted_bytes),
         "deleted_paths": deleted_paths,
         "rejected_paths": rejected_paths,
-        "deleted_xcoms": len(deleted_xcom_ids) if not payload.dry_run else 0,
+        "deleted_xcoms": deleted_xcoms,
+        "affected_xcoms": len(affected_xcom_ids),
+        "affected_node_keys": sorted(affected_node_keys),
     }
 
 

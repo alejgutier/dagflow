@@ -1,7 +1,10 @@
+import { useListDetail } from "../../hooks/useListDetail";
+import { useListPreference, useListScroll } from "../../hooks/useListContext";
+import { useRememberOpened } from "../../hooks/useWorkspacePreferences";
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Plus,
   Pencil,
@@ -9,6 +12,7 @@ import {
   Play,
   Pause,
   CalendarDays,
+  CalendarClock,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -25,8 +29,13 @@ import { EmptyState } from "../../components/EmptyState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
 import { PageLoading } from "../../components/PageLoading";
+import { ScheduleActivityPanel } from "./ScheduleActivityPanel";
+import { validScheduleDay } from "../../lib/scheduleActivity";
+import { positiveId } from "../../lib/workspaceNavigation";
 import { ScheduleForm } from "./ScheduleForm";
-import { describeFrequency } from "../../lib/format";
+import { describeFrequency, formatExecutionLogicalDate } from "../../lib/format";
+import { DraftModal } from "../../components/DraftModal";
+import { ListLoadError } from "../../components/ListLoadError";
 import {
   BOGOTA_TIME_ZONE_LABEL,
   bogotaDayKey,
@@ -82,10 +91,6 @@ function toApiDate(date: Date) {
   return `${y}-${m}-${d}T${hh}:${mm}:${ss}`;
 }
 
-function toLocalInputValue(date: Date) {
-  return toApiDate(date).slice(0, 16);
-}
-
 function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -121,8 +126,8 @@ function defaultBackfillWindow() {
   const start = new Date(end);
   start.setUTCDate(start.getUTCDate() - 7);
   return {
-    start: toLocalInputValue(start),
-    end: toLocalInputValue(end),
+    start: toApiDate(start),
+    end: toApiDate(end),
   };
 }
 
@@ -180,7 +185,7 @@ function eventKindLabel(kind: ScheduleCalendarEvent["kind"]) {
 }
 
 function eventTime(value: string) {
-  return bogotaTimeLabel(value);
+  return bogotaTimeLabel(value, "es", true);
 }
 
 function groupDayEvents(events: ScheduleCalendarEvent[]) {
@@ -315,6 +320,7 @@ function BackfillModal({
           <label className="label"><T es={"Desde"} en={"From"} /></label>
           <input
             type="datetime-local"
+            step={1}
             className="input mt-1"
             value={start}
             onChange={(event) => setStart(event.target.value)}
@@ -325,6 +331,7 @@ function BackfillModal({
           <label className="label"><T es={"Hasta"} en={"Until"} /></label>
           <input
             type="datetime-local"
+            step={1}
             className="input mt-1"
             value={end}
             onChange={(event) => setEnd(event.target.value)}
@@ -378,7 +385,7 @@ function BackfillModal({
                   className="flex items-center justify-between rounded border border-line bg-bg-panel px-2 py-1 text-xs hover:bg-bg-hover"
                 >
                   <span className="font-mono">#{execution.id}</span>
-                  <span className="truncate text-ink-secondary">{execution.logical_date}</span>
+                  <span className="truncate text-ink-secondary">{formatExecutionLogicalDate(execution)}</span>
                 </Link>
               ))}
             </div>
@@ -405,6 +412,7 @@ function VisualCalendar({
   onPrev,
   onNext,
   onToday,
+  onSelectDay,
   onSelectGroup,
 }: {
   month: Date;
@@ -412,6 +420,7 @@ function VisualCalendar({
   onPrev: () => void;
   onNext: () => void;
   onToday: () => void;
+  onSelectDay: (day: string) => void;
   onSelectGroup: (group: CalendarWorkflowGroup) => void;
 }) {
   const tr = useTr();
@@ -476,9 +485,12 @@ function VisualCalendar({
               }
             >
               <div className="mb-2 flex items-center justify-between">
-                <span
+                <button
+                  type="button"
+                  aria-label={tr(`Historial del día ${key}`, `History for ${key}`)}
+                  onClick={() => onSelectDay(key)}
                   className={
-                    "flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold " +
+                    "flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold hover:ring-1 hover:ring-brand-500 " +
                     (isToday
                       ? "bg-brand-500 text-white"
                       : isMuted
@@ -487,7 +499,7 @@ function VisualCalendar({
                   }
                 >
                   {day.getUTCDate()}
-                </span>
+                </button>
                 {workflowGroups.length > 3 && (
                   <span className="text-[10px] text-ink-muted">
                     +{workflowGroups.length - 3}
@@ -516,10 +528,28 @@ export function SchedulesList() {
   const qc = useQueryClient();
   const toast = useToast();
   const tunneledAccess = isTunneledAccess();
-  const [month, setMonth] = useState(startOfMonth(bogotaTodayCivilDate()));
-  const [view, setView] = useState<"calendar" | "list">(() =>
-    tunneledAccess ? "list" : "calendar",
-  );
+  const [params, setParams] = useSearchParams();
+  const activityParam = params.get("activity");
+  const activityDay = validScheduleDay(params.get("day")) ?? bogotaDayKey(new Date());
+  const activityScheduleId = positiveId(activityParam);
+  const focusedExecutionId = positiveId(params.get("run"));
+  const showActivity = (scheduleId?: number, day = bogotaDayKey(new Date()), replace = false) => {
+    const next = new URLSearchParams(params);
+    next.set("activity", scheduleId ? String(scheduleId) : "select");
+    next.set("day", day);
+    next.delete("run");
+    setParams(next, { replace });
+  };
+  const closeActivity = () => {
+    const next = new URLSearchParams(params);
+    next.delete("activity");
+    next.delete("day");
+    next.delete("run");
+    setParams(next, { replace: true });
+  };
+  const [monthTime, setMonthTime] = useListPreference("schedules.month", startOfMonth(bogotaTodayCivilDate()).getTime());
+  const month = new Date(monthTime);
+  const [view, setView] = useListPreference<"calendar" | "list">("schedules.view", tunneledAccess ? "list" : "calendar");
   const [selectedGroup, setSelectedGroup] = useState<CalendarWorkflowGroup | null>(null);
   const calendarStart = startOfMonth(month);
   const calendarEnd = endOfMonth(month);
@@ -547,9 +577,18 @@ export function SchedulesList() {
   const initialLoading =
     (schedules.isLoading && !schedules.data) ||
     (view === "calendar" && calendarEvents.isLoading && !calendarEvents.data);
+  useListScroll("schedules", !initialLoading);
 
-  const [editing, setEditing] = useState<Schedule | null>(null);
+
+  const { item: editing, open: openDetail, close: closeDetail } = useListDetail(
+    "schedule", schedules.data, schedules.isSuccess && !schedules.isFetching,
+  );
   const [creating, setCreating] = useState(false);
+  const closeForm = () => {
+    setCreating(false);
+    closeDetail();
+  };
+  useRememberOpened("schedule", editing?.id);
   const [backfillTarget, setBackfillTarget] = useState<Schedule | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null);
   const [meshExportMenuId, setMeshExportMenuId] = useState<number | null>(null);
@@ -752,7 +791,7 @@ export function SchedulesList() {
         title={tr("Calendarización", "Scheduling")}
         subtitle={tr("Programa cuándo correr cada flujo: diario, semanal, quincenal, mensual o cron.", "Schedule when each workflow runs: daily, weekly, biweekly, monthly, or cron.")}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-md border border-line bg-bg-input p-1">
               <button
                 className={view === "calendar" ? "btn-primary" : "btn-ghost"}
@@ -767,6 +806,11 @@ export function SchedulesList() {
                 <List className="h-4 w-4" /> <T es={"Lista"} en={"List"} />
               </button>
             </div>
+            <button type="button" className="btn-secondary" disabled={!schedules.data?.length}
+              onClick={() => showActivity(schedules.data?.length === 1 ? schedules.data[0].id : undefined)}>
+              <CalendarClock className="h-4 w-4" />
+              {tr("Historial por fecha", "History by date")}
+            </button>
             <button
               className="new-entity-btn"
               onClick={() => setCreating(true)}
@@ -778,6 +822,14 @@ export function SchedulesList() {
         }
       />
 
+      {schedules.isError && (
+        <ListLoadError message={tr("No se pudieron cargar las calendarizaciones.", "Schedules could not be loaded.")}
+          onRetry={() => void schedules.refetch()} retrying={schedules.isFetching} />
+      )}
+      {view === "calendar" && calendarEvents.isError && (
+        <ListLoadError message={tr("No se pudo cargar este mes del calendario.", "This calendar month could not be loaded.")}
+          onRetry={() => void calendarEvents.refetch()} retrying={calendarEvents.isFetching} />
+      )}
       {initialLoading ? (
         <PageLoading
           variant="panel"
@@ -786,20 +838,21 @@ export function SchedulesList() {
         />
       ) : (
         <>
-      {view === "calendar" && (
+      {view === "calendar" && (!calendarEvents.isError || calendarEvents.data) && (
         <div className="mb-6">
           <VisualCalendar
             month={month}
             events={calendarEvents.data ?? []}
-            onPrev={() => setMonth((value) => addMonths(value, -1))}
-            onNext={() => setMonth((value) => addMonths(value, 1))}
-            onToday={() => setMonth(startOfMonth(bogotaTodayCivilDate()))}
+            onPrev={() => setMonthTime(addMonths(month, -1).getTime())}
+            onNext={() => setMonthTime(addMonths(month, 1).getTime())}
+            onToday={() => setMonthTime(startOfMonth(bogotaTodayCivilDate()).getTime())}
+            onSelectDay={(day) => showActivity(schedules.data?.length === 1 ? schedules.data[0].id : undefined, day)}
             onSelectGroup={setSelectedGroup}
           />
         </div>
       )}
 
-      {(schedules.data ?? []).length === 0 ? (
+      {schedules.isError && !schedules.data?.length ? null : (schedules.data ?? []).length === 0 ? (
         <EmptyState
           title={tr("Sin calendarizaciones", "Without schedules")}
           description={
@@ -851,8 +904,8 @@ export function SchedulesList() {
                   </td>
                   <td className="table-td">{wfsById[s.workflow_id]?.name ?? tr(`flujo ${s.workflow_id}`, `${s.workflow_id} flow`)}</td>
                   <td className="table-td text-ink-secondary">{describeFrequency(s)}</td>
-                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.last_run_at)}</td>
-                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.next_run_at)}</td>
+                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.last_run_at, "es", true)}</td>
+                  <td className="table-td text-ink-secondary">{formatBogotaDate(s.next_run_at, "es", true)}</td>
                   <td className="table-td text-right">
                     <button
                       className="btn-ghost text-emerald-600 hover:bg-emerald-500/10"
@@ -863,6 +916,12 @@ export function SchedulesList() {
                       <Play className="h-4 w-4" />
                     </button>
                     {s.execution_mode === "mesh" && renderMeshExportMenu(s)}
+                    <button type="button" className="btn-ghost text-sky-500 hover:bg-sky-500/10"
+                      onClick={() => showActivity(s.id)}
+                      title={tr("Historial por fecha", "History by date")}
+                      aria-label={tr(`Historial por fecha de ${s.name}`, `History by date for ${s.name}`)}>
+                      <CalendarClock className="h-4 w-4" />
+                    </button>
                     <button
                       className="btn-ghost text-sky-500 hover:bg-sky-500/10"
                       onClick={() => setBackfillTarget(s)}
@@ -879,7 +938,7 @@ export function SchedulesList() {
                     >
                       <Pause className="h-4 w-4" />
                     </button>
-                    <button className="btn-ghost" onClick={() => setEditing(s)}>
+                    <button className="btn-ghost" onClick={() => openDetail(s)}>
                       <Pencil className="h-4 w-4" />
                     </button>
                     <button
@@ -898,23 +957,30 @@ export function SchedulesList() {
         </>
       )}
 
-      <Modal
+      {activityParam !== null && (
+        <ScheduleActivityPanel
+          key={`${activityScheduleId ?? ""}-${activityDay}`}
+          schedules={schedules.data ?? []}
+          scheduleId={activityScheduleId}
+          day={activityDay}
+          focusExecutionId={focusedExecutionId}
+          onChange={(id, day) => showActivity(id, day, true)}
+          onClose={closeActivity}
+        />
+      )}
+
+      <DraftModal
         open={creating || editing !== null}
-        onClose={() => {
-          setCreating(false);
-          setEditing(null);
-        }}
+        onClose={closeForm}
         title={editing ? tr(`Editar calendarización: ${editing.name}`, `Edit schedule: ${editing.name}`) : tr("Nueva calendarización", "New scheduling")}
       >
         <ScheduleForm
+          key={editing?.id ?? "new"}
           initial={editing}
-          onClose={() => {
-            setCreating(false);
-            setEditing(null);
-          }}
+          onClose={closeForm}
           workflows={workflows.data ?? []}
         />
-      </Modal>
+      </DraftModal>
 
       <Modal
         open={backfillTarget !== null}
@@ -978,15 +1044,25 @@ export function SchedulesList() {
                         : tr(`Ejecución ${event.status ?? ""}`, `Execution ${event.status ?? ""}`)}
                     </div>
                   </div>
-                  {event.execution_id ? (
-                    <Link className="btn-secondary" to={`/executions/${event.execution_id}`}>
-                      <T es={"Ver ejecución"} en={"View execution"} />
-                    </Link>
-                  ) : (
-                    <Link className="btn-secondary" to={`/workflows/${event.workflow_id}`}>
-                      <T es={"Ver flujo"} en={"View flow"} />
-                    </Link>
-                  )}
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {event.schedule_id && (
+                      <button type="button" className="btn-secondary" onClick={() => {
+                        setSelectedGroup(null);
+                        showActivity(event.schedule_id!, bogotaDayKey(event.starts_at));
+                      }}>
+                        {tr("Ver rutina del día", "View schedule day")}
+                      </button>
+                    )}
+                    {event.execution_id ? (
+                      <Link className="btn-secondary" to={`/executions/${event.execution_id}`}>
+                        <T es={"Ver ejecución"} en={"View execution"} />
+                      </Link>
+                    ) : !event.schedule_id && (
+                      <Link className="btn-secondary" to={`/workflows/${event.workflow_id}`}>
+                        <T es={"Ver flujo"} en={"View flow"} />
+                      </Link>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

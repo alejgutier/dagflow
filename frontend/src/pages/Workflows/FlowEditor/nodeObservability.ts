@@ -69,6 +69,25 @@ export function executionLogLines(log: ExecutionLog): ConsoleLine[] {
   }));
 }
 
+const terminalLogUpdates = new WeakMap<ExecutionLog, { line: ConsoleLine; replace: boolean }[]>();
+
+function updatesForLog(log: ExecutionLog) {
+  const cached = terminalLogUpdates.get(log);
+  if (cached) return cached;
+  const updates: { line: ConsoleLine; replace: boolean }[] = [];
+  const add = (text: string, replace: boolean) => {
+    const [line] = executionLogLines({ ...log, line: text });
+    updates.push({ line, replace });
+  };
+  for (const logicalLine of String(log.line ?? "").replace(/\r\n/g, "\n").split("\n")) {
+    const [first, ...redraws] = logicalLine.split("\r");
+    if (first || !redraws.length) add(first, terminalLineRequestsRedraw(first));
+    for (const text of redraws) add(text, true);
+  }
+  terminalLogUpdates.set(log, updates);
+  return updates;
+}
+
 export function consoleLogTone(line: string, stream: ExecutionLog["stream"]): ConsoleLineTone {
   const severity = executionLogSeverity(line);
   if (severity === "error") return "stderr";
@@ -77,6 +96,10 @@ export function consoleLogTone(line: string, stream: ExecutionLog["stream"]): Co
 }
 
 export function mergeExecutionLogs(current: ExecutionLog[], incoming: ExecutionLog[]) {
+  if (!incoming.length) return current;
+  if (incoming.every((log, index) => log.id > (index ? incoming[index - 1].id : current.at(-1)?.id ?? 0))) {
+    return [...current, ...incoming];
+  }
   const byId = new Map<number, ExecutionLog>();
   for (const log of current) byId.set(log.id, log);
   for (const log of incoming) byId.set(log.id, log);
@@ -136,14 +159,9 @@ export function buildNodeConsoleSnapshot({
   returnCode?: number | null;
   outputOnly?: boolean;
 }): NodeConsoleSnapshot {
-  const live = streamConnected || isLiveExecutionStatus(status);
-  const statusLabel = live
-    ? "LIVE"
-    : loading || (fetchingRecent && !executionId)
-      ? "SYNC"
-      : status
-        ? status.toUpperCase()
-        : "READY";
+  const live = isLiveExecutionStatus(status) || (!status && streamConnected);
+  const statusLabel = live ? "LIVE" : status ? status.toUpperCase()
+    : loading || (fetchingRecent && !executionId) ? "SYNC" : "READY";
   const runLabel = executionId ? `Ejecución #${executionId}` : nodeLabel;
   const runDescription = executionId
     ? live
@@ -234,44 +252,16 @@ export function buildNodeConsoleLines({
     lines.push(...splitConsoleText(error, "warning", "node-console-error"));
   }
   const terminalRowByStream = new Map<string, number>();
-  const appendLogLine = (log: ExecutionLog, text: string) => {
-    const nextLines = executionLogLines({ ...log, line: text });
-    for (const nextLine of nextLines) {
-      lines.push(nextLine);
-      terminalRowByStream.set(`${log.node_key ?? "workflow"}:${log.stream}`, lines.length - 1);
-    }
-  };
-  const replaceLogLine = (log: ExecutionLog, text: string) => {
-    const terminalKey = `${log.node_key ?? "workflow"}:${log.stream}`;
-    const rowIndex = terminalRowByStream.get(terminalKey);
-    if (rowIndex === undefined) {
-      appendLogLine(log, text);
-      return;
-    }
-    const replacement = executionLogLines({ ...log, line: text })[0];
-    if (replacement) lines[rowIndex] = replacement;
-  };
   for (const log of visibleLogs) {
-    const logicalLines = String(log.line ?? "").replace(/\r\n/g, "\n").split("\n");
-    for (const logicalLine of logicalLines) {
-      if (!logicalLine.includes("\r")) {
-        if (terminalLineRequestsRedraw(logicalLine)) {
-          replaceLogLine(log, logicalLine);
-        } else {
-          appendLogLine(log, logicalLine);
-        }
-        continue;
+    const terminalKey = `${log.node_key ?? "workflow"}:${log.stream}`;
+    for (const { line, replace } of updatesForLog(log)) {
+      const rowIndex = replace ? terminalRowByStream.get(terminalKey) : undefined;
+      if (rowIndex !== undefined) {
+        lines[rowIndex] = line;
+      } else {
+        lines.push(line);
+        terminalRowByStream.set(terminalKey, lines.length - 1);
       }
-      logicalLine.split("\r").forEach((part, index) => {
-        if (index === 0) {
-          if (part) {
-            if (terminalLineRequestsRedraw(part)) replaceLogLine(log, part);
-            else appendLogLine(log, part);
-          }
-          return;
-        }
-        replaceLogLine(log, part);
-      });
     }
   }
   if (executionId && !loading && visibleLogs.length === 0) {

@@ -59,6 +59,17 @@ class NodeExecutionPlan:
     source: str
 
 
+def read_orchestrator_overview(project: Project, source_status: dict[str, object]) -> dict[str, bool | int]:
+    layout = _resolve_layout(project, source_status=source_status)
+    if not layout.execution_path:
+        return {"available": False, "step_count": 0}
+    config, _ = _load_config(layout.config_path) if layout.config_path else ({}, [])
+    execution, _ = _parse_execution(layout.execution_path)
+    classes = _discover_step_classes(layout.package_path, layout.execution_path)
+    steps = _ordered_step_names(config, execution, classes)
+    return {"available": bool(layout.package_path and (steps or config)), "step_count": len(steps)}
+
+
 def read_orchestrator(project: Project) -> ProjectOrchestratorRead:
     try:
         layout = _resolve_layout(project)
@@ -209,9 +220,9 @@ def reconcile_node_steps(
     return reconciled
 
 
-def _resolve_layout(project: Project) -> ProjectLayout:
+def _resolve_layout(project: Project, *, source_status: dict[str, object] | None = None) -> ProjectLayout:
     warnings: list[str] = []
-    status = source_manager.get_project_source_status(project)
+    status = source_status if source_status is not None else source_manager.get_project_source_status(project)
     if not status.get("prepared"):
         detail = status.get("error") or (
             "El repositorio Azure DevOps aún no está clonado. "
@@ -501,6 +512,11 @@ def _name_of(node: Optional[ast.AST]) -> Optional[str]:
     return None
 
 
+def _ordered_step_names(config: dict[str, Any], execution: ExecutionInfo, classes: dict[str, Path]) -> list[str]:
+    sections = [name for name, value in config.items() if name != "global" and isinstance(value, dict)]
+    return _unique_steps([*execution.declared_steps, *sections, *classes])
+
+
 def _build_steps(
     config: dict[str, Any],
     execution: ExecutionInfo,
@@ -508,12 +524,7 @@ def _build_steps(
     execution_path: Optional[Path],
 ) -> list[ProjectOrchestratorStep]:
     class_steps = _discover_step_classes(package_path, execution_path)
-    section_names = [
-        name
-        for name, value in config.items()
-        if name != "global" and isinstance(value, dict)
-    ]
-    ordered = _unique_steps([*execution.declared_steps, *section_names, *class_steps.keys()])
+    ordered = _ordered_step_names(config, execution, class_steps)
     enabled_keys = {_step_key(name) for name in execution.steps}
     steps: list[ProjectOrchestratorStep] = []
     for index, name in enumerate(ordered):

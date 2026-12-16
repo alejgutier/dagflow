@@ -169,8 +169,8 @@ def wait_for_desktop(home: Path, timeout: float = 45.0, *, stop_event=None) -> D
     return None
 
 
-def protect_desktop_app(app, endpoint: DesktopEndpoint):
-    """Gate local data even when a different Windows account knows the port."""
+def protect_desktop_app(app, endpoint: DesktopEndpoint, *, optional: bool = False):
+    """Prove desktop launch, with mandatory access protection on Windows."""
     from starlette.datastructures import Headers, QueryParams
     from starlette.responses import JSONResponse, PlainTextResponse
 
@@ -184,12 +184,22 @@ def protect_desktop_app(app, endpoint: DesktopEndpoint):
             await app(scope, receive, send)
             return
         if scope["type"] == "websocket":
-            await send({"type": "websocket.close", "code": 1008})
+            if optional:
+                await app(scope, receive, send)
+            else:
+                await send({"type": "websocket.close", "code": 1008})
             return
         headers = Headers(scope=scope)
         path = scope["path"]
         method = scope["method"]
         origin = headers.get("origin")
+        if optional and path != "/__dagflow_desktop_ready":
+            host = headers.get("host")
+            if (host in (expected_host, f"localhost:{endpoint.port}") and origin in (None, f"http://{host}")
+                    and hmac.compare_digest(headers.get("x-dagflow-desktop", "").encode("latin-1"), api_token)):
+                scope = {**scope, "state": {**scope.get("state", {}), "desktop_authenticated": True}}
+            await app(scope, receive, send)
+            return
         if headers.get("host") != expected_host or (origin is not None and origin != endpoint.url):
             response = JSONResponse({"detail": "Origen no autorizado."}, 403, headers=private_headers)
         elif path == "/__dagflow_desktop_ready" and method == "GET":
@@ -207,6 +217,7 @@ def protect_desktop_app(app, endpoint: DesktopEndpoint):
                     query_without_token = QueryParams([(k, v) for k, v in query.multi_items() if k != "desktop_stream"])
                     scope = {**scope, "query_string": str(query_without_token).encode("ascii")}
             if authenticated:
+                scope = {**scope, "state": {**scope.get("state", {}), "desktop_authenticated": True}}
                 await app(scope, receive, send)
                 return
             response = JSONResponse(
@@ -222,9 +233,17 @@ def protect_desktop_app(app, endpoint: DesktopEndpoint):
     return protected
 
 
-def desktop_app():
+def _desktop_application(*, optional: bool):
     endpoint = DesktopEndpoint(int(os.environ["DAGFLOW_HTTP_PORT"]), os.environ.pop("DAGFLOW_DESKTOP_TOKEN"))
 
     from app.main import app
 
-    return protect_desktop_app(app, endpoint)
+    return protect_desktop_app(app, endpoint, optional=optional)
+
+
+def desktop_app():
+    return _desktop_application(optional=False)
+
+
+def local_desktop_app():
+    return _desktop_application(optional=True)

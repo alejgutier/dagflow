@@ -1,3 +1,4 @@
+import { NodeSecretCheck } from "./NodeDependencyCheck";
 import { T, useTr } from "../../../../lib/i18n";
 import { FileCode2, KeyRound, RefreshCw } from "lucide-react";
 
@@ -130,7 +131,7 @@ export function CdpJobConfig({
               ? tr("Legacy API Key desde Bóveda", "Legacy API key from Vault")
               : tr("API Key desde Bóveda", "API key from Vault")}
           </label>
-          <select
+          <select data-config-field="api_key_secret_id"
             className="input mt-1"
             value={(state.config.api_key_secret_id as number | null) ?? ""}
             onChange={(event) =>
@@ -146,6 +147,7 @@ export function CdpJobConfig({
               </option>
             ))}
           </select>
+          <NodeSecretCheck id={(state.config.api_key_secret_id as number | null) ?? ""} />
           {activeSecrets.length === 0 && (
             <div className="helper">
               {tr("Guarda primero la API key de Cloudera en Bóveda.", "Save the Cloudera API key in Vault first.")}

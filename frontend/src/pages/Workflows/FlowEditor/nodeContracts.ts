@@ -85,6 +85,10 @@ const REPORT_NODES = new Set<NodeType>([
 ]);
 
 export const NODE_CONTRACTS: Partial<Record<NodeType, NodeContract>> = {
+  semantic: contract({ outputDataset: true, preview: "table" }),
+  nexo: contract({ outputDataset: true, preview: "table" }),
+  paradox: contract({ outputDataset: true, preview: "table" }),
+  mimic: contract({ outputDataset: true, preview: "table" }),
   python_project: contract({ preview: "terminal", runtimeScope: "external" }),
   python_script: contract({ inputDatasets: "single", outputDataset: true, preview: "terminal" }),
   shell_command: contract({ preview: "terminal", runtimeScope: "external" }),

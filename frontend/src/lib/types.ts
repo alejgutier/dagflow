@@ -185,6 +185,12 @@ export interface ProjectSourceStatus {
   error: string | null;
 }
 
+export type ProjectOverview = Record<number, {
+  source: Pick<ProjectSourceStatus, "prepared" | "error"> | null;
+  orchestrator: { available: boolean; step_count: number } | null;
+  error: string | null;
+}>;
+
 export interface ProjectOrchestratorParameter {
   key: string;
   value: unknown;
@@ -502,6 +508,35 @@ export interface SecretVaultSnapshot {
   status: SecretVaultStatus;
 }
 
+export type ResourceKind = "project" | "connection" | "variable" | "secret";
+
+export interface ResourceUsage {
+  scope: "node" | "schedule" | "parameter" | "connection";
+  field: string;
+  workflow_id: number | null;
+  workflow_name: string | null;
+  node_key: string | null;
+  node_name: string | null;
+  super_node_key: string | null;
+  schedule_id: number | null;
+  schedule_name: string | null;
+  version_number: number | null;
+  via_connection_id: number | null;
+  via_connection_name: string | null;
+}
+
+export interface ResourceConfiguration {
+  checks: {
+    field: string;
+    status: "ok" | "warning" | "error";
+    label: string;
+    detail: string;
+    action: string | null;
+    related_secret_id?: number | null;
+  }[];
+  usages: ResourceUsage[];
+}
+
 export interface SecretUsage {
   kind: "node";
   workflow_id: number;
@@ -655,6 +690,10 @@ export interface AtlasDesktopSession {
 }
 
 export type NodeType =
+  | "mimic"
+  | "paradox"
+  | "nexo"
+  | "semantic"
   | "python_project"
   | "python_script"
   | "shell_command"
@@ -758,6 +797,7 @@ export interface CanvasNoteIn {
 }
 
 export interface Workflow {
+  development_mode?: boolean;
   id: number;
   graph_revision?: number;
   owner_id: number | null;
@@ -772,6 +812,24 @@ export interface Workflow {
   mesh_provenance?: WorkflowMeshProvenance | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DevelopmentConsole {
+  can_manage: boolean;
+  password_access?: "setup" | "locked" | "unlocked" | "launch_required";
+  nodes: Array<{ type: NodeType; name: string; revision: number; enabled: boolean }>;
+  workflows: Array<Pick<Workflow, "id" | "name">>;
+}
+
+export interface SemanticPlan {
+  name: string;
+  version: number;
+  source: { execution_id: number; node_key: string };
+  related_source: { execution_id: number; node_key: string } | null;
+  relationship: { left_key: string; right_key: string; how: "inner" | "left" } | null;
+  rules: Array<{ column: string; equals: string | number | boolean | null }>;
+  columns: string[];
+  schema?: Record<string, string>;
 }
 
 export interface WorkflowActiveExecution {
@@ -1244,6 +1302,41 @@ export interface ScheduleCalendarEvent {
   trigger: string | null;
 }
 
+export interface ScheduleRunAttempt {
+  execution_id: number;
+  status: ExecutionStatus;
+  trigger: string;
+  logical_date: string | null;
+  started_at: string | null;
+  message: string | null;
+}
+
+export interface ScheduleOccurrence {
+  logical_date: string;
+  planned_at: string | null;
+  status: ExecutionStatus | "planned" | "unrecorded";
+  executions: ScheduleRunAttempt[];
+  issues: { code: string; message: string; trigger: string }[];
+  can_retry: boolean;
+}
+
+export interface ScheduleActivity {
+  day: string;
+  timezone: string;
+  schedule_active: boolean;
+  execution_mode: string;
+  occurrences: ScheduleOccurrence[];
+}
+
+export interface PreviousSuccessfulExecution {
+  execution_id: number;
+  same_schedule: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  nodes: Record<string, { status: ExecutionStatus; started_at: string | null; finished_at: string | null }>;
+}
+
 export interface ScheduleBackfillRequest {
   start: string;
   end: string;
@@ -1302,6 +1395,17 @@ export interface ExecutionBulkDeleteResult {
   node_executions_deleted: number;
   logs_deleted: number;
   xcoms_deleted: number;
+}
+
+export type ExecutionKind = "manual" | "manual_partial" | "single_node" | "schedule" | "system";
+
+export interface ExecutionHistory {
+  items: Execution[];
+  total: number;
+  page: number;
+  page_size: number;
+  kind_counts: Partial<Record<ExecutionKind, number>>;
+  status_counts: Partial<Record<ExecutionStatus, number>>;
 }
 
 export interface NodeExecution {
@@ -1368,6 +1472,13 @@ export interface ExecutionCanvasNode {
   decision: "true" | "false" | "approved" | "rejected" | null;
   failure: { category: string; action: string } | null;
   internal_graph?: ExecutionCanvasGraph | null;
+  sensor?: {
+    condition_type: string | null;
+    phase: string | null;
+    observed: string | null;
+    attempt: number | null;
+    next_check_at: string | null;
+  } | null;
 }
 
 export interface ExecutionCanvasGraph {
@@ -1379,6 +1490,7 @@ export interface ExecutionCanvas extends Pick<Execution,
   "id" | "workflow_id" | "status" | "created_at" | "started_at" | "finished_at" | "error_message"
 >, ExecutionCanvasGraph {
   graph_source: "execution" | "version" | "unavailable";
+  internal_scope?: { super_node_key: string; target_node_key: string } | null;
 }
 
 export interface ApprovalRequest {
@@ -1542,6 +1654,7 @@ export interface EtlPreview {
   node_key: string;
   source: string;
   execution_id: number | null;
+  transform_source?: { execution_id: number | null; revision: string };
   path: string;
   format: string;
   columns: string[];
@@ -1558,6 +1671,26 @@ export interface EtlPreview {
   profile?: EtlPreviewProfile | null;
   section?: string;
   report?: unknown;
+}
+
+export type DatasetFilterOperator = "==" | "!=" | ">" | ">=" | "<" | "<=" | "contains" | "in" | "is_null" | "is_not_null";
+export type DatasetCalculation = "add" | "subtract" | "multiply" | "divide";
+
+export type DatasetTransformRecipe =
+  | { kind: "select"; columns: string[] }
+  | { kind: "rename"; column: string; name: string }
+  | { kind: "filter"; column: string; operator: DatasetFilterOperator; value: string }
+  | { kind: "calculate"; column: string; name: string; operator: DatasetCalculation; value: number };
+
+export interface DatasetTransformResult {
+  node_type: "etl_select_columns" | "etl_rename_columns" | "etl_filter_rows" | "etl_add_column";
+  config: Record<string, unknown>;
+  input_rows: number;
+  output_rows: number;
+  columns: string[];
+  output_columns: number;
+  schema: Record<string, string>;
+  rows: Record<string, unknown>[];
 }
 
 export interface EtlPreviewProfile {
@@ -1808,6 +1941,34 @@ export interface EtlCacheInventory {
   };
   nodes: EtlCacheInventoryNode[];
   items: EtlCacheInventoryItem[];
+}
+
+export interface EtlCacheOverview {
+  root: string;
+  generated_at: string;
+  summary: EtlCacheInventory["summary"];
+  nodes: Array<Omit<EtlCacheInventoryNode, "largest_file"> & { has_cache_paths: boolean }>;
+  workflows: Array<{
+    workflow_id: number | null;
+    workflow_name: string | null;
+    total_bytes: number;
+    total_label: string;
+    file_count: number;
+    node_count: number;
+  }>;
+}
+
+export interface EtlCacheFileDeleteResult {
+  workflow_id: number;
+  dry_run: boolean;
+  deleted_files: number;
+  deleted_bytes: number;
+  deleted_label: string;
+  deleted_paths: string[];
+  rejected_paths: string[];
+  deleted_xcoms: number;
+  affected_xcoms?: number;
+  affected_node_keys?: string[];
 }
 
 export interface EtlCacheCompactLegacyResult {

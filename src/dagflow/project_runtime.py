@@ -40,7 +40,7 @@ import yaml
 from .external_python import is_packaged as is_packaged_runtime
 from .external_python import resolve as resolve_external_python
 from .harbor_runtime import ensure_harbor_python
-from .shell_runtime import batch_file_names, interpreter_command, shell_interpreter, shell_mode
+from .shell_runtime import batch_file_names, interpreter_command, native_shell_result_code, shell_interpreter, shell_mode
 
 
 PROJECT_KIND = "dagflow_project"
@@ -1208,8 +1208,11 @@ def _adapter_shell(ctx: RunContext, step: ProjectStep) -> int:
         with interpreter_command(mode, executable, command=command, batch_file=script) as (invocation, env):
             code = _run_subprocess(ctx, invocation, cwd=script.parent if script else cwd,
                                    env=env, step=step, log_command=False)
-        if code:
-            return code
+        exit_code = native_shell_result_code(mode, command, code)
+        if exit_code != code:
+            ctx.log("system", f"Robocopy terminó correctamente con código {code}.", step=step)
+        if exit_code:
+            return exit_code
     return 0
 
 
@@ -2036,7 +2039,7 @@ def _adapter_harbor(ctx: RunContext, step: ProjectStep) -> int:
         # Load Dagflow's runner as source in the external Python. Installing
         # Dagflow into that environment would reintroduce its pandas pin.
         default_command = [
-            python, "-I", "-X", "utf8", "-c",
+            python, "-u", "-I", "-X", "utf8", "-c",
             "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); "
             "runpy.run_module('dagflow.runners.harbor', run_name='__main__', alter_sys=True)",
             str(Path(__file__).resolve().parents[1]),

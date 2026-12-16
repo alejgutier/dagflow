@@ -1,8 +1,8 @@
 import { T, useTr } from "../../../../lib/i18n";
-import type { RefObject } from "react";
 import { Loader2, RefreshCw, Terminal } from "lucide-react";
 
 import { Modal } from "../../../../components/Modal";
+import { VirtualLogList } from "../../../../components/VirtualLogList";
 import { consoleLineClass, type ConsoleLine } from "../nodeObservability";
 
 export function NodeConsolePreviewModal({
@@ -19,7 +19,9 @@ export function NodeConsolePreviewModal({
   fetching,
   lines,
   outputOnly = false,
-  scrollRef,
+  hasOlderLogs,
+  loadingOlderLogs,
+  onLoadOlderLogs,
   onRefresh,
   onClose,
 }: {
@@ -36,7 +38,9 @@ export function NodeConsolePreviewModal({
   fetching: boolean;
   lines: ConsoleLine[];
   outputOnly?: boolean;
-  scrollRef: RefObject<HTMLDivElement>;
+  hasOlderLogs: boolean;
+  loadingOlderLogs: boolean;
+  onLoadOlderLogs: () => void;
   onRefresh: () => void;
   onClose: () => void;
 }) {
@@ -53,6 +57,11 @@ export function NodeConsolePreviewModal({
       bodyClassName="min-h-0 flex-1 overflow-hidden px-4 py-3"
       footer={
         <>
+          {hasOlderLogs && (
+            <button type="button" className="btn-secondary" disabled={loadingOlderLogs} onClick={onLoadOlderLogs}>
+              <T es={loadingOlderLogs ? "Cargando…" : "Cargar anteriores"} en={loadingOlderLogs ? "Loading…" : "Load earlier"} />
+            </button>
+          )}
           <button
             type="button"
             className="btn-secondary"
@@ -92,7 +101,7 @@ export function NodeConsolePreviewModal({
             <div className="font-mono text-[10px] text-slate-500">{runLabel}</div>
           </div>
         </div>
-        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto p-4 font-mono text-xs leading-6">
+        <div className="flex min-h-0 flex-1 flex-col p-4 font-mono text-xs leading-6">
           {!outputOnly && <div className="mb-4 rounded-lg border border-slate-800 bg-slate-900/70 p-3 font-sans">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -107,11 +116,12 @@ export function NodeConsolePreviewModal({
               )}
             </div>
           </div>}
-          {lines.map((line) => (
-            <div key={line.id} className={`whitespace-pre-wrap break-words ${consoleLineClass(line.tone)}`}>
-              {line.text || " "}
-            </div>
-          ))}
+          <VirtualLogList
+            rows={lines}
+            className="min-h-0 flex-1 overflow-auto"
+            empty={null}
+            render={(line) => <span className={consoleLineClass(line.tone)}>{line.text || " "}</span>}
+          />
         </div>
       </div>
     </Modal>

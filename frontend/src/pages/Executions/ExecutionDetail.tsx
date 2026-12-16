@@ -1,8 +1,12 @@
+import { useRememberOpened } from "../../hooks/useWorkspacePreferences";
 import { T, useTr } from "../../lib/i18n";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, Link, useNavigate, useLocation } from "react-router-dom";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readWorkflowReturnState } from "../../lib/executionNavigation";
+import { bogotaDayKey, BOGOTA_TIME_ZONE_LABEL } from "../../lib/bogotaTime";
+import { readScheduleExecutionReturn, scheduleActivityHref } from "../../lib/scheduleActivity";
+import { ExecutionFailureComparison } from "./ExecutionFailureComparison";
 import {
   Background,
   BackgroundVariant,
@@ -24,6 +28,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  CalendarClock,
   ChevronDown,
   ChevronUp,
   Clock3,
@@ -70,7 +75,7 @@ import { isRoutineExecutionLog } from "./executionLogVisibility";
 import { executionLogColor, executionLogSeverity } from "../../lib/executionLogSeverity";
 import { executionNodeProgressSummary } from "../Workflows/FlowEditor/executionState";
 import { useToast } from "../../components/Toast";
-import { formatDate, formatDuration, parseApiDate } from "../../lib/format";
+import { formatDate, formatDuration, formatExecutionLogicalDate, hasScheduledLogicalDate, parseApiDate } from "../../lib/format";
 import { formatNodeDurationMs } from "../../lib/nodeReuse";
 import { useLanguage } from "../../lib/i18n";
 import { isTunneledAccess, pollInterval } from "../../lib/networkProfile";
@@ -122,6 +127,32 @@ function formatXComValue(value: NodeXCom["value"]) {
   if (value === null || value === undefined) return "null";
   if (typeof value === "string") return value;
   return JSON.stringify(value);
+}
+
+function PublishedOutputs({ items, language, expanded = false }: {
+  items: NodeXCom[];
+  language: string;
+  expanded?: boolean;
+}) {
+  return (
+    <div className={`mt-2 space-y-1 overflow-y-auto ${expanded ? "max-h-72" : "max-h-44"}`}>
+      {items.map((item) => (
+        <div key={item.id} className="rounded-md border border-line bg-bg-input px-2 py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="break-all font-mono text-[11px] font-semibold text-brand-300">{item.key}</span>
+            <span className="shrink-0 text-[10px] text-ink-muted">
+              {parseApiDate(item.created_at)?.toLocaleTimeString(language === "en" ? "en-US" : "es-CO", {
+                timeZone: "America/Bogota",
+              }) ?? "—"}
+            </span>
+          </div>
+          <div className={`mt-1 break-all font-mono text-[11px] text-ink-secondary ${expanded ? "whitespace-pre-wrap" : "line-clamp-3"}`}>
+            {formatXComValue(item.value)}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function stringKeys(value: unknown): string[] {
@@ -882,6 +913,8 @@ export function ExecutionDetail() {
   const [streaming, setStreaming] = useState(false);
   const [footprintOpen, setFootprintOpen] = useState(false);
   const [outputsOpen, setOutputsOpen] = useState(false);
+  const [runOutputsOpen, setRunOutputsOpen] = useState(false);
+  const [outputNodeKey, setOutputNodeKey] = useState<string | null>(null);
   const [downloadingLogs, setDownloadingLogs] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [streamStart, setStreamStart] = useState<{ id: number; cursor: number } | null>(null);
@@ -892,6 +925,7 @@ export function ExecutionDetail() {
     refetchInterval: (query) => LIVE_EXECUTION_STATUSES.includes(query.state.data?.status as ExecutionStatus)
       ? pollInterval(streaming ? 30_000 : 2_000, streaming ? 60_000 : 5_000) : false,
   });
+  useRememberOpened("execution", initial.isError ? undefined : initial.data?.id);
   const [exec, setExec] = useState<ExecutionDetailType | null>(null);
   const [logs, setLogs] = useState<ExecutionLog[]>([]);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
@@ -936,7 +970,7 @@ export function ExecutionDetail() {
   const xcomsQuery = useQuery({
     queryKey: ["execution", execId, "xcoms"],
     queryFn: () => ExecutionsApi.xcoms(execId),
-    enabled: Boolean(execId && outputsOpen),
+    enabled: Boolean(execId && (outputsOpen || runOutputsOpen)),
     staleTime: tunneledAccess ? 60_000 : 0,
     refetchInterval: () =>
       LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
@@ -955,7 +989,7 @@ export function ExecutionDetail() {
   const datasetsQuery = useQuery({
     queryKey: ["execution", execId, "datasets"],
     queryFn: () => PlatformApi.executionDatasets(execId),
-    enabled: Boolean(execId && footprintOpen),
+    enabled: Boolean(execId && (footprintOpen || runOutputsOpen)),
     refetchInterval: () =>
       LIVE_EXECUTION_STATUSES.includes(exec?.status as ExecutionStatus)
         ? pollInterval(4_000, tunneledAccess ? 25_000 : 10_000)
@@ -999,6 +1033,7 @@ export function ExecutionDetail() {
   useEffect(() => {
     setExec(null); setLogs([]); setSelectedNodeKey(null); setLogSearch("");
     setShowOnlySelectedLogs(false); setFootprintOpen(false); setOutputsOpen(false);
+    setRunOutputsOpen(false); setOutputNodeKey(null);
     seenLogIds.current.clear();
   }, [execId]);
 
@@ -1253,6 +1288,13 @@ export function ExecutionDetail() {
         : [],
     [selectedNode, xcomsQuery.data],
   );
+  const runDatasets = datasetsQuery.data?.execution_id === execId ? datasetsQuery.data.datasets : [];
+  const outputNodeKeys = [...new Set([
+    ...(xcomsQuery.data ?? []).filter((item) => item.execution_id === execId).map((item) => item.node_key),
+    ...runDatasets.map((item) => item.node_key),
+  ])];
+  const activeOutputKey = outputNodeKey && outputNodeKeys.includes(outputNodeKey) ? outputNodeKey : outputNodeKeys[0];
+  const outputNodeName = (key: string) => orderedNodes.find((node) => node.node_key === key)?.node_name || key;
   const loadedLogs = useMemo(() => {
     const byId = new Map<number, ExecutionLog>();
     for (const page of initialLogs.data?.pages ?? []) for (const log of page.logs) byId.set(log.id, log);
@@ -1341,12 +1383,17 @@ export function ExecutionDetail() {
               : selectedNode?.node_name ?? tr("Sin nodo activo", "No active node");
   const progress = progressSummary.progressPercent;
   const runId = exec.run_id ?? `legacy__${exec.id}`;
-  const logicalDate = exec.logical_date ?? exec.created_at;
+  const logicalDate = formatExecutionLogicalDate(exec, language);
   const runConfigKeys = Object.keys(exec.run_config ?? {});
   const workflowReturn = readWorkflowReturnState(location.state, exec.workflow_id);
+  const scheduleReturn = readScheduleExecutionReturn(location.state, exec.schedule_id);
   const backPath = workflowReturn
     ? `/workflows/${exec.workflow_id}${workflowReturn.returnToWorkflow.tab === "runs" ? "?tab=runs" : ""}`
-    : "/executions";
+    : scheduleReturn ?? "/executions";
+  const occurrenceDay = exec.logical_date && hasScheduledLogicalDate(exec) ? bogotaDayKey(exec.logical_date) : "";
+  const scheduleDayLink = exec.schedule_id && occurrenceDay
+    ? scheduleActivityHref(exec.schedule_id, occurrenceDay, exec.id)
+    : null;
   const currentErrorText =
     selectedNode?.error_message ||
     exec.error_message ||
@@ -1487,7 +1534,8 @@ export function ExecutionDetail() {
           : "mb-3 inline-flex items-center gap-1 text-xs text-ink-secondary hover:text-ink-primary"}
       >
         <ArrowLeft className={workflowReturn ? "h-4 w-4" : "h-3 w-3"} />
-        {workflowReturn ? tr("Volver al flujo", "Back to workflow") : tr("Volver a Ejecuciones", "Back to Executions")}
+        {workflowReturn ? tr("Volver al flujo", "Back to workflow")
+          : scheduleReturn ? tr("Volver a la rutina", "Back to schedule") : tr("Volver a Ejecuciones", "Back to Executions")}
       </Link>
 
       <PageHeader
@@ -1505,6 +1553,9 @@ export function ExecutionDetail() {
               {streaming ? "live" : "offline"}
             </span>
             <StatusBadge status={status} />
+            <button type="button" className="btn-secondary" onClick={() => setRunOutputsOpen(true)}>
+              <Database className="h-4 w-4" /> {tr("Ver salidas", "View outputs")}
+            </button>
             <button
               className="btn-secondary"
               onClick={() => setRecoveryPolicyOpen(true)}
@@ -1560,6 +1611,51 @@ export function ExecutionDetail() {
           </div>
         }
       />
+
+      {runOutputsOpen && (
+        <Modal open onClose={() => setRunOutputsOpen(false)} widthClassName="max-w-2xl"
+          title={tr(`Salidas de la ejecución #${execId}`, `Outputs for execution #${execId}`)}>
+          <div className="space-y-3 text-sm text-ink-secondary">
+            {(xcomsQuery.isLoading || datasetsQuery.isLoading) && (
+              <p role="status">{tr("Cargando salidas…", "Loading outputs…")}</p>
+            )}
+            {(xcomsQuery.isError || datasetsQuery.isError) && (
+              <p role="alert">
+                {tr("Algunas salidas no se pudieron cargar.", "Some outputs could not be loaded.")}{" "}
+                <button type="button" className="underline" onClick={() => {
+                  if (xcomsQuery.isError) void xcomsQuery.refetch();
+                  if (datasetsQuery.isError) void datasetsQuery.refetch();
+                }}>{tr("Reintentar", "Retry")}</button>
+              </p>
+            )}
+            {outputNodeKeys.length > 0 ? (
+              <>
+                <label className="block">
+                  {tr("Nodo productor", "Producer node")}
+                  <select className="input mt-1 block w-full" value={activeOutputKey} onChange={(event) => setOutputNodeKey(event.target.value)}>
+                    {outputNodeKeys.map((key) => <option key={key} value={key}>{`${outputNodeName(key)} · ${key}`}</option>)}
+                  </select>
+                </label>
+                {runDatasets.filter((item) => item.node_key === activeOutputKey).map((item) => (
+                  <div key={item.uri} className="rounded-lg border border-line bg-bg-base p-3">
+                    <div className="break-all font-mono text-xs text-ink-primary">{item.uri}</div>
+                    <div className="mt-1 text-xs">
+                      {[item.format, item.row_count != null && tr(`${item.row_count} filas`, `${item.row_count} rows`),
+                        item.column_count != null && tr(`${item.column_count} columnas`, `${item.column_count} columns`),
+                        item.size_bytes != null && compactBytes(item.size_bytes)].filter(Boolean).join(" · ")}
+                    </div>
+                  </div>
+                ))}
+                <PublishedOutputs expanded language={language} items={(xcomsQuery.data ?? []).filter(
+                  (item) => item.execution_id === execId && item.node_key === activeOutputKey,
+                )} />
+              </>
+            ) : xcomsQuery.isSuccess && datasetsQuery.isSuccess && (
+              <p>{tr("Esta ejecución no tiene salidas publicadas.", "This execution has no published outputs.")}</p>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {pendingApprovals.map((approval) => {
         const comment = approvalComments[approval.id] ?? "";
@@ -1705,7 +1801,7 @@ export function ExecutionDetail() {
           <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
             {tr("Fecha lógica", "Logical date")}
           </div>
-          <div className="mt-1 text-sm text-ink-primary">{formatDate(logicalDate, language)}</div>
+          <div className="mt-1 text-sm text-ink-primary" title={BOGOTA_TIME_ZONE_LABEL}>{logicalDate}</div>
         </div>
         <div className="rounded-xl border border-line bg-bg-panel px-4 py-3">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
@@ -1835,6 +1931,15 @@ export function ExecutionDetail() {
 
       {exec.status === "failed" && <section className="card mb-4 border-rose-500/30 p-4" aria-label={tr("Diagnóstico del fallo", "Failure diagnosis")}>
         <h2 className="mb-2 flex items-center gap-2 font-semibold"><AlertTriangle className="h-4 w-4 text-rose-400" />{tr("Qué falló y cómo continuar", "What failed and how to continue")}</h2>
+        {scheduleDayLink && (
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <Link to={scheduleDayLink} className="btn-secondary">
+              <CalendarClock className="h-4 w-4" />
+              {workflow.data?.can_edit ? tr("Revisar y reejecutar fecha", "Review and rerun date") : tr("Ver fecha en la rutina", "View schedule date")}
+            </Link>
+            <span className="text-xs text-ink-secondary" title={BOGOTA_TIME_ZONE_LABEL}>{logicalDate}</span>
+          </div>
+        )}
         {diagnosticsQuery.isPending ? <p>{tr("Analizando la ejecución…", "Analyzing execution…")}</p> : diagnosticsQuery.isError ? <button className="btn-secondary" onClick={() => void diagnosticsQuery.refetch()}>{tr("Reintentar diagnóstico", "Retry diagnosis")}</button> : <>
           {diagnosticsQuery.data?.failures.map((failure) => <div key={failure.node_key} className="mb-2 rounded border border-line p-3">
             <div className="flex flex-wrap items-center justify-between gap-2"><strong>{failure.node_name}</strong><span className="text-xs text-rose-400">{failure.category}</span></div>
@@ -1844,6 +1949,10 @@ export function ExecutionDetail() {
           </div>)}
           {!diagnosticsQuery.data?.failures.length && <p className="text-sm">{diagnosticsQuery.data?.execution_message || tr("Revisa los logs de la ejecución.", "Review the execution logs.")}</p>}
           {!!diagnosticsQuery.data?.unexecuted_downstream.length && <p className="text-xs text-ink-secondary">{tr("Nodos posteriores sin completar (revisar dependencias): ", "Incomplete downstream nodes (check dependencies): ")}{diagnosticsQuery.data.unexecuted_downstream.map((node) => node.node_name).join(", ")}</p>}
+          {diagnosticsQuery.data && (
+            <ExecutionFailureComparison execution={exec} baseline={diagnosticsQuery.data.previous_success ?? null}
+              failedNodes={diagnosticsQuery.data.failures} />
+          )}
         </>}
       </section>}
       {logsPanel}
@@ -1995,28 +2104,7 @@ export function ExecutionDetail() {
                     {tr("Sin outputs publicados", "No published outputs")}
                   </div>
                 ) : (
-                  <div className="mt-2 max-h-44 space-y-1 overflow-y-auto">
-                    {selectedNodeXComs.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-md border border-line bg-bg-input px-2 py-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono text-[11px] font-semibold text-brand-300">
-                            {item.key}
-                          </span>
-                          <span className="text-[10px] text-ink-muted">
-                            {parseApiDate(item.created_at)?.toLocaleTimeString(language === "en" ? "en-US" : "es-CO", {
-                              timeZone: "America/Bogota",
-                            }) ?? "—"}
-                          </span>
-                        </div>
-                        <div className="mt-1 line-clamp-3 break-all font-mono text-[11px] text-ink-secondary">
-                          {formatXComValue(item.value)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <PublishedOutputs items={selectedNodeXComs} language={language} />
                 )}
               </details>
 

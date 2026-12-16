@@ -935,6 +935,7 @@ def fetch_rows_batched(
     *,
     on_batch: Callable[[list[str], list[dict[str, str]]], None],
     on_columnar_batch: Callable[[list[str], list[list[str]]], None] | None = None,
+    on_values_batch: Callable[[list[str], list[tuple[Any, ...]]], None] | None = None,
     batch_size: int = 50_000,
     max_rows: int | None = None,
     max_batch_cells: int | None = None,
@@ -947,7 +948,8 @@ def fetch_rows_batched(
     """Fetch rows incrementally and stream each batch to the caller.
 
     The row representation intentionally mirrors ``fetch_rows``: values are
-    normalized to strings for backward-compatible Query LZ caches.
+    normalized to strings for backward-compatible Query LZ caches. Callers
+    using on_values_batch receive native driver values when available.
     """
     safe_batch_size = max(1, int(batch_size or 1))
     safe_max_rows = _positive_int_or_none(max_rows)
@@ -957,6 +959,9 @@ def fetch_rows_batched(
     def _emit_fetched_rows(columns: list[str], fetched_rows: list[Any]) -> int:
         if not fetched_rows:
             return 0
+        if on_values_batch is not None:
+            on_values_batch(columns, [tuple(row) for row in fetched_rows])
+            return len(fetched_rows)
         if on_columnar_batch is not None:
             column_values = [
                 ["" if row[idx] is None else str(row[idx]) for row in fetched_rows]
@@ -1107,7 +1112,9 @@ def fetch_rows_batched(
         rows = rows[:effective_max_rows]
         stopped_by_max_rows = True
     if result.ok and rows:
-        if on_columnar_batch is not None:
+        if on_values_batch is not None:
+            on_values_batch(result.columns, [tuple(row.get(column) for column in result.columns) for row in rows])
+        elif on_columnar_batch is not None:
             on_columnar_batch(
                 result.columns,
                 [

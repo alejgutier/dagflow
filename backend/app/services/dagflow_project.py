@@ -43,6 +43,7 @@ from ..models.workflow import Workflow
 from ..schemas.workflow import CanvasNoteIn, EdgeIn, NodeIn
 from ..schemas.workflow_io import WorkflowImport, WorkflowMeta, WorkflowProjectExport, WorkflowProjectFile
 from .admin_requests import detect_mesh_changes
+from .development_nodes import DEVELOPMENT_NODES
 from .runtime_security import is_sensitive_config_key
 from . import shell_project_files, workflow_projects
 
@@ -1098,7 +1099,7 @@ def workflow_to_project_bundle(
             "name": workflow.name,
             "graph_checksum": graph_checksum,
         },
-        "node_contracts": node_contract_manifest(),
+        "node_contracts": {key: value for key, value in node_contract_manifest().items() if key not in DEVELOPMENT_NODES},
         "checksums": {
             "graph": graph_checksum,
             "manifest": _stable_checksum(manifest),

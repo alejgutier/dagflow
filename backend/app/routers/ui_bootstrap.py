@@ -269,6 +269,7 @@ def workflow_editor_bootstrap(
         db,
         workflow_id,
         owner_id=owner_scope,
+        development_owner_id=user.id if user.is_superuser else None,
         min_permission="view",
     )
     if not workflow:
@@ -363,6 +364,7 @@ def workflow_node_runtime(
     workflow = crud_workflows.get_workflow(
         db, workflow_id,
         owner_id=None if user.is_superuser else user.id, min_permission="view",
+        development_owner_id=user.id if user.is_superuser else None,
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")

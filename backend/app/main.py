@@ -27,12 +27,15 @@ from .services.audit import write_audit_log
 from .services.execution_recovery import recover_abandoned_executions
 from .services.failed_execution_recovery import recovery_coordinator
 from .services.human_approval import human_approval_coordinator
+from .services.semantic_monitor import semantic_monitor_coordinator
+from .routers import mimic, mimic_studio, nexo, paradox, semantic_context, semantic_enterprise
 from .services.api_performance import api_performance_collector
 from .routers import (
     atlas_yaml,
     cdp,
     collaboration,
     dashboard,
+    development_nodes,
     etl,
     executions,
     execution_pools,
@@ -41,6 +44,7 @@ from .routers import (
     global_variables,
     integration_connections,
     projects,
+    resource_configuration,
     schedules,
     secrets,
     settings as settings_router,
@@ -69,11 +73,13 @@ async def lifespan(app: FastAPI):
     sensor_watcher_manager.start()
     recovery_coordinator.start()
     human_approval_coordinator.start()
+    semantic_monitor_coordinator.start()
     yield
     # Graceful shutdown
     sensor_watcher_manager.shutdown()
     recovery_coordinator.shutdown()
     human_approval_coordinator.shutdown()
+    semantic_monitor_coordinator.shutdown()
     execution_queue_manager.shutdown()
     dagflow_scheduler.shutdown()
     stop_sqlite_maintenance()
@@ -163,6 +169,7 @@ app.include_router(cdp.router)
 app.include_router(collaboration.router)
 app.include_router(integration_connections.router)
 app.include_router(projects.router)
+app.include_router(resource_configuration.router)
 app.include_router(secrets.router)
 app.include_router(settings_router.router)
 app.include_router(system.router)
@@ -178,6 +185,13 @@ app.include_router(execution_platform.router)
 app.include_router(global_variables.router)
 app.include_router(streaming.router)
 app.include_router(dashboard.router)
+app.include_router(development_nodes.router)
+app.include_router(semantic_enterprise.router)
+app.include_router(semantic_context.router)
+app.include_router(mimic.router)
+app.include_router(mimic_studio.router)
+app.include_router(nexo.router)
+app.include_router(paradox.router)
 app.include_router(etl.router)
 app.include_router(ui_bootstrap.router)
 

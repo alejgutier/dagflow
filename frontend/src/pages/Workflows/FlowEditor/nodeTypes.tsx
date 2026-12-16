@@ -39,6 +39,9 @@ import {
   Mail,
   MailWarning,
   DatabaseZap,
+  Dna,
+  Orbit,
+  Network,
   GitBranch,
   GitCompareArrows,
   GitFork,
@@ -76,7 +79,7 @@ import {
   nodeShouldShowPreparing,
   progressTextColorFor,
 } from "./nodeVisualState";
-import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
+import { normalizeSensorOutputMode, TABLE_CONDITION } from "./nodeConfig/sensorLoopConfig";
 import { stableFlowVisualStatus } from "./flowRuntimeState";
 import { NodePreviewIcon } from "./nodeActionIcons";
 import { bogotaYearMonth } from "./nodeConfig/loopPeriods";
@@ -216,6 +219,10 @@ export const NODE_META: Record<NodeType, NodeMeta> = {
   python_project: { icon: Boxes, labelKey: "node.python_project", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   python_script: { icon: FileCode2, labelKey: "node.python_script", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   query_lz: { icon: DatabaseZap, labelKey: "node.query_lz", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
+  semantic: { icon: DatabaseZap, labelKey: "node.semantic", color: INTEGRATION_COLOR, darkColor: INTEGRATION_DARK },
+  nexo: { icon: Network, labelKey: "node.nexo", color: "#0369a1", darkColor: "#38bdf8" },
+  paradox: { icon: Orbit, labelKey: "node.paradox", color: "#0f766e", darkColor: "#2dd4bf" },
+  mimic: { icon: Dna, labelKey: "node.mimic", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   harbor: { icon: Ship, labelKey: "node.harbor", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   sparky: { icon: HardDriveUpload, labelKey: "node.sparky", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
   run_cdp_job: { icon: CloudCog, labelKey: "node.run_cdp_job", color: PROCESSING_COLOR, darkColor: PROCESSING_DARK },
@@ -806,6 +813,19 @@ function summarize(
   t: (key: MessageKey) => string,
 ): string {
   switch (type) {
+    case "nexo":
+      return config.nexo_plan_id
+        ? t("node.nexoPlan").replace("{id}", String(config.nexo_plan_id))
+        : t("node.configure");
+    case "paradox":
+      return config.paradox_plan_id
+        ? t("node.paradoxPlan").replace("{id}", String(config.paradox_plan_id))
+        : t("node.configure");
+    case "mimic": {
+      if (!config.mimic_plan_id) return t("node.configure");
+      const key = config.role === "primary" ? "node.mimicPrimary" : config.role === "lookup" ? "node.mimicLookup" : "node.mimicPlan";
+      return t(key).replace("{id}", String(config.mimic_plan_id));
+    }
     case "python_project":
       if (!config.project_id) return t("node.configure");
       return `${t("node.projectRef").replace("{id}", String(config.project_id))}${
@@ -925,6 +945,10 @@ function summarize(
       return (config.expression as string) || t("node.branchSummary");
     case "sensor": {
       const sensorType = (config.sensor_type as string) || "query_lz_ingestion";
+      if (sensorType === TABLE_CONDITION) {
+        const table = String(config.condition_table ?? "");
+        return table ? `Condición · ${table}` : t("node.configureImpala");
+      }
       if (sensorType === "recurrence") {
         if (String(config.recurrence_mode ?? "interval") === "once") return "Recurrencia · una vez";
         const intervalSeconds = Math.max(1, Number(config.poke_interval_seconds ?? 300) || 300);
@@ -2252,6 +2276,10 @@ function paletteNode(type: NodeType): PaletteNodeDefinition {
   return { type, labelKey: meta.labelKey, icon: meta.icon, color: meta.color };
 }
 
+export const DEVELOPMENT_PALETTE_GROUP: PaletteGroupDefinition = {
+  id: "development", labelKey: "flow.paletteGroupDevelopment", items: [paletteNode("semantic"), paletteNode("mimic"), paletteNode("paradox"), paletteNode("nexo")],
+};
+
 const PALETTE_NODE_TYPES: NodeType[] = [
   "python_project",
   "python_script",
@@ -2405,6 +2433,10 @@ export const DEFAULT_CONFIG: Record<NodeType, Record<string, unknown>> = {
   },
   loop_end: { aggregation: "summary" },
   sub_workflow: { workflow_id: null, wait_for_completion: true },
+  semantic: { concept: "", definition_version: null, development_revision: 1 },
+  nexo: { nexo_plan_id: null, development_revision: 1 },
+  paradox: { paradox_plan_id: null, development_revision: 1 },
+  mimic: { mimic_plan_id: null, development_revision: 1 },
   query_lz: {
     connection_id: null,
     sql: "",

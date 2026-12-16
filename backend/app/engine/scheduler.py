@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import logging
 import threading
+from copy import copy
 from datetime import datetime, timedelta
-from typing import Optional, Tuple
+from typing import Optional
 from uuid import uuid4
 
+from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
@@ -29,6 +32,8 @@ from ..config import settings
 from ..database import SessionLocal
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus
 from ..models.schedule import Schedule, ScheduleFrequency
+from ..schedule_timing import schedule_cron_trigger, schedule_time_parts
+from ..services.schedule_activity import record_schedule_issue
 from ..services.schedule_conditions import evaluate_schedule_condition
 from ..services.schedule_notifications import send_schedule_skip_notification
 from .backfill import BackfillRangeTooLarge, as_naive_local, schedule_occurrences
@@ -42,21 +47,23 @@ logger = logging.getLogger(__name__)
 _WEEKDAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
+SCHEDULE_JOB_PREFIX = "dagflow-schedule-"
+
+
 def _job_id(schedule_id: int) -> str:
-    return f"dagflow-schedule-{schedule_id}"
+    return f"{SCHEDULE_JOB_PREFIX}{schedule_id}"
 
 
-def _parse_hhmm(value: Optional[str]) -> Tuple[int, int]:
-    """Parse 'HH:MM' (defaults to 00:00 on bad input)."""
-    if not value:
-        return (0, 0)
-    try:
-        parts = value.split(":")
-        h = int(parts[0])
-        m = int(parts[1]) if len(parts) > 1 else 0
-        return (max(0, min(23, h)), max(0, min(59, m)))
-    except (ValueError, IndexError):
-        return (0, 0)
+class _ScheduleExecutor(ThreadPoolExecutor):
+    def submit_job(self, job, run_times):
+        # The schedule jobs coalesce to a single occurrence. Pass its exact
+        # timestamp without mutating the job held by the in-memory scheduler.
+        if job.id.startswith(SCHEDULE_JOB_PREFIX) and len(run_times) == 1:
+            queued = copy(job)
+            queued._jobstore_alias = job._jobstore_alias
+            queued.kwargs = {**job.kwargs, "scheduled_for": run_times[0]}
+            job = queued
+        return super().submit_job(job, run_times)
 
 
 def _aware_local(value: datetime, tz: ZoneInfo) -> datetime:
@@ -87,9 +94,11 @@ def _next_fire_from_now(
 ) -> Optional[datetime]:
     reference = now or datetime.now(tz)
     reference = _as_aware_local(reference, tz)
-    if strict_future:
-        reference = reference + timedelta(seconds=1)
-    return trigger.get_next_fire_time(None, reference)
+    query_time = reference + timedelta(microseconds=1) if strict_future else reference
+    next_fire = trigger.get_next_fire_time(None, query_time)
+    if strict_future and next_fire is not None and next_fire <= reference:
+        return None
+    return next_fire
 
 
 def _fallback_workflow_id(schedule: Schedule) -> int | None:
@@ -162,9 +171,9 @@ def _mesh_run_config(schedule: Schedule, run_config: dict) -> dict:
     }
 
 
-def _next_weekday(now: datetime, weekday: int, hour: int, minute: int) -> datetime:
+def _next_weekday(now: datetime, weekday: int, hour: int, minute: int, second: int) -> datetime:
     """Return the next datetime at the given weekday + time that is >= now."""
-    target = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    target = now.replace(hour=hour, minute=minute, second=second, microsecond=0)
     days_ahead = (weekday - target.weekday()) % 7
     target = target + timedelta(days=days_ahead)
     if target <= now:
@@ -174,7 +183,7 @@ def _next_weekday(now: datetime, weekday: int, hour: int, minute: int) -> dateti
 
 def build_trigger(schedule: Schedule, tz: ZoneInfo) -> Optional[BaseTrigger]:
     """Translate a Schedule row into an APScheduler trigger. None means 'cannot schedule yet'."""
-    hour, minute = _parse_hhmm(schedule.run_at_time)
+    hour, minute, second = schedule_time_parts(schedule.run_at_time)
     freq = schedule.frequency
 
     if freq == ScheduleFrequency.ONCE:
@@ -183,15 +192,15 @@ def build_trigger(schedule: Schedule, tz: ZoneInfo) -> Optional[BaseTrigger]:
         return DateTrigger(run_date=_aware_local(schedule.run_once_at, tz))
 
     if freq == ScheduleFrequency.HOURLY:
-        return CronTrigger(minute=minute, timezone=tz)
+        return CronTrigger(minute=minute, second=second, timezone=tz)
 
     if freq == ScheduleFrequency.DAILY:
-        return CronTrigger(hour=hour, minute=minute, timezone=tz)
+        return CronTrigger(hour=hour, minute=minute, second=second, timezone=tz)
 
     if freq == ScheduleFrequency.WEEKLY:
         dow = schedule.day_of_week if schedule.day_of_week is not None else 0
         return CronTrigger(
-            day_of_week=_WEEKDAY_NAMES[dow], hour=hour, minute=minute, timezone=tz
+            day_of_week=_WEEKDAY_NAMES[dow], hour=hour, minute=minute, second=second, timezone=tz
         )
 
     if freq == ScheduleFrequency.BIWEEKLY:
@@ -199,22 +208,26 @@ def build_trigger(schedule: Schedule, tz: ZoneInfo) -> Optional[BaseTrigger]:
         # at the next desired weekday + time.
         dow = schedule.day_of_week if schedule.day_of_week is not None else 0
         now = datetime.now(tz)
-        start = _next_weekday(now, dow, hour, minute)
+        start = _next_weekday(now, dow, hour, minute, second)
         return IntervalTrigger(weeks=2, start_date=start, timezone=tz)
 
     if freq == ScheduleFrequency.MONTHLY:
         dom = schedule.day_of_month if schedule.day_of_month is not None else 1
-        return CronTrigger(day=dom, hour=hour, minute=minute, timezone=tz)
+        return CronTrigger(day=dom, hour=hour, minute=minute, second=second, timezone=tz)
 
     if freq == ScheduleFrequency.CRON:
         if not schedule.cron_expression:
             return None
-        return CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+        try:
+            return schedule_cron_trigger(schedule.cron_expression, timezone=tz)
+        except ValueError:
+            logger.warning("Schedule %s has an invalid cron expression", schedule.id)
+            return None
 
     return None
 
 
-def _run_scheduled_workflow(schedule_id: int) -> None:
+def _run_scheduled_workflow(schedule_id: int, *, scheduled_for: Optional[datetime] = None) -> None:
     """Job callback. Owns its own DB session."""
     db = SessionLocal()
     tz = ZoneInfo(settings.timezone)
@@ -223,13 +236,10 @@ def _run_scheduled_workflow(schedule_id: int) -> None:
         if not schedule or not schedule.is_active:
             logger.info("Schedule %s missing or inactive, skipping run", schedule_id)
             return
-        logical_date = _now_naive_local(tz)
+        logical_date = as_naive_local(scheduled_for, tz) if scheduled_for is not None else _now_naive_local(tz)
+        run_config = {"schedule_id": schedule.id, "schedule_name": schedule.name}
         try:
             condition = evaluate_schedule_condition(db, schedule, logical_date=logical_date)
-            run_config = {
-                "schedule_id": schedule.id,
-                "schedule_name": schedule.name,
-            }
             if condition.checked:
                 run_config["schedule_condition"] = condition.to_run_config()
             if not condition.should_run:
@@ -245,6 +255,9 @@ def _run_scheduled_workflow(schedule_id: int) -> None:
                     run_config=run_config,
                     reason=condition.reason,
                     trigger="schedule",
+                )
+                record_schedule_issue(
+                    db, schedule, logical_date, trigger="schedule", code="condition", message=condition.reason,
                 )
                 schedule.last_run_at = logical_date
                 next_run_at = dagflow_scheduler.get_next_run(schedule_id)
@@ -273,6 +286,7 @@ def _run_scheduled_workflow(schedule_id: int) -> None:
             db.commit()
         except ExecutionConcurrencyError as exc:
             logger.info("Schedule %s skipped by concurrency guard: %s", schedule_id, exc)
+            record_schedule_issue(db, schedule, logical_date, trigger="schedule", code="concurrency", message=str(exc))
             schedule.last_run_at = logical_date
             next_run_at = dagflow_scheduler.get_next_run(schedule_id)
             schedule.next_run_at = _naive_local(next_run_at, tz)
@@ -392,6 +406,10 @@ def _run_schedule_catchup(schedule_id: int, tz: ZoneInfo) -> None:
                         reason=condition.reason,
                         trigger="catchup",
                     )
+                    record_schedule_issue(
+                        db, schedule, logical_date, trigger="catchup", code="condition", message=condition.reason,
+                    )
+                    db.commit()
                     continue
 
                 run_config = _mesh_run_config(schedule, run_config)
@@ -407,9 +425,13 @@ def _run_schedule_catchup(schedule_id: int, tz: ZoneInfo) -> None:
                 )
             except ExecutionConcurrencyError as exc:
                 logger.info("Catchup schedule %s skipped by concurrency guard: %s", schedule_id, exc)
+                record_schedule_issue(db, schedule, logical_date, trigger="catchup", code="concurrency", message=str(exc))
+                db.commit()
                 continue
             except ValueError as exc:
                 logger.error("Failed to catch up schedule %s: %s", schedule_id, exc)
+                record_schedule_issue(db, schedule, logical_date, trigger="catchup", code="start_error", message=str(exc))
+                db.commit()
                 return
 
         if latest_logical_date:
@@ -417,6 +439,22 @@ def _run_schedule_catchup(schedule_id: int, tz: ZoneInfo) -> None:
             db.commit()
     finally:
         db.close()
+
+
+def _record_missed_job(event: JobExecutionEvent) -> None:
+    if not event.job_id.startswith(SCHEDULE_JOB_PREFIX):
+        return
+    tz = ZoneInfo(settings.timezone)
+    with SessionLocal() as db:
+        schedule = db.get(Schedule, int(event.job_id[len(SCHEDULE_JOB_PREFIX):]))
+        if schedule is None:
+            return
+        record_schedule_issue(
+            db, schedule, as_naive_local(event.scheduled_run_time, tz),
+            trigger="schedule", code="missed",
+            message="El planificador superó el margen de arranque de esta ocurrencia.",
+        )
+        db.commit()
 
 
 class DagflowScheduler:
@@ -432,7 +470,8 @@ class DagflowScheduler:
         with self._lock:
             if self._scheduler is not None:
                 return
-            self._scheduler = BackgroundScheduler(timezone=self._tz)
+            self._scheduler = BackgroundScheduler(timezone=self._tz, executors={"default": _ScheduleExecutor()})
+            self._scheduler.add_listener(_record_missed_job, EVENT_JOB_MISSED)
             self._scheduler.start()
             logger.info("Dagflow scheduler started (timezone=%s)", settings.timezone)
         self.reload_from_db()

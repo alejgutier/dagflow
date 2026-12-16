@@ -383,6 +383,12 @@ def _add_workflow_graph_revision_if_missing(engine: Engine) -> bool:
     return True
 
 
+def _add_workflow_development_mode_if_missing(engine: Engine) -> None:
+    if not _column_exists(engine, "workflows", "development_mode"):
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE workflows ADD COLUMN development_mode {_boolean_not_null_default(engine, False)}"))
+
+
 def _add_workflow_canvas_notes_if_missing(engine: Engine) -> bool:
     if _column_exists(engine, "workflows", "canvas_notes"):
         return False
@@ -882,6 +888,17 @@ def _add_node_retry_policy_columns_if_missing(engine: Engine) -> None:
             if not _column_exists(engine, "nodes", column):
                 logger.info("Migrating: ALTER TABLE nodes ADD COLUMN %s", column)
                 conn.execute(text(f"ALTER TABLE nodes ADD COLUMN {column} {ddl}"))
+
+
+def _widen_schedule_time_for_seconds(engine: Engine) -> None:
+    if not _is_postgres(engine) or not _table_exists(engine, "schedules"):
+        return
+    for column in inspect(engine).get_columns("schedules"):
+        length = getattr(column["type"], "length", None)
+        if column["name"] == "run_at_time" and length is not None and length < 8:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE schedules ALTER COLUMN run_at_time TYPE VARCHAR(8)"))
+            break
 
 
 def _add_schedule_catchup_columns_if_missing(engine: Engine) -> None:
@@ -1432,6 +1449,7 @@ def run_migrations(engine: Engine) -> None:
     except Exception as exc:  # pragma: no cover
         logger.warning("Migration of workflow canvas notes failed: %s", exc)
     _add_workflow_graph_revision_if_missing(engine)
+    _add_workflow_development_mode_if_missing(engine)
     try:
         _add_workflow_pin_column_if_missing(engine)
     except Exception as exc:  # pragma: no cover
@@ -1455,6 +1473,7 @@ def run_migrations(engine: Engine) -> None:
     except Exception as exc:  # pragma: no cover
         logger.warning("Migration of node retry policy failed: %s", exc)
     try:
+        _widen_schedule_time_for_seconds(engine)
         _add_schedule_catchup_columns_if_missing(engine)
     except Exception as exc:  # pragma: no cover
         logger.warning("Migration of schedule catchup failed: %s", exc)

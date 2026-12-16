@@ -2,7 +2,7 @@ import type { NodeType } from "../../../../lib/types";
 import { coerceQueryLzReturnStatementIndex } from "../components/QueryLzSqlWorkbench";
 import type { NodeFormState } from "./types";
 import { SPARKY_HOSTNAMES, SPARKY_WRITE_MODES } from "./harborSparkyConfig";
-import { normalizeSensorIngestionMode, normalizeSensorOutputMode } from "./sensorLoopConfig";
+import { normalizeSensorIngestionMode, normalizeSensorOutputMode, normalizeSensorType, TABLE_CONDITION } from "./sensorLoopConfig";
 import { SENSOR_STATS_DATE_CONFIG_VERSION } from "../flowNodeConfig";
 import { normalizeNodeOrchestratorStepSnapshots } from "../../../../lib/nodeOrchestratorPlan";
 import { normalizedQueryLzTimeoutConfig } from "./queryLzTimeout";
@@ -49,9 +49,7 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
 	    return { ...cleaned, config };
 	  }
 	  if (type === "sensor") {
-    const sensorType = String(cleaned.config.sensor_type ?? "query_lz_ingestion") === "recurrence"
-      ? "recurrence"
-      : "query_lz_ingestion";
+    const sensorType = normalizeSensorType(cleaned.config.sensor_type);
     const {
       path: _legacyPath,
       url: _legacyUrl,
@@ -81,6 +79,10 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
       delete normalizedConfig.stats_date_expression;
       delete normalizedConfig.source_date_column;
       delete normalizedConfig.target_date_column;
+      delete normalizedConfig.select_missing_dates;
+    } else if (sensorType === TABLE_CONDITION) {
+      normalizedConfig.sensor_output_mode = normalizeSensorOutputMode(config);
+      delete normalizedConfig.date_selection_mode;
       delete normalizedConfig.select_missing_dates;
     } else {
       delete normalizedConfig.ingestion_mode;
