@@ -1,10 +1,10 @@
 """Explain recorded failures using the graph that actually ran, without replaying work."""
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
-from ..models.execution import NodeExecution
+from ..models.execution import Execution, ExecutionStatus, NodeExecution
 from ..models.workflow_version import WorkflowVersion
 from ..models.edge import Edge
 from .runtime_security import sanitize_log_line
@@ -36,6 +36,48 @@ def recorded_execution_graph(db: Session, execution) -> tuple[dict | None, str]:
     if version and version.workflow_id == execution.workflow_id and isinstance(version.graph_snapshot, dict):
         return version.graph_snapshot, "version"
     return None, "unavailable"
+
+
+def _previous_success(db: Session, execution, failed_keys: set[str]) -> dict | None:
+    completed_at = func.coalesce(Execution.finished_at, Execution.started_at, Execution.created_at)
+    order = [completed_at.desc(), Execution.id.desc()]
+    if execution.schedule_id is not None:
+        order.insert(0, case((Execution.schedule_id == execution.schedule_id, 0), else_=1))
+    reference = db.execute(
+        select(Execution.id, Execution.schedule_id, Execution.created_at, Execution.started_at, Execution.finished_at)
+        .where(
+            Execution.workflow_id == execution.workflow_id,
+            Execution.status == ExecutionStatus.SUCCESS,
+            Execution.id < execution.id,
+            completed_at <= (execution.started_at or execution.created_at),
+        )
+        .order_by(*order)
+        .limit(1)
+    ).first()
+    if reference is None:
+        return None
+
+    nodes = {}
+    if failed_keys:
+        rows = db.execute(
+            select(NodeExecution.node_key, NodeExecution.status, NodeExecution.started_at, NodeExecution.finished_at)
+            .where(NodeExecution.execution_id == reference.id, NodeExecution.node_key.in_(failed_keys))
+            .order_by(NodeExecution.id)
+        )
+        for node in rows:
+            nodes[node.node_key] = {
+                "status": node.status.value,
+                "started_at": node.started_at,
+                "finished_at": node.finished_at,
+            }
+    return {
+        "execution_id": reference.id,
+        "same_schedule": execution.schedule_id is not None and reference.schedule_id == execution.schedule_id,
+        "created_at": reference.created_at,
+        "started_at": reference.started_at,
+        "finished_at": reference.finished_at,
+        "nodes": nodes,
+    }
 
 
 def execution_diagnostics(db: Session, execution) -> dict:
@@ -81,4 +123,5 @@ def execution_diagnostics(db: Session, execution) -> dict:
                 affected.append({"node_key": node.node_key, "node_name": node.node_name, "status": status,
                                  "upstream_failures": causes})
     return {"failures": failures, "unexecuted_downstream": affected, "graph_source": graph_source,
-            "execution_message": sanitize_log_line(str(execution.error_message or ""))[:4000]}
+            "execution_message": sanitize_log_line(str(execution.error_message or ""))[:4000],
+            "previous_success": _previous_success(db, execution, {node.node_key for node in failed})}

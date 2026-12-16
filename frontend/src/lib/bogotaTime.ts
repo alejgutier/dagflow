@@ -46,6 +46,7 @@ export function parseBogotaDate(value: string | null | undefined): Date | null {
 export function formatBogotaDate(
   value: string | null | undefined,
   language: "es" | "en" = "es",
+  showSeconds = false,
 ): string {
   const date = parseBogotaDate(value);
   if (!date) return value || "—";
@@ -56,6 +57,7 @@ export function formatBogotaDate(
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: showSeconds ? "2-digit" : undefined,
   });
 }
 
@@ -66,13 +68,14 @@ export function bogotaDayKey(value: Date | string): string {
   return `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
 }
 
-export function bogotaTimeLabel(value: string, language: "es" | "en" = "es"): string {
+export function bogotaTimeLabel(value: string, language: "es" | "en" = "es", showSeconds = false): string {
   const date = parseBogotaDate(value);
   if (!date) return value;
   return date.toLocaleTimeString(language === "en" ? "en-US" : "es-CO", {
     timeZone: APP_TIME_ZONE,
     hour: "2-digit",
     minute: "2-digit",
+    second: showSeconds ? "2-digit" : undefined,
   });
 }
 
@@ -85,6 +88,11 @@ export function bogotaTodayCivilDate(now = new Date()): Date {
 export function civilDateTimeFromBogotaNow(now = new Date()): Date {
   const parts = partsFor(now);
   return new Date(Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second));
+}
+
+export function bogotaDateTimeInput(value: string | null | undefined): string {
+  const date = parseBogotaDate(value);
+  return date ? civilDateTimeFromBogotaNow(date).toISOString().slice(0, 19) : "";
 }
 
 export const BOGOTA_TIME_ZONE_LABEL = "UTC-5 · Bogotá";

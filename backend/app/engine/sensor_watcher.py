@@ -21,17 +21,22 @@ from ..models.integration_connection import IntegrationConnection, IntegrationPr
 from ..models.node import Node, NodeType
 from ..models.workflow import Workflow
 from ..services.schedule_conditions import dates_from_impala_table_stats, stats_expression_is_predicate
-from ..services.variable_resolver import resolve_workflow_parameters
+from ..services.variable_resolver import resolve_variables, resolve_workflow_parameters
 from .executors import (
+    ExecutionContext,
     _partition_sensor_expected_dates,
     _query_lz_ingestion_mode,
+    _query_lz_sensor_dsn,
     _run_impala_result_query,
     _sensor_date_selection_mode,
     _sensor_output_mode,
+    _sensor_route_for_condition,
     _split_sensor_expected_dates,
     _validate_impala_result_sql,
     _value_exists_in_result,
 )
+from .sensor_contract import TABLE_CONDITION, WATCHABLE_SENSOR_TYPES
+from .sensor_table_condition import check_table_condition
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +111,7 @@ def _is_root_sensor(workflow_id: int, node: Node, incoming_targets: set[str]) ->
         node.workflow_id == workflow_id
         and node.type == NodeType.SENSOR
         and _sensor_enabled(config)
-        and sensor_type in {"query_lz_ingestion", "recurrence"}
+        and sensor_type in WATCHABLE_SENSOR_TYPES
         and _sensor_recurrence_mode(config) != "once"
         and node.node_key not in incoming_targets
     )
@@ -221,7 +226,7 @@ class SensorWatcherManager:
 
     def sync_all(self) -> None:
         with SessionLocal() as db:
-            workflows = db.scalars(select(Workflow)).all()
+            workflows = db.scalars(select(Workflow).where(Workflow.development_mode.is_(False))).all()
             active_keys: set[str] = set()
             for workflow in workflows:
                 if not workflow.is_active:
@@ -244,7 +249,7 @@ class SensorWatcherManager:
         with SessionLocal() as db:
             workflow = db.get(Workflow, workflow_id)
             active_keys: set[str] = set()
-            if workflow and workflow.is_active:
+            if workflow and workflow.is_active and not workflow.development_mode:
                 _auto_resume_due_sensors(db, workflow_id)
                 incoming_targets = {
                     edge.target_node_key
@@ -386,8 +391,10 @@ class SensorWatcherManager:
                 error_message=None,
             )
             try:
-                self.poll_trigger(key, workflow_id, node_key, node_config)
+                self.poll_trigger(key, workflow_id, node_key, node_config, stop_event=stop_event)
             except Exception as exc:
+                if stop_event.is_set():
+                    return
                 self._set_state(
                     key,
                     status="error",
@@ -397,6 +404,8 @@ class SensorWatcherManager:
                 )
                 logger.warning("Sensor watcher failed for workflow %s: %s", workflow_id, exc)
             else:
+                if stop_event.is_set():
+                    return
                 self._mark_waiting(key, interval)
             stop_event.wait(interval)
 
@@ -406,14 +415,20 @@ class SensorWatcherManager:
         workflow_id: int,
         node_key: str,
         node_config: dict,
+        *,
+        stop_event: threading.Event | None = None,
     ) -> None:
         sensor_type = _sensor_type(node_config)
         if sensor_type == "recurrence":
             stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
             trigger_dates = [stamp]
             observed = f"recurrence interval={_sensor_interval_seconds(node_config, minimum=1)}s"
+        elif sensor_type == TABLE_CONDITION:
+            trigger_dates, observed = self._table_condition_trigger(workflow_id, node_config, stop_event)
         else:
             trigger_dates, observed = self._query_lz_trigger_dates(workflow_id, node_config)
+        if stop_event is not None and stop_event.is_set():
+            return
         if not trigger_dates:
             self._last_triggered_signature.pop(key, None)
             logger.debug("Sensor watcher %s waiting: %s", key, observed)
@@ -455,33 +470,61 @@ class SensorWatcherManager:
                 if _sensor_output_mode(node_config) == "both"
                 else newly_selected_dates
             )
-            selected_dates, matched_dates, missing_dates = _decode_watcher_trigger_dates(
-                node_config,
-                execution_trigger_dates,
-            )
+            run_config = {
+                "dagflow_scope": "sensor_downstream",
+                "dagflow_disable_etl_cache_reuse": True,
+                "sensor_node_key": node_key,
+                "target_node_key": node_key,
+                "sensor_output_mode": _sensor_output_mode(node_config),
+            }
+            if sensor_type != TABLE_CONDITION:
+                selected_dates, matched_dates, missing_dates = _decode_watcher_trigger_dates(
+                    node_config, execution_trigger_dates,
+                )
+                run_config.update(
+                    sensor_dates=selected_dates,
+                    selected_dates=selected_dates,
+                    date_selection_mode=date_selection_mode,
+                    matched_dates=matched_dates,
+                    missing_dates=missing_dates,
+                )
             try:
                 trigger_workflow_run(
                     db,
                     workflow_id,
                     trigger="sensor",
                     start_node_key=node_key,
-                    run_config={
-                        "dagflow_scope": "sensor_downstream",
-                        "dagflow_disable_etl_cache_reuse": True,
-                        "sensor_node_key": node_key,
-                        "target_node_key": node_key,
-                        "sensor_dates": selected_dates,
-                        "selected_dates": selected_dates,
-                        "date_selection_mode": date_selection_mode,
-                        "sensor_output_mode": _sensor_output_mode(node_config),
-                        "matched_dates": matched_dates,
-                        "missing_dates": missing_dates,
-                    },
+                    run_config=run_config,
                 )
             except ExecutionConcurrencyError as exc:
                 logger.info("Sensor watcher %s skipped by concurrency guard: %s", key, exc)
                 return
         self._last_triggered_signature[key] = signature
+
+    def _table_condition_trigger(
+        self, workflow_id: int, node_config: dict, stop_event: threading.Event | None,
+    ) -> tuple[list[str], str]:
+        with SessionLocal() as db:
+            workflow = db.get(Workflow, workflow_id)
+            if not workflow or not workflow.is_active:
+                return [], "workflow inactive"
+            parameters = workflow.parameters or {}
+            config = resolve_workflow_parameters(node_config, parameters)
+            if workflow.owner_id is not None:
+                config = resolve_variables(config, db=db, owner_id=workflow.owner_id, parameters=parameters)
+            ctx = ExecutionContext(
+                db=db, workflow_id=workflow_id, execution_id=0,
+                log=lambda _stream, _line: None, cancel_event=stop_event,
+            )
+            matched, expected_date = check_table_condition(
+                _query_lz_sensor_dsn(ctx, config), config,
+                timeout_seconds=max(1, int(config.get("query_timeout_seconds") or 60)),
+                cancel_event=stop_event,
+            )
+            route = _sensor_route_for_condition(config, matched)
+            # Start a new run when the enabled decision or its expected day changes.
+            token = f"{route}:{expected_date or ''}"
+            return ([token] if route != "none" else []), f"route={route}"
 
     def _query_lz_trigger_dates(self, workflow_id: int, node_config: dict) -> tuple[list[str], str]:
         with SessionLocal() as db:

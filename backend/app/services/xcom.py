@@ -312,12 +312,17 @@ def resolve_xcom_references(
     execution_id: int,
     workflow_id: int | None = None,
     sensor_alias_style: Literal["csv", "python_list"] = "csv",
+    node_outputs: tuple[str, dict[str, Any]] | None = None,
 ) -> Any:
     """Resolve XCom placeholders and `$sensor_key.true|false` aliases."""
     xcoms = _xcoms_by_ref(db, execution_id, workflow_id)
 
     def load(node_key: str, key: Optional[str]) -> Any:
         effective_key = key or "return_code"
+        if node_outputs is not None and node_key == node_outputs[0]:
+            if effective_key in node_outputs[1]:
+                return node_outputs[1][effective_key]
+            raise XComResolutionError(f"XCom '{node_key}.{effective_key}' was not published by the current attempt")
         ref = (node_key, effective_key)
         if ref not in xcoms:
             current_source = db.scalar(

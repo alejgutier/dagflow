@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -29,6 +29,7 @@ import {
   writeCanvasViewport,
 } from "../canvasViewport";
 import { isCanvasNoteNodeId, normalizeNoteFrameColor, type CanvasNote } from "../canvasNotes";
+import { supportsCanvasDetailRendering, useCanvasDisplayRevision } from "../useCanvasDisplayRevision";
 import type { SfNodeData } from "../flowEditorTypes";
 import { NODE_META, NODE_TYPES } from "../nodeTypes";
 import { CanvasNoteNode } from "./CanvasNoteNode";
@@ -259,9 +260,21 @@ export function CanvasFlowSurface({
   const initializationFrameRef = useRef<number | null>(null);
   const [viewportReady, setViewportReady] = useState(false);
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
+  const [panModeActive, setPanModeActive] = useState(false);
   const canvasActiveRef = useRef(false);
   const flowStore = useStoreApi();
   const viewport = useViewport();
+  const [detailRenderingSupported] = useState(supportsCanvasDetailRendering);
+  const displayRevision = useCanvasDisplayRevision(detailRenderingSupported);
+  const detailScale = detailRenderingSupported && viewport.zoom >= 1.5
+    ? Math.ceil(viewport.zoom) + (displayRevision % 2) / 8
+    : 1;
+  // Magnify the contents in layout before the viewport scales them. The
+  // inverse transform keeps the node and handle sizes in flow coordinates.
+  const detailStyle = detailScale > 1 ? {
+    "--canvas-detail-scale": detailScale,
+    "--canvas-detail-inverse": 1 / detailScale,
+  } as CSSProperties : undefined;
   const viewLevel = canvasViewLevelForZoom(viewport.zoom);
   const edgeLabelZoom = canvasEdgeLabelZoomStep(viewport.zoom);
   const smallReviewMap = executionReview && (surfaceSize.width < 620 || surfaceSize.height < 220);
@@ -448,6 +461,9 @@ export function CanvasFlowSurface({
     <div
       ref={surfaceRef}
       className="h-full w-full"
+      data-canvas-detail-rendering={detailScale > 1 || undefined}
+      data-canvas-pan-mode={panModeActive || undefined}
+      style={detailStyle}
       data-testid="canvas-navigation-surface"
       onPointerEnter={() => {
         canvasActiveRef.current = true;
@@ -504,18 +520,18 @@ export function CanvasFlowSurface({
       onDrop={onDrop}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
-      nodesDraggable={!readOnly}
-      nodesConnectable={!readOnly}
+      nodesDraggable={!readOnly && !panModeActive}
+      nodesConnectable={!readOnly && !panModeActive}
       snapToGrid
       snapGrid={[24, 24]}
       edgesFocusable={!readOnly}
       elementsSelectable={!readOnly}
       selectNodesOnDrag={false}
-      selectionOnDrag={!readOnly}
+      selectionOnDrag={!readOnly && !panModeActive}
       selectionMode={SelectionMode.Partial}
       selectionKeyCode={null}
       multiSelectionKeyCode={["Meta", "Control"]}
-      panOnDrag={[1, 2]}
+      panOnDrag={panModeActive ? [0, 1, 2] : [1, 2]}
       panOnScroll
       zoomOnScroll={false}
       zoomOnPinch
@@ -541,6 +557,8 @@ export function CanvasFlowSurface({
       <CanvasZoomControls
         canvasActiveRef={canvasActiveRef}
         surfaceRef={surfaceRef}
+        panModeActive={panModeActive}
+        onTogglePanMode={() => setPanModeActive((active) => !active)}
       />
       {showStatusSummary && nodeCount >= 6 && (
         <Panel position="top-left" className="!m-3">

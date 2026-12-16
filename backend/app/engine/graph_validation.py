@@ -27,6 +27,8 @@ from ..services.schedule_conditions import validate_stats_expression
 from ..services.xcom import referenced_xcom_node_keys
 from .execution_policy import validate_query_lz_executable_sql
 from .email_messages import email_dependency_config, enabled_email_configs
+from .sensor_contract import TABLE_CONDITION
+from .sensor_table_condition import missing_table_condition_fields
 
 GraphIssueSeverity = Literal["error", "warning"]
 
@@ -342,6 +344,10 @@ def validate_graph_payload(
 
     dataset_producer_types = {
         NodeType.QUERY_LZ.value,
+        NodeType.NEXO.value,
+        NodeType.PARADOX.value,
+        NodeType.MIMIC.value,
+        NodeType.SEMANTIC.value,
         NodeType.DATA_QUALITY_LZ.value,
         NodeType.TABLE_INGESTION_STATS.value,
         NodeType.PYTHON_SCRIPT.value,
@@ -863,6 +869,8 @@ def validate_graph_payload(
                         recurrence_seconds = 0
                     if recurrence_seconds < 1:
                         missing.append("recurrencia del sensor")
+            if sensor_type == TABLE_CONDITION:
+                missing.extend(missing_table_condition_fields(config))
             if sensor_type == "query_lz_ingestion":
                 ingestion_mode = str(
                     config.get("ingestion_mode")

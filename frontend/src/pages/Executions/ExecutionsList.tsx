@@ -1,11 +1,13 @@
+import { useListPreference, useListScroll, useListSelection } from "../../hooks/useListContext";
 import { T, useTr } from "../../lib/i18n";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router-dom";
 import { Filter, RotateCcw, Search, Trash2 } from "lucide-react";
 
 import { ExecutionsApi, WorkflowsApi } from "../../lib/api";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { ListLoadError } from "../../components/ListLoadError";
 import { PageLoading } from "../../components/PageLoading";
 import { PageHeader } from "../../components/PageHeader";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -14,15 +16,11 @@ import { friendlyErrorMessage } from "../../lib/errors";
 import { formatDate, formatDuration } from "../../lib/format";
 import { readWorkflowReturnState } from "../../lib/executionNavigation";
 import { isTunneledAccess, pollInterval } from "../../lib/networkProfile";
-import type { Execution, ExecutionStatus } from "../../lib/types";
+import { validScheduleDay } from "../../lib/scheduleActivity";
+import { positiveId } from "../../lib/workspaceNavigation";
+import type { Execution, ExecutionKind, ExecutionStatus } from "../../lib/types";
 
-type ExecutionKindFilter =
-  | "all"
-  | "manual"
-  | "manual_partial"
-  | "single_node"
-  | "schedule"
-  | "system";
+type ExecutionKindFilter = "all" | ExecutionKind;
 
 const EXECUTION_KIND_FILTERS: ExecutionKindFilter[] = [
   "all",
@@ -50,6 +48,7 @@ const TERMINAL_EXECUTION_STATUSES = new Set<ExecutionStatus>([
   "cancelled",
   "skipped",
 ]);
+const BULK_DELETE_LIMIT = 500;
 
 function executionKind(execution: Execution): ExecutionKindFilter {
   const trigger = String(execution.trigger || "").toLowerCase();
@@ -88,31 +87,53 @@ function statusFilterLabel(status: "all" | ExecutionStatus): string {
   return labels[status];
 }
 
-function countBy<T extends string>(items: Execution[], values: T[], selector: (execution: Execution) => T): Record<T, number> {
-  const counts = Object.fromEntries(values.map((value) => [value, 0])) as Record<T, number>;
-  items.forEach((item) => {
-    const key = selector(item);
-    counts[key] = (counts[key] ?? 0) + 1;
-  });
-  return counts;
-}
-
 export function ExecutionsList() {
   const tr = useTr();
   const location = useLocation();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const toast = useToast();
-  const [deleteTargets, setDeleteTargets] = useState<Execution[]>([]);
-  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
-  const [params, setParams] = useSearchParams();
-  const wfFilter = params.get("workflow_id");
-  const wfId = wfFilter ? Number(wfFilter) : undefined;
+  const [deleteTargets, setDeleteTargets] = useState<number[]>([]);
+  const [rememberedFilters, setRememberedFilters] = useListPreference("executions.filters", "");
+  const [urlParams, setParams] = useSearchParams();
+  const navigationType = useNavigationType();
+  const entryKey = useRef(location.key);
+  // A bare link back to the section resumes the filter. History entries keep their own URL.
+  const restoreFilters = navigationType !== "POP" && entryKey.current === location.key && !location.search && rememberedFilters;
+  const params = restoreFilters ? new URLSearchParams(restoreFilters) : urlParams;
+  useEffect(() => {
+    if (restoreFilters) {
+      setParams(restoreFilters, { replace: true, state: location.state });
+    } else {
+      setRememberedFilters(urlParams.toString());
+    }
+  }, [location.state, restoreFilters, setParams, setRememberedFilters, urlParams]);
+  const wfId = positiveId(params.get("workflow_id"));
+  const [selectedIds, setSelectedIds] = useListSelection(wfId ? `executions.selection.${wfId}` : "executions.selection");
   const rawKindFilter = params.get("kind") as ExecutionKindFilter | null;
   const kindFilter = rawKindFilter && EXECUTION_KIND_FILTERS.includes(rawKindFilter) ? rawKindFilter : "all";
   const rawStatusFilter = params.get("status") as ExecutionStatus | "all" | null;
   const statusFilter = rawStatusFilter && EXECUTION_STATUS_FILTERS.includes(rawStatusFilter) ? rawStatusFilter : "all";
   const search = params.get("q") ?? "";
+  const [stableSearch, setStableSearch] = useState(search);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setStableSearch(search), 220);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+  const waitingForSearch = stableSearch !== search;
+  const from = validScheduleDay(params.get("desde"));
+  const through = validScheduleDay(params.get("hasta"));
+  const invalidRange = Boolean(from && through && from > through);
+  const page = Math.min(positiveId(params.get("page")) ?? 1, 1_000_000);
+  const historyFilters = {
+    workflow_id: wfId,
+    q: stableSearch.trim() || undefined,
+    kind: kindFilter === "all" ? undefined : kindFilter,
+    status: statusFilter === "all" ? undefined : statusFilter,
+    started_from: from ?? undefined,
+    started_to: through ?? undefined,
+    page,
+  };
   const tunneledAccess = isTunneledAccess();
 
   const workflows = useQuery({
@@ -120,26 +141,30 @@ export function ExecutionsList() {
     queryFn: WorkflowsApi.list,
     staleTime: tunneledAccess ? 2 * 60_000 : 20_000,
   });
-  const wfsById = Object.fromEntries((workflows.data ?? []).map((w) => [w.id, w]));
+  const wfsById = useMemo(() => Object.fromEntries((workflows.data ?? []).map((w) => [w.id, w])), [workflows.data]);
 
   const executions = useQuery({
-    queryKey: ["executions", wfId],
-    queryFn: () => ExecutionsApi.list(wfId, 200),
-    refetchInterval: tunneledAccess ? false : pollInterval(4_000, 30_000),
+    queryKey: ["execution-history", historyFilters],
+    queryFn: ({ signal }) => ExecutionsApi.history(historyFilters, signal),
+    enabled: !invalidRange && !waitingForSearch,
+    placeholderData: undefined,
+    refetchInterval: ({ state }) => {
+      if (tunneledAccess) return false;
+      const active = state.data?.items.some(({ status }) => !TERMINAL_EXECUTION_STATUSES.has(status));
+      if (active) return pollInterval(4_000, 30_000);
+      if (page !== 1 || stableSearch.trim() || from || through) return false;
+      return pollInterval(15_000, 30_000);
+    },
     staleTime: tunneledAccess ? 2 * 60_000 : 5_000,
   });
   const removeExecutions = useMutation({
-    mutationFn: (targets: Execution[]) => ExecutionsApi.removeMany(targets.map((execution) => execution.id)),
-    onSuccess: (result, deleted) => {
+    mutationFn: ExecutionsApi.removeMany,
+    onSuccess: (result) => {
       const deletedIds = new Set(result.deleted_ids);
-      qc.setQueryData<Execution[]>(["executions", wfId], (current) =>
-        (current ?? []).filter((execution) => !deletedIds.has(execution.id)),
-      );
-      const workflowIds = new Set(deleted.map((execution) => execution.workflow_id));
-      workflowIds.forEach((workflowId) => {
-        qc.invalidateQueries({ queryKey: ["workflow-executions", workflowId] });
-        qc.invalidateQueries({ queryKey: ["workflow-sensor-outputs", workflowId] });
-      });
+      void qc.invalidateQueries({ queryKey: ["workflow-executions"] });
+      void qc.invalidateQueries({ queryKey: ["workflow-sensor-outputs"] });
+      void qc.invalidateQueries({ queryKey: ["execution-history"] });
+      void qc.invalidateQueries({ queryKey: ["executions"] });
       qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
       qc.invalidateQueries({ queryKey: ["recent-executions"] });
       setSelectedIds((current) => new Set([...current].filter((id) => !deletedIds.has(id))));
@@ -158,100 +183,63 @@ export function ExecutionsList() {
       );
     },
   });
-  const initialLoading = executions.isLoading && !executions.data;
-  const allExecutions = executions.data ?? [];
-  const kindCounts = useMemo(
-    () => countBy(allExecutions, EXECUTION_KIND_FILTERS, (execution) => executionKind(execution)),
-    [allExecutions],
-  );
-  const statusCounts = useMemo(
-    () => countBy(allExecutions, EXECUTION_STATUS_FILTERS, (execution) => execution.status),
-    [allExecutions],
-  );
-  const visibleExecutions = useMemo(
-    () =>
-      allExecutions.filter((execution) => {
-        const workflowName = wfsById[execution.workflow_id]?.name ?? `flujo ${execution.workflow_id}`;
-        const searchable = [
-          String(execution.id),
-          execution.run_id ?? "",
-          execution.trigger ?? "",
-          workflowName,
-          executionKindLabel(executionKind(execution)),
-        ].join(" ").toLowerCase();
-        const matchesSearch = !search.trim() || searchable.includes(search.trim().toLowerCase());
-        const matchesKind = kindFilter === "all" || executionKind(execution) === kindFilter;
-        const matchesStatus = statusFilter === "all" || execution.status === statusFilter;
-        return matchesSearch && matchesKind && matchesStatus;
-      }),
-    [allExecutions, kindFilter, search, statusFilter, wfsById],
-  );
-  const selectableVisibleExecutions = useMemo(
-    () =>
-      visibleExecutions.filter(
-        (execution) =>
-          TERMINAL_EXECUTION_STATUSES.has(execution.status) &&
-          Boolean(wfsById[execution.workflow_id]?.can_edit),
-      ),
-    [visibleExecutions, wfsById],
+  const history = executions.data;
+  const initialLoading = !invalidRange && (waitingForSearch || executions.isLoading);
+  useListScroll("executions", !initialLoading && Boolean(history));
+  const visibleExecutions = history?.items ?? [];
+  const selectableVisibleExecutions = visibleExecutions.filter(
+    (execution) => TERMINAL_EXECUTION_STATUSES.has(execution.status) && wfsById[execution.workflow_id]?.can_edit,
   );
   const allSelectableVisibleSelected =
     selectableVisibleExecutions.length > 0 &&
     selectableVisibleExecutions.every((execution) => selectedIds.has(execution.id));
+  const selectedCount = selectedIds.size;
+  const selectedOutsidePage = selectedCount - selectableVisibleExecutions.filter(({ id }) => selectedIds.has(id)).length;
 
   useEffect(() => {
-    const terminalIds = new Set(
-      allExecutions
-        .filter((execution) => TERMINAL_EXECUTION_STATUSES.has(execution.status))
-        .map((execution) => execution.id),
+    if (!history || !workflows.data) return;
+    const unavailable = history.items.filter((execution) =>
+      !TERMINAL_EXECUTION_STATUSES.has(execution.status) || !wfsById[execution.workflow_id]?.can_edit,
     );
     setSelectedIds((current) => {
-      const next = new Set([...current].filter((id) => terminalIds.has(id)));
-      return next.size === current.size ? current : next;
-    });
-  }, [allExecutions]);
-
-  const toggleVisibleSelection = () => {
-    setSelectedIds((current) => {
+      if (!unavailable.some(({ id }) => current.has(id))) return current;
       const next = new Set(current);
-      if (allSelectableVisibleSelected) {
-        selectableVisibleExecutions.forEach((execution) => next.delete(execution.id));
-      } else {
-        selectableVisibleExecutions.forEach((execution) => next.add(execution.id));
-      }
+      unavailable.forEach(({ id }) => next.delete(id));
       return next;
     });
+  }, [history, setSelectedIds, wfsById, workflows.data]);
+
+  const updateSelection = (ids: number[], select: boolean) => {
+    const next = new Set(selectedIds);
+    ids.forEach((id) => { if (select) next.add(id); else next.delete(id); });
+    if (next.size > BULK_DELETE_LIMIT) {
+      toast.info(tr(`Puedes seleccionar hasta ${BULK_DELETE_LIMIT} ejecuciones.`, `You can select up to ${BULK_DELETE_LIMIT} runs.`));
+      return;
+    }
+    setSelectedIds(next);
+  };
+  const toggleVisibleSelection = () => updateSelection(selectableVisibleExecutions.map(({ id }) => id), !allSelectableVisibleSelected);
+
+  const updateFilters = (filter: string, value: string) => {
+    const next = new URLSearchParams(params);
+    if (value) next.set(filter, value);
+    else next.delete(filter);
+    next.delete("page");
+    setParams(next, { replace: filter === "q", state: location.state });
   };
 
-  const selectedExecutions = useMemo(
-    () => allExecutions.filter((execution) => selectedIds.has(execution.id)),
-    [allExecutions, selectedIds],
-  );
-
-  const updateFilters = (next: { workflowId?: string; kind?: ExecutionKindFilter; status?: "all" | ExecutionStatus; q?: string }) => {
-    const current = new URLSearchParams(params);
-    if ("workflowId" in next) {
-      if (next.workflowId) current.set("workflow_id", next.workflowId);
-      else current.delete("workflow_id");
-    }
-    if ("kind" in next) {
-      if (next.kind && next.kind !== "all") current.set("kind", next.kind);
-      else current.delete("kind");
-    }
-    if ("status" in next) {
-      if (next.status && next.status !== "all") current.set("status", next.status);
-      else current.delete("status");
-    }
-    if ("q" in next) {
-      const query = next.q?.trim() ?? "";
-      if (query) current.set("q", query);
-      else current.delete("q");
-    }
-    setParams(current);
+  const changePage = (nextPage: number) => {
+    const next = new URLSearchParams(params);
+    if (nextPage === 1) next.delete("page");
+    else next.set("page", String(nextPage));
+    const scrollRoot = document.querySelector<HTMLElement>("[data-dagflow-scroll-root]");
+    if (scrollRoot) scrollRoot.scrollTop = 0;
+    setParams(next, { state: location.state });
   };
 
-  const resetFilters = () => setParams(new URLSearchParams());
-  const hasActiveFilters = Boolean(wfId || kindFilter !== "all" || statusFilter !== "all" || search.trim());
+  const resetFilters = () => setParams(new URLSearchParams(), { state: location.state });
+  const hasActiveFilters = Boolean(wfId || kindFilter !== "all" || statusFilter !== "all" || search.trim() || from || through);
+  const totalBeforeFilters = Object.values(history?.status_counts ?? {}).reduce((sum, count) => sum + count, 0);
 
   return (
     <>
@@ -270,7 +258,7 @@ export function ExecutionsList() {
             <select
               className="input h-9 min-w-[210px]"
               value={wfId ?? ""}
-              onChange={(e) => updateFilters({ workflowId: e.target.value })}
+              onChange={(e) => updateFilters("workflow_id", e.target.value)}
             >
               <option value=""><T es={"Todos los flujos"} en={"All flows"} /></option>
               {(workflows.data ?? []).map((w) => (
@@ -284,7 +272,8 @@ export function ExecutionsList() {
               <input
                 className="input h-9 pl-9"
                 value={search}
-                onChange={(event) => updateFilters({ q: event.target.value })}
+                maxLength={255}
+                onChange={(event) => updateFilters("q", event.target.value)}
                 placeholder={tr("Buscar por flujo, run id, trigger o #", "Search by workflow, run ID, trigger, or #")}
               />
             </div>
@@ -299,15 +288,27 @@ export function ExecutionsList() {
             <T es={"Limpiar"} en={"Clear"} />
           </button>
         </div>
+        <div className="mt-3 flex flex-wrap items-end gap-3">
+          <label className="text-xs text-ink-secondary">
+            {tr("Desde (Bogotá)", "From (Bogotá)")}
+            <input type="date" className="input mt-1 block" value={from ?? ""}
+              onChange={(event) => updateFilters("desde", event.target.value)} />
+          </label>
+          <label className="text-xs text-ink-secondary">
+            {tr("Hasta (Bogotá)", "To (Bogotá)")}
+            <input type="date" className="input mt-1 block" value={through ?? ""}
+              onChange={(event) => updateFilters("hasta", event.target.value)} />
+          </label>
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           {EXECUTION_KIND_FILTERS.map((kind) => {
             const active = kindFilter === kind;
-            const count = kind === "all" ? allExecutions.length : kindCounts[kind] ?? 0;
+            const count = kind === "all" ? totalBeforeFilters : history?.kind_counts[kind] ?? 0;
             return (
               <button
                 key={kind}
                 type="button"
-                onClick={() => updateFilters({ kind })}
+                onClick={() => updateFilters("kind", kind === "all" ? "" : kind)}
                 className={
                   "inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-semibold transition " +
                   (active
@@ -317,7 +318,7 @@ export function ExecutionsList() {
               >
                 {executionKindLabel(kind)}
                 <span className={"rounded-full px-1.5 py-0.5 font-mono text-[10px] " + (active ? "bg-white/18 text-white" : "bg-bg-hover text-ink-muted")}>
-                  {count}
+                  {history && !waitingForSearch && !invalidRange ? count : "—"}
                 </span>
               </button>
             );
@@ -326,12 +327,12 @@ export function ExecutionsList() {
         <div className="mt-2 flex flex-wrap gap-2">
           {EXECUTION_STATUS_FILTERS.map((status) => {
             const active = statusFilter === status;
-            const count = status === "all" ? allExecutions.length : statusCounts[status] ?? 0;
+            const count = status === "all" ? totalBeforeFilters : history?.status_counts[status] ?? 0;
             return (
               <button
                 key={status}
                 type="button"
-                onClick={() => updateFilters({ status })}
+                onClick={() => updateFilters("status", status === "all" ? "" : status)}
                 className={
                   "inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-semibold transition " +
                   (active
@@ -342,7 +343,7 @@ export function ExecutionsList() {
                 {status !== "all" && <StatusBadge status={status} />}
                 {status === "all" ? statusFilterLabel(status) : null}
                 <span className={"rounded-full px-1.5 py-0.5 font-mono text-[10px] " + (active ? "bg-bg-base/18" : "bg-bg-hover text-ink-muted")}>
-                  {count}
+                  {history && !waitingForSearch && !invalidRange ? count : "—"}
                 </span>
               </button>
             );
@@ -350,21 +351,32 @@ export function ExecutionsList() {
         </div>
       </section>
 
-      {initialLoading ? (
+      {executions.isError && !invalidRange && !waitingForSearch && (
+        <ListLoadError message={friendlyErrorMessage(executions.error, tr("No se pudo cargar el historial.", "The history could not be loaded."))}
+          onRetry={() => void executions.refetch()} retrying={executions.isFetching} />
+      )}
+      {invalidRange ? (
+        <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">
+          {tr("La fecha final debe ser igual o posterior a la inicial.", "The end date must be on or after the start date.")}
+        </p>
+      ) : initialLoading ? (
         <PageLoading
           variant="table"
           title={tr("Cargando ejecuciones", "Loading runs")}
           description={tr("Consultando historial de runs y estados recientes.", "Consulting run history and recent statuses.")}
         />
-      ) : (
+      ) : history && (
         <div className="card overflow-hidden">
-          {selectedIds.size > 0 && (
+          {selectedCount > 0 && (
             <div
               className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-brand-500/5 px-4 py-3"
               data-testid="execution-bulk-actions"
             >
               <div className="text-sm font-semibold text-ink-primary">
-                {selectedIds.size} {selectedIds.size === 1 ? tr("ejecución seleccionada", "selected run") : "ejecuciones seleccionadas"}
+                {selectedCount} {selectedCount === 1 ? tr("ejecución seleccionada", "selected run") : tr("ejecuciones seleccionadas", "selected runs")}
+                {selectedOutsidePage > 0 && <span className="ml-2 text-xs font-normal text-ink-secondary">
+                  {tr(`${selectedOutsidePage} fuera de esta página`, `${selectedOutsidePage} outside this page`)}
+                </span>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -384,8 +396,7 @@ export function ExecutionsList() {
                 <button
                   type="button"
                   className="btn-danger h-9"
-                  onClick={() => setDeleteTargets(selectedExecutions)}
-                  disabled={selectedExecutions.length === 0}
+                  onClick={() => setDeleteTargets([...selectedIds])}
                 >
                   <Trash2 className="h-4 w-4" />
                   <T es={"Eliminar seleccionadas"} en={"Delete selected"} />
@@ -409,7 +420,7 @@ export function ExecutionsList() {
                 <th className="table-th"><T es={"Flujo"} en={"Workflow"} /></th>
                 <th className="table-th"><T es={"Estado"} en={"Status"} /></th>
                 <th className="table-th"><T es={"Disparo"} en={"Shot"} /></th>
-                <th className="table-th"><T es={"Inicio"} en={"Start"} /></th>
+                <th className="table-th"><T es={"Inicio (Bogotá)"} en={"Start (Bogotá)"} /></th>
                 <th className="table-th"><T es={"Duración"} en={"Duration"} /></th>
                 <th className="table-th text-right"><T es={"Acciones"} en={"Actions"} /></th>
               </tr>
@@ -434,12 +445,7 @@ export function ExecutionsList() {
                       checked={selectedIds.has(e.id)}
                       onChange={(event) => {
                         event.stopPropagation();
-                        setSelectedIds((current) => {
-                          const next = new Set(current);
-                          if (event.target.checked) next.add(e.id);
-                          else next.delete(e.id);
-                          return next;
-                        });
+                        updateSelection([e.id], event.target.checked);
                       }}
                       onClick={(event) => event.stopPropagation()}
                     />
@@ -485,7 +491,7 @@ export function ExecutionsList() {
                       aria-label={tr(`Eliminar ejecución #${e.id}`, `Delete run #${e.id}`)}
                       onClick={(event) => {
                         event.stopPropagation();
-                        setDeleteTargets([e]);
+                        setDeleteTargets([e.id]);
                       }}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -503,6 +509,20 @@ export function ExecutionsList() {
               )}
             </tbody>
           </table>
+          {history.total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-sm">
+              <span className="text-ink-secondary">
+                {(history.page - 1) * history.page_size + 1}–{Math.min(history.page * history.page_size, history.total)}
+                {" "}{tr("de", "of")}{" "}{history.total} {tr("ejecuciones", "runs")}
+              </span>
+              <div className="flex gap-2">
+                <button type="button" className="btn-secondary" disabled={history.page <= 1}
+                  onClick={() => changePage(history.page - 1)}>{tr("Anterior", "Previous")}</button>
+                <button type="button" className="btn-secondary" disabled={history.page * history.page_size >= history.total}
+                  onClick={() => changePage(history.page + 1)}>{tr("Siguiente", "Next")}</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
       <ConfirmDialog
@@ -510,7 +530,7 @@ export function ExecutionsList() {
         title={deleteTargets.length === 1 ? tr("Eliminar ejecución", "Delete run") : tr(`Eliminar ${deleteTargets.length} ejecuciones`, `Delete ${deleteTargets.length} executions`)}
         description={
           deleteTargets.length === 1
-            ? tr(`Se eliminará permanentemente la ejecución #${deleteTargets[0].id}, incluidos sus logs y valores publicados. Esta acción no se puede deshacer.`, `Run #${deleteTargets[0].id}, including its logs and published values, will be permanently deleted. This action cannot be undone.`)
+            ? tr(`Se eliminará permanentemente la ejecución #${deleteTargets[0]}, incluidos sus logs y valores publicados. Esta acción no se puede deshacer.`, `Run #${deleteTargets[0]}, including its logs and published values, will be permanently deleted. This action cannot be undone.`)
             : deleteTargets.length > 1
               ? tr(`Se eliminarán permanentemente ${deleteTargets.length} ejecuciones seleccionadas, incluidos sus logs y valores publicados. Si alguna no puede eliminarse, Dagflow conservará toda la selección.`, `${deleteTargets.length} selected runs will be permanently deleted, including their logs and published values. If any cannot be removed, Dagflow will retain the entire selection.`)
             : ""

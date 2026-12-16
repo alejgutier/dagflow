@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from uuid import uuid4
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -8,6 +9,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ..auth import get_current_user
+from ..services.development_nodes import require_production_workflow
 from ..crud import schedules as crud_schedules
 from ..crud import workflows as crud_workflows
 from ..database import get_db
@@ -25,6 +27,11 @@ from ..services.local_resource_policy import (
     assert_schedule_server_execution_allowed,
     can_use_server_local_resources,
 )
+from ..services.runtime_locks import acquire_runtime_lock, release_runtime_lock
+from ..services.schedule_activity import day_occurrences
+from ..services.schedule_conditions import evaluate_schedule_condition
+from ..services.runtime_security import sanitize_log_line
+from ..services.workflow_parameters import logical_date_parameter_overrides
 from ..models.execution import Execution
 from ..models.workflow import Workflow
 from ..models.workflow_permission import WorkflowPermission
@@ -36,6 +43,8 @@ from ..schemas.schedule import (
     ScheduleBackfillResponse,
     ScheduleCalendarEvent,
     ScheduleCreate,
+    ScheduleDayRead,
+    ScheduleOccurrenceRetryRequest,
     ScheduleRead,
     ScheduleUpdate,
 )
@@ -149,7 +158,7 @@ def calendar_events(
         previous = None
         current = trigger.get_next_fire_time(previous, window_start)
         count = 0
-        while current and current <= end_tz and count < 80:
+        while current and window_start <= current <= end_tz and count < 80:
             events.append(
                 ScheduleCalendarEvent(
                     id=f"planned-{schedule.id}-{current.isoformat()}",
@@ -228,6 +237,7 @@ def create_schedule(
     )
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     _validate_condition_config_access(
         db,
         user_id=user.id,
@@ -444,6 +454,99 @@ def delete_schedule(
     dagflow_scheduler.remove_schedule(schedule_id)
     crud_schedules.delete_schedule(db, schedule)
     return None
+
+
+@router.get("/{schedule_id}/activity", response_model=ScheduleDayRead)
+def schedule_activity(
+    schedule_id: int,
+    day: date,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    schedule = crud_schedules.get_schedule(db, schedule_id, owner_id=user.id)
+    if not schedule:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    if not 2 <= day.year <= 9998:
+        raise HTTPException(status_code=400, detail="Invalid schedule date")
+    can_edit = crud_workflows.get_workflow(
+        db, schedule.workflow_id, owner_id=user.id, min_permission="edit",
+    ) is not None
+    tz = ZoneInfo(settings.timezone)
+    now = datetime.now(tz).replace(tzinfo=None)
+    return ScheduleDayRead(
+        day=day, timezone=settings.timezone, schedule_active=schedule.is_active,
+        execution_mode=schedule.execution_mode or "local",
+        occurrences=day_occurrences(db, schedule, day, tz, can_edit=can_edit, now=now),
+    )
+
+
+@router.post("/{schedule_id}/occurrence-runs", response_model=ExecutionRead, status_code=202)
+def retry_schedule_occurrence(
+    schedule_id: int,
+    payload: ScheduleOccurrenceRetryRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    schedule = crud_schedules.get_schedule(db, schedule_id, owner_id=user.id)
+    workflow = None if not schedule else crud_workflows.get_workflow(
+        db, schedule.workflow_id, owner_id=user.id, min_permission="edit",
+    )
+    if not schedule or not workflow:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    if _is_mesh(schedule.execution_mode):
+        raise HTTPException(status_code=409, detail="La fecha se reejecuta en el entorno de malla.")
+    assert_schedule_server_execution_allowed(
+        db, workflow, schedule.condition_config, user, request,
+        action="reejecutar una fecha de calendarización en el servidor Dagflow",
+    )
+    tz = ZoneInfo(settings.timezone)
+    if not 2 <= payload.logical_date.year <= 9998:
+        raise HTTPException(status_code=400, detail="Invalid schedule date")
+    logical = as_naive_local(payload.logical_date, tz)
+    lock_key = f"schedule_occurrence:{schedule_id}:{logical.isoformat(timespec='seconds')}"
+    lock_owner = uuid4().hex
+    acquired, reservation = acquire_runtime_lock(
+        db, lock_key=lock_key, owner_type="schedule_occurrence", node_key=lock_owner,
+        execution_id=None, ttl_seconds=300,
+    )
+    if not acquired:
+        raise HTTPException(status_code=409, detail="Ya se está procesando una reejecución de esta fecha.")
+    if reservation is not None:
+        db.expunge(reservation)
+    try:
+        now = datetime.now(tz).replace(tzinfo=None)
+        slots = day_occurrences(db, schedule, logical.date(), tz, can_edit=True, now=now)
+        occurrence = next((slot for slot in slots if as_naive_local(slot.logical_date, tz) == logical), None)
+        if occurrence is None:
+            raise HTTPException(status_code=409, detail="La fecha ya no corresponde a esta calendarización.")
+        latest = occurrence.executions[-1] if occurrence.executions else None
+        if not occurrence.can_retry or (latest.execution_id if latest else None) != payload.expected_latest_execution_id:
+            raise HTTPException(status_code=409, detail="El estado cambió. Actualiza el historial antes de reejecutar.")
+        date_parameters = logical_date_parameter_overrides(workflow.parameters, today=logical.date())
+        condition = evaluate_schedule_condition(
+            db, schedule, logical_date=logical,
+            resolved_parameters={**(workflow.parameters or {}), **date_parameters},
+        )
+        if not condition.should_run:
+            raise HTTPException(status_code=409, detail=sanitize_log_line(condition.reason)[:1000])
+        return trigger_workflow_run(
+            db, schedule.workflow_id, trigger="schedule_retry", schedule_id=schedule.id, logical_date=logical,
+            run_config={
+                "schedule_id": schedule.id, "schedule_name": schedule.name,
+                "dagflow_parameters": date_parameters,
+                **({"schedule_condition": condition.to_run_config()} if condition.checked else {}),
+                **({"retry_of_execution_id": latest.execution_id} if latest else {}),
+            },
+            server_local_resources_allowed=can_use_server_local_resources(user, request),
+        )
+    except ExecutionConcurrencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        db.rollback()
+        release_runtime_lock(db, lock_key=lock_key, execution_id=None, node_key=lock_owner)
 
 
 @router.post("/{schedule_id}/run-now", response_model=ExecutionRead, status_code=202)

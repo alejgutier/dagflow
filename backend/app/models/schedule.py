@@ -5,7 +5,7 @@ import enum
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import String, Enum, ForeignKey, Boolean, DateTime, Integer, JSON
+from sqlalchemy import String, Enum, ForeignKey, Boolean, DateTime, Integer, JSON, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..database import Base
@@ -43,8 +43,8 @@ class Schedule(Base):
         Enum(ScheduleFrequency), nullable=False
     )
 
-    # Time of day for non-hourly frequencies, format "HH:MM"
-    run_at_time: Mapped[Optional[str]] = mapped_column(String(5), nullable=True, default="00:00")
+    # Local wall-clock time, HH:MM[:SS]. Hourly schedules use minute and second.
+    run_at_time: Mapped[Optional[str]] = mapped_column(String(8), nullable=True, default="00:00")
 
     # WEEKLY/BIWEEKLY -> 0=Mon ... 6=Sun
     day_of_week: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -78,3 +78,16 @@ class Schedule(Base):
     )
 
     workflow: Mapped["Workflow"] = relationship(back_populates="schedules")  # type: ignore[name-defined]
+
+class ScheduleIssue(Base):
+    """A scheduler outcome for which no workflow execution was created."""
+
+    __tablename__ = "schedule_issues"
+    __table_args__ = (Index("ix_schedule_issues_schedule_date", "schedule_id", "logical_date"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    schedule_id: Mapped[int] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"), nullable=False)
+    logical_date: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    trigger: Mapped[str] = mapped_column(String(32), nullable=False)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    message: Mapped[str] = mapped_column(String(1000), nullable=False)

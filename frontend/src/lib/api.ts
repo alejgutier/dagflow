@@ -27,14 +27,23 @@ import type {
   Execution,
   ExecutionBulkDeleteResult,
   ExecutionDetail,
+  ExecutionHistory,
+  ExecutionKind,
+  ExecutionStatus,
   ExactRecoveryPlan,
   ExecutionRecovery,
   RecoveryCreateResponse,
   WorkflowRecoveryPolicy,
   ExecutionLog,
   EtlCacheCompactLegacyResult,
+  EtlCacheFileDeleteResult,
   EtlRuntimeState,
   EtlCacheInventory,
+  EtlCacheOverview,
+  DevelopmentConsole,
+  SemanticPlan,
+  DatasetTransformRecipe,
+  DatasetTransformResult,
   EtlSchema,
   EtlPreview,
   EnterpriseReadiness,
@@ -55,6 +64,7 @@ import type {
   ProjectPrepareResult,
   PythonPackageInstallResult,
   PythonPackageListResult,
+  ProjectOverview,
   ProjectSourceStatus,
   ProjectOrchestrator,
   ProjectOrchestratorFile,
@@ -71,6 +81,8 @@ import type {
   QueryLzTablePartitionsResult,
   Schedule,
   ScheduleBackfillRequest,
+  ScheduleActivity,
+  PreviousSuccessfulExecution,
   ScheduleBackfillResponse,
   ScheduleCalendarEvent,
   MyRequestsSummary,
@@ -78,6 +90,8 @@ import type {
   SecretVaultSnapshot,
   SecretVaultStatus,
   SecretUsage,
+  ResourceConfiguration,
+  ResourceKind,
   CdpCmlJob,
   CdpCmlProjectFile,
   CdpCmlProject,
@@ -187,6 +201,7 @@ export function readWorkflowEditorBootstrapSnapshot(
     if (
       !cached.data ||
       cached.data.contract !== "dagflow.workflow_editor_bootstrap.v1" ||
+      cached.data.workflow?.development_mode ||
       Number(cached.data.workflow?.id) !== workflowId ||
       !cached.storedAt ||
       ageMs > (containsLiveExecution
@@ -203,7 +218,7 @@ export function readWorkflowEditorBootstrapSnapshot(
 }
 
 function writeWorkflowEditorBootstrapSnapshot(data: WorkflowEditorBootstrap) {
-  if (typeof window === "undefined" || !Number.isFinite(data.workflow?.id)) return;
+  if (typeof window === "undefined" || !Number.isFinite(data.workflow?.id) || data.workflow.development_mode) return;
   try {
     const current = readWorkflowEditorBootstrapSnapshot(data.workflow.id);
     const currentGeneratedAt = Date.parse(current?.generated_at ?? "");
@@ -724,6 +739,13 @@ function secretMutationCommitted<T>(result: T): T {
   publishSecretChange();
   return result;
 }
+export const ResourceConfigurationApi = {
+  inspect: (kind: ResourceKind, id: number, signal?: AbortSignal) =>
+    apiGet<ResourceConfiguration>(`/resource-configuration/${kind}/${id}`, { signal }, 0),
+  usage: (kind: ResourceKind, id: number, signal?: AbortSignal) =>
+    apiGet<ResourceConfiguration>(`/resource-configuration/${kind}/${id}`, { params: { usage_only: true }, signal }, 0),
+};
+
 export const SecretsApi = {
   list: () => apiGet<Secret[]>("/secrets"),
   vault: () => apiGet<SecretVaultSnapshot>("/secrets/vault", undefined, SHORT_GET_CACHE_MS),
@@ -833,6 +855,7 @@ function joinLocalPath(directory: string, filename: string) {
 
 export const ProjectsApi = {
   list: () => apiGet<Project[]>("/projects"),
+  overview: () => apiGet<ProjectOverview>("/projects/overview", undefined, 0),
   get: (id: number) => apiGet<Project>(`/projects/${id}`),
   browseDirectories: (path?: string | null) =>
     api
@@ -1389,6 +1412,23 @@ export const WorkflowsApi = {
     apiGet<WorkflowSensorSummary>(`/workflows/${id}/sensors`, { signal }, LIVE_GET_CACHE_MS),
   sensorOutputs: (id: number, signal?: AbortSignal) =>
     apiGet<WorkflowSensorOutput[]>(`/workflows/${id}/sensor-outputs`, { signal }, LIVE_GET_CACHE_MS),
+  testSensorCondition: (payload: {
+    workflow_id?: number;
+    connection_id: number;
+    condition_table: string;
+    condition_column: string;
+    condition_value: string;
+    condition_date_column: string;
+    condition_date: string;
+    query_timeout_seconds: number;
+  }) =>
+    api
+      .post<{ matched: boolean; evaluated_date: string | null }>(
+        "/workflows/sensors/test-condition",
+        payload,
+        { timeout: Math.max(API_TIMEOUT_MS, (payload.query_timeout_seconds + 15) * 1000) },
+      )
+      .then((r) => r.data),
   sensorSummaries: (signal?: AbortSignal) =>
     apiGet<WorkflowSensorSummary[]>(
       "/workflows/sensors/summary",
@@ -1497,6 +1537,23 @@ export const VariablesApi = {
 };
 
 // ---------- Settings ----------
+export const DEVELOPMENT_CONSOLE_KEY = ["development-nodes"] as const;
+
+export const DevelopmentNodesApi = {
+  console: () => apiGet<DevelopmentConsole>("/development-nodes", undefined, 0),
+  enter: (password: string, setup: boolean) => api.post("/development-nodes/session", { password, setup }),
+  leave: () => api.delete("/development-nodes/session"),
+  toggle: (type: string, revision: number, enabled: boolean) =>
+    api.put(`/development-nodes/access/${type}`, { revision, enabled }).then((response) => response.data),
+  createWorkflow: (name: string) =>
+    api.post<Workflow>("/development-nodes/workflows", { name }).then((response) => response.data),
+  definitions: () => apiGet<SemanticPlan[]>("/development-nodes/semantic/definitions", undefined, 0),
+  addDefinition: (definition: unknown) =>
+    api.post<SemanticPlan>("/development-nodes/semantic/definitions", definition).then((response) => response.data),
+  resolve: (concept: string, version?: number) =>
+    apiGet<SemanticPlan>("/development-nodes/semantic/resolve", { params: { concept, version } }, 0),
+};
+
 export const SettingsApi = {
   me: () => apiGet<DagflowSettingsResponse>("/settings/me", undefined, SHORT_GET_CACHE_MS),
   update: (settings: Partial<DagflowSettings>) =>
@@ -1570,6 +1627,12 @@ export const SchedulesApi = {
     api
       .post<ScheduleBackfillResponse>(`/schedules/${id}/backfill`, data)
       .then((r) => r.data),
+  activity: (id: number, day: string, signal?: AbortSignal) =>
+    apiGet<ScheduleActivity>(`/schedules/${id}/activity`, { params: { day }, signal }, 0),
+  retryOccurrence: (id: number, logicalDate: string, expectedLatestExecutionId: number | null) =>
+    api.post<Execution>(`/schedules/${id}/occurrence-runs`, {
+      logical_date: logicalDate, expected_latest_execution_id: expectedLatestExecutionId,
+    }).then((response) => response.data),
   calendar: (params: { start: string; end: string }) =>
     apiGet<ScheduleCalendarEvent[]>("/schedules/calendar", { params }, SHORT_GET_CACHE_MS),
 };
@@ -1599,6 +1662,15 @@ async function getAllExecutionLogs(
 }
 
 export const ExecutionsApi = {
+  history: (params: {
+    workflow_id?: number;
+    q?: string;
+    kind?: ExecutionKind;
+    status?: ExecutionStatus;
+    started_from?: string;
+    started_to?: string;
+    page?: number;
+  }, signal?: AbortSignal) => apiGet<ExecutionHistory>("/executions/history", { params: { ...params, compact: true }, signal }, 0),
   list: (workflowId?: number, limit = 100, signal?: AbortSignal) =>
     apiGet<Execution[]>(
       "/executions",
@@ -1636,12 +1708,12 @@ export const ExecutionsApi = {
   diagnostics: (id: number) => apiGet<{
     failures: { node_key: string; node_name: string; category: string; message: string; action: string }[];
     unexecuted_downstream: { node_key: string; node_name: string; status: string; upstream_failures: string[] }[];
-    graph_source: string; execution_message: string;
+    graph_source: string; execution_message: string; previous_success?: PreviousSuccessfulExecution | null;
   }>(`/executions/${id}/diagnostics`, {}, 0),
-  xcoms: (id: number, nodeKey?: string) =>
+  xcoms: (id: number, nodeKey?: string, options?: { limit?: number; signal?: AbortSignal }) =>
     apiGet<NodeXCom[]>(
       `/executions/${id}/xcoms`,
-      { params: nodeKey ? { node_key: nodeKey } : undefined },
+      { params: { node_key: nodeKey, limit: options?.limit }, signal: options?.signal },
       LIVE_GET_CACHE_MS,
     ),
   cancel: (id: number) =>
@@ -1691,6 +1763,14 @@ export const ExecutionsApi = {
 
 // ---------- ETL ----------
 export const EtlApi = {
+  previewTransform: (data: {
+    workflow_id: number;
+    node_key: string;
+    execution_id: number | null;
+    revision: string;
+    recipe: DatasetTransformRecipe;
+  }, signal?: AbortSignal) =>
+    api.post<DatasetTransformResult>("/etl/transform-preview", data, { signal }).then((response) => response.data),
   preview: (data: {
     workflow_id: number;
     node_key: string;
@@ -1776,8 +1856,8 @@ export const EtlApi = {
     apiGet<EtlRuntimeState>("/etl/state", { params: { workflow_id: workflowId } }, LIVE_GET_CACHE_MS),
   cacheInventory: (workflowId: number) =>
     apiGet<EtlCacheInventory>("/etl/cache/inventory", { params: { workflow_id: workflowId } }, LIVE_GET_CACHE_MS),
-  cacheInventoryAll: () =>
-    apiGet<EtlCacheInventory>("/etl/cache/inventory/all", undefined, LIVE_GET_CACHE_MS),
+  cacheOverview: () =>
+    apiGet<EtlCacheOverview>("/etl/cache/inventory/all", { params: { overview: true } }, LIVE_GET_CACHE_MS),
   revealCachePath: (path: string) =>
     api
       .post<{ path: string; directory: string; opened: boolean }>("/etl/cache/reveal", { path })
@@ -1789,22 +1869,14 @@ export const EtlApi = {
   deleteCacheFiles: (
     workflowId: number,
     paths: string[],
-    options?: { delete_xcom_rows?: boolean; dry_run?: boolean },
+    options?: { delete_xcom_rows?: boolean; dry_run?: boolean; node_key?: string },
   ) =>
     api
-      .delete<{
-        workflow_id: number;
-        dry_run: boolean;
-        deleted_files: number;
-        deleted_bytes: number;
-        deleted_label: string;
-        deleted_paths: string[];
-        rejected_paths: string[];
-        deleted_xcoms: number;
-      }>("/etl/cache/files", {
+      .delete<EtlCacheFileDeleteResult>("/etl/cache/files", {
         data: {
           workflow_id: workflowId,
           paths,
+          node_key: options?.node_key,
           delete_xcom_rows: options?.delete_xcom_rows ?? true,
           dry_run: options?.dry_run ?? false,
         },
@@ -1865,8 +1937,8 @@ export const UiBootstrapApi = {
 // ---------- System Operations ----------
 export const SystemApi = {
   info: () => apiGet<SystemInfo>("/system/info", undefined, SHORT_GET_CACHE_MS),
-  diagnostics: () =>
-    apiGet<SystemDiagnostics>("/system/diagnostics", undefined, SHORT_GET_CACHE_MS),
+  diagnostics: (options?: { fresh?: boolean; signal?: AbortSignal }) =>
+    apiGet<SystemDiagnostics>("/system/diagnostics", { signal: options?.signal }, options?.fresh ? 0 : SHORT_GET_CACHE_MS),
   downloadSupportBundle: () =>
     api.get<Blob>("/system/support-bundle", { responseType: "blob", timeout: 60_000 }).then((r) => r.data),
   enterpriseReadiness: () =>

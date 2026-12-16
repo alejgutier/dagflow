@@ -21,10 +21,12 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import { ResumeWorkspace } from "../components/ResumeWorkspace";
 import { StatusBadge } from "../components/StatusBadge";
 import { PageLoading } from "../components/PageLoading";
 import { DashboardApi } from "../lib/api";
 import { describeFrequency, formatDate, formatDuration } from "../lib/format";
+import { formatBogotaDate } from "../lib/bogotaTime";
 import { useLanguage } from "../lib/i18n";
 import { isTunneledAccess, pollInterval } from "../lib/networkProfile";
 import { EXECUTION_STATUS_ORDER, visualStatusHex } from "../lib/status";
@@ -413,6 +415,8 @@ export function Dashboard() {
         </div>
       </div>
 
+      <ResumeWorkspace />
+
       <section
         className="relative overflow-hidden rounded-2xl border border-line p-5 shadow-card"
         style={{
@@ -546,7 +550,7 @@ export function Dashboard() {
                     </span>
                   </div>
                   <div className="mt-2 text-xs text-ink-secondary">
-                    {tr("Próxima", "Next")}: <span className="font-medium text-ink-primary">{formatDate(schedule.next_run_at, language)}</span>
+                    {tr("Próxima", "Next")}: <span className="font-medium text-ink-primary">{formatBogotaDate(schedule.next_run_at, language)}</span>
                   </div>
                 </Link>
               ))}

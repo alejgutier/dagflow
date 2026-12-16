@@ -1,0 +1,34 @@
+{
+  "k": 5,
+  "cases": [
+    {
+      "question": "Predecir agotamiento en cada punto a 30 días",
+      "objective": "Agotamiento",
+      "entity": "punto",
+      "horizon_days": 30,
+      "expected": ["z3", "v5"],
+      "forbidden": ["x4", "y9"]
+    },
+    {
+      "question": "Estimar quiebre de inventario por sucursal a 30 días",
+      "objective": "Agotamiento",
+      "horizon_days": 30,
+      "expected": ["z3", "v5"],
+      "forbidden": ["x4"]
+    },
+    {
+      "question": "Predecir agotamiento a 30 días sin usar surtido",
+      "objective": "Agotamiento",
+      "expected": ["z3"],
+      "forbidden": ["v5", "x4"]
+    },
+    {
+      "question": "Predecir fatiga de materiales a 30 días",
+      "abstain": true
+    },
+    {
+      "question": "Predecir agotamiento o cancelación a 30 días",
+      "abstain": true
+    }
+  ]
+}

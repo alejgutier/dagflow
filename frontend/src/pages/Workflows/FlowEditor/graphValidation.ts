@@ -7,7 +7,7 @@ import {
 } from "../../../lib/corporateEmail";
 import type { EdgeIn, NodeType } from "../../../lib/types";
 import { isEtlNodeType, nodeProducesDataset } from "./nodeContracts";
-import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
+import { normalizeSensorOutputMode, normalizeSensorType, sensorUsesExpectedDate, TABLE_CONDITION } from "./nodeConfig/sensorLoopConfig";
 import { unsafeEmailAttachmentExtension } from "./nodeConfig/email";
 import { enabledEmailConfigs } from "./nodeConfig/emailMessages";
 import { monthlyLoopPreview, usesMonthlyRange } from "./nodeConfig/loopPeriods";
@@ -906,7 +906,7 @@ export function validateFlowGraph({
       }
     }
     if (data.type === "sensor") {
-      const sensorType = String(config.sensor_type ?? "query_lz_ingestion") === "recurrence" ? "recurrence" : "query_lz_ingestion";
+      const sensorType = normalizeSensorType(config.sensor_type);
       const missing = [];
       if (sensorType === "recurrence") {
         const recurrenceMode = String(config.recurrence_mode ?? "interval") === "once" ? "once" : "interval";
@@ -915,6 +915,16 @@ export function validateFlowGraph({
           if (!Number.isFinite(recurrenceSeconds) || recurrenceSeconds < 1) {
             missing.push("recurrencia del sensor");
           }
+        }
+      }
+      if (sensorType === TABLE_CONDITION) {
+        if (isBlank(config.connection_id)) missing.push("conexión Impala ODBC");
+        if (isBlank(config.condition_table)) missing.push("tabla");
+        if (isBlank(config.condition_column)) missing.push("columna del campo");
+        if (isBlank(config.condition_value)) missing.push("valor esperado");
+        if (sensorUsesExpectedDate(config)) {
+          if (isBlank(config.condition_date_column)) missing.push("columna de fecha");
+          if (isBlank(config.condition_date)) missing.push("fecha esperada");
         }
       }
       if (sensorType === "query_lz_ingestion") {

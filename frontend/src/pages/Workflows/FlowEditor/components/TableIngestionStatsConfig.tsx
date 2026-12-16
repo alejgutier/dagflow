@@ -1,3 +1,4 @@
+import { NodeConnectionCheck } from "./NodeDependencyCheck";
 import { DatabaseZap, Plus, X } from "lucide-react";
 
 import type { IntegrationConnection } from "../../../../lib/types";
@@ -66,10 +67,11 @@ export function TableIngestionStatsConfig({
 
       <div>
         <label className="label">{tr("Conexión Impala ODBC", "Impala ODBC connection")}</label>
-        <select className="input mt-1" value={String(config.connection_id ?? "")} onChange={(event) => setCfg("connection_id", Number(event.target.value) || null)}>
+        <select data-config-field="connection_id" className="input mt-1" value={String(config.connection_id ?? "")} onChange={(event) => setCfg("connection_id", Number(event.target.value) || null)}>
           <option value="">{tr("Selecciona una conexión", "Select a connection")}</option>
           {impalaConnections.map((connection) => <option key={connection.id} value={connection.id}>{connection.name}</option>)}
         </select>
+        <NodeConnectionCheck id={config.connection_id} />
       </div>
 
       <div>

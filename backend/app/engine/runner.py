@@ -21,6 +21,7 @@ small composite event helper.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import threading
@@ -146,6 +147,7 @@ _MAX_ALLOWED_CONCURRENT_NODES = 64
 _WORKFLOW_NODE_LOCK_TTL_SECONDS = 24 * 60 * 60
 _DISPATCH_CONFIG_KEY = "_dagflow_dispatch"
 _EXECUTION_GRAPH_SNAPSHOT_KEY = "_dagflow_execution_graph_snapshot"
+logger = logging.getLogger(__name__)
 _RESUME_HUMAN_APPROVAL_KEY = "dagflow_resume_human_approval"
 _CANCEL_REQUESTED_KEY = "_dagflow_cancel_requested"
 _MAX_LOG_LINE_LENGTH = 20000
@@ -236,10 +238,21 @@ def _write_execution_log_safe(
     attempts: int = 3,
 ) -> None:
     """Persist a log line without poisoning the caller's SQLAlchemy session."""
-    normalized_stream = _normalize_log_stream(stream)
-    normalized_lines = _normalized_log_chunks(
-        sanitize_log_line(_normalize_log_line(line))
-    )
+    _write_execution_logs_safe(execution_id, node_key=node_key, lines=[(stream, line)], attempts=attempts)
+
+
+def _write_execution_logs_safe(
+    execution_id: int,
+    *,
+    node_key: Optional[str],
+    lines: Sequence[tuple[str, Any]],
+    attempts: int = 3,
+) -> None:
+    normalized_lines = [
+        (_normalize_log_stream(stream), chunk)
+        for stream, line in lines
+        for chunk in _normalized_log_chunks(sanitize_log_line(_normalize_log_line(line)))
+    ]
     for attempt in range(max(1, attempts)):
         log_db = SessionLocal()
         try:
@@ -248,10 +261,10 @@ def _write_execution_log_safe(
                     ExecutionLog(
                         execution_id=execution_id,
                         node_key=node_key,
-                        stream=normalized_stream,
+                        stream=stream,
                         line=normalized_line,
                     )
-                    for normalized_line in normalized_lines
+                    for stream, normalized_line in normalized_lines
                 ]
             )
             log_db.commit()
@@ -1346,7 +1359,7 @@ def _load_workflow_runtime_info(db: Session, workflow_id: int) -> Any | None:
     row = db.execute(
         text(
             """
-            SELECT id, owner_id, name, is_active, parameters
+            SELECT id, owner_id, name, is_active, parameters, development_mode
             FROM workflows
             WHERE id = :workflow_id
             """
@@ -1360,6 +1373,7 @@ def _load_workflow_runtime_info(db: Session, workflow_id: int) -> Any | None:
         owner_id=row.get("owner_id"),
         name=str(row.get("name") or f"Workflow #{workflow_id}"),
         is_active=bool(row.get("is_active")),
+        development_mode=bool(row.get("development_mode")),
         parameters=_json_object_from_db(row.get("parameters")),
     )
 
@@ -3597,11 +3611,20 @@ def trigger_workflow_run(
     defer_embedded_dispatch: bool = False,
     super_node_key: Optional[str] = None,
     internal_target_node_key: Optional[str] = None,
+    development_actor_id: Optional[int] = None,
 ) -> Execution:
     """Create an Execution and dispatch it asynchronously. Returns the row immediately."""
     workflow_info = _load_workflow_runtime_info(db, workflow_id)
     if not workflow_info:
         raise ValueError(f"Workflow id={workflow_id} not found")
+
+    from ..services.development_nodes import active_development_nodes, development_graph_error
+
+    if workflow_info.development_mode and (
+        development_actor_id is None or development_actor_id != workflow_info.owner_id
+        or schedule_id is not None or not active_development_nodes(db, development_actor_id)
+    ):
+        raise ValueError("Ejecuta el flujo de prueba desde tu consola con su nodo de desarrollo habilitado.")
 
     if not workflow_info.is_active:
         raise ValueError(f"Workflow '{workflow_info.name}' is paused (is_active=False)")
@@ -3665,6 +3688,9 @@ def trigger_workflow_run(
     if workflow_version:
         graph_run_config["workflow_version_id"] = workflow_version.id
     preflight_nodes, preflight_edges, _ = _load_execution_graph(db, workflow_info, graph_run_config)
+    development_error = development_graph_error(db, workflow_info, preflight_nodes)
+    if development_error:
+        raise ValueError(development_error)
     if internal_run:
         preflight_nodes, preflight_edges, node_keys = _internal_node_run_graph(
             preflight_nodes, preflight_edges, super_node_key, internal_target_node_key,
@@ -3676,6 +3702,7 @@ def trigger_workflow_run(
         owner_id=workflow_info.owner_id,
         name=workflow_info.name,
         is_active=workflow_info.is_active,
+        development_mode=workflow_info.development_mode,
         parameters=_workflow_parameters_for_run_config(db, workflow_info, graph_run_config),
         nodes=preflight_nodes,
         edges=preflight_edges,
@@ -3797,6 +3824,7 @@ def trigger_workflow_run(
     except RuntimeLockConflict as exc:
         raise ExecutionConcurrencyError(str(exc)) from exc
     except Exception:
+        db.rollback()
         release_workflow_node_locks(
             db,
             workflow_id=workflow_id,
@@ -3950,6 +3978,7 @@ def retry_execution(
     execution_id: int,
     *,
     server_local_resources_allowed: bool = True,
+    development_actor_id: Optional[int] = None,
 ) -> Execution:
     """Create a new Execution that re-runs the same workflow."""
     original = db.get(Execution, execution_id)
@@ -3962,6 +3991,7 @@ def retry_execution(
         logical_date=original.logical_date,
         run_config={**(original.run_config or {}), "retry_of_execution_id": execution_id},
         server_local_resources_allowed=server_local_resources_allowed,
+        development_actor_id=development_actor_id,
     )
 
 
@@ -4277,6 +4307,19 @@ def _execute_node_in_worker(
                 line=line,
             )
 
+        def log_batch(lines: list[tuple[str, str]]) -> None:
+            plain_lines: list[tuple[str, str]] = []
+            for stream, line in lines:
+                if stream == "stdout" and parse_xcom_stdout_line(line):
+                    if plain_lines:
+                        _write_execution_logs_safe(execution_id, node_key=node.node_key, lines=plain_lines)
+                        plain_lines.clear()
+                    log(stream, line)
+                else:
+                    plain_lines.append((stream, line))
+            if plain_lines:
+                _write_execution_logs_safe(execution_id, node_key=node.node_key, lines=plain_lines)
+
         resuming_super_node = node.type == NodeType.SUPER_NODE and ne.status == ExecutionStatus.PAUSED
         transition_node_execution(
             ne,
@@ -4319,6 +4362,7 @@ def _execute_node_in_worker(
             email_outcome=email_outcome,
             node_invocation_scope=node_invocation_scope,
             resuming_super_node=resuming_super_node,
+            log_batch=log_batch if node.type == NodeType.HARBOR else None,
         )
 
         # ``NodeExecution.attempt`` is a durable, monotonic revision across
@@ -4466,35 +4510,35 @@ def _execute_node_in_worker(
             transition_node_execution(ne, ExecutionStatus.SUCCESS)
             ne.progress_percent = 100
             final_status = ExecutionStatus.SUCCESS
-            log("system", f"[dagflow] <<< node '{node.name}' OK (rc={return_code})")
+            terminal_log = ("system", f"[dagflow] <<< node '{node.name}' OK (rc={return_code})")
         elif sensor_disabled:
             transition_node_execution(ne, ExecutionStatus.SKIPPED)
             ne.progress_percent = 0
             ne.error_message = "Sensor paused: watcher is disabled for this node."
             final_status = ExecutionStatus.SKIPPED
-            log("system", f"[dagflow] <<< node '{node.name}' PAUSED")
+            terminal_log = ("system", f"[dagflow] <<< node '{node.name}' PAUSED")
         elif sensor_waiting:
             transition_node_execution(ne, ExecutionStatus.SKIPPED)
             ne.progress_percent = 0
             if captured_xcom.get("next_poke_at"):
                 ne.error_message = "Sensor waiting: condition not met. Background watcher will retry."
-                log("system", f"[dagflow] <<< node '{node.name}' WAITING (condition not met)")
+                terminal_log = ("system", f"[dagflow] <<< node '{node.name}' WAITING (condition not met)")
             else:
                 ne.error_message = "Sensor completed: FALSE output selected."
-                log("system", f"[dagflow] <<< node '{node.name}' FALSE")
+                terminal_log = ("system", f"[dagflow] <<< node '{node.name}' FALSE")
             final_status = ExecutionStatus.SKIPPED
         elif sensor_no_output:
             transition_node_execution(ne, ExecutionStatus.SKIPPED)
             ne.progress_percent = 0
             ne.error_message = "Sensor completed: no enabled output had dates."
             final_status = ExecutionStatus.SKIPPED
-            log("system", f"[dagflow] <<< node '{node.name}' NO OUTPUT")
+            terminal_log = ("system", f"[dagflow] <<< node '{node.name}' NO OUTPUT")
         elif cancel_event.is_set() or cancelled_return_code:
             transition_node_execution(ne, ExecutionStatus.CANCELLED, allow_same=True)
             final_status = ExecutionStatus.CANCELLED
             ne.return_code = CANCELLED_RETURN_CODE
             ne.error_message = ne.error_message or "Node execution was cancelled."
-            log("system", f"[dagflow] <<< node '{node.name}' CANCELLED")
+            terminal_log = ("system", f"[dagflow] <<< node '{node.name}' CANCELLED")
         else:
             transition_node_execution(ne, ExecutionStatus.FAILED)
             ne.progress_percent = max(int(ne.progress_percent or 0), 5)
@@ -4517,9 +4561,9 @@ def _execute_node_in_worker(
                 ne.error_message = last_error
             if branch_false:
                 ne.error_message = None
-                log("system", f"[dagflow] <<< branch '{node.name}' FALSE (rc=1)")
+                terminal_log = ("system", f"[dagflow] <<< branch '{node.name}' FALSE (rc=1)")
             else:
-                log("stderr", f"[dagflow] <<< node '{node.name}' FAILED (rc={return_code})")
+                terminal_log = ("stderr", f"[dagflow] <<< node '{node.name}' FAILED (rc={return_code})")
 
         outputs = dict(captured_xcom)
         if return_code is not None:
@@ -4557,6 +4601,7 @@ def _execute_node_in_worker(
         # The logger owns a separate session. Commit XComs and dataset metadata
         # first so SQLite does not wait on this session's own write lock.
         db.commit()
+        log(*terminal_log)
         if dataset_log:
             log("system", dataset_log)
         if resource_metrics:
@@ -5756,18 +5801,18 @@ def _run_execution(
             "[dagflow] Failure triggers deferred while exact automatic recovery is pending."
         )
     else:
-        _dispatch_workflow_triggers(db, workflow, execution.status, sys_log)
+        _dispatch_workflow_triggers(db, workflow, execution, sys_log)
 
 
 def _dispatch_workflow_triggers(
     db: Session,
     workflow: Any,
-    status: ExecutionStatus,
+    execution: Execution,
     sys_log,
 ) -> None:
-    if status == ExecutionStatus.SUCCESS:
+    if execution.status == ExecutionStatus.SUCCESS:
         matching_statuses = {WorkflowTriggerStatus.SUCCESS, WorkflowTriggerStatus.ALWAYS}
-    elif status == ExecutionStatus.FAILED:
+    elif execution.status == ExecutionStatus.FAILED:
         matching_statuses = {WorkflowTriggerStatus.FAILURE, WorkflowTriggerStatus.ALWAYS}
     else:
         matching_statuses = {WorkflowTriggerStatus.ALWAYS}

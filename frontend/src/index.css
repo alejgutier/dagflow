@@ -2728,6 +2728,23 @@
 /*  React Flow overrides — theme-aware                                        */
 /* ────────────────────────────────────────────────────────────────────────── */
 
+/* Keep the viewport transform itself available for React Flow's hit testing,
+   measurements and selection. Only the drawing layers use the layout scale. */
+[data-canvas-detail-rendering] .react-flow__viewport > :is(
+  .react-flow__nodes,
+  .react-flow__edges,
+  .react-flow__edgelabel-renderer
+) {
+  zoom: var(--canvas-detail-scale);
+  transform: scale(var(--canvas-detail-inverse));
+  transform-origin: 0 0;
+}
+
+/* Let hand-mode drags reach the pane even over notes, handles and edges. */
+[data-canvas-pan-mode] :is(.react-flow__viewport, .react-flow__nodesselection) * {
+  pointer-events: none !important;
+}
+
 .react-flow__background {
   background: transparent;
   opacity: 0.78;
@@ -3037,6 +3054,10 @@
   background: rgb(var(--color-accent) / 0.12);
   color: rgb(var(--ink-primary));
   outline: none;
+}
+.canvas-zoom-button[aria-pressed="true"] {
+  background: rgb(var(--color-accent) / 0.16);
+  color: rgb(var(--color-accent));
 }
 .canvas-zoom-button:active,
 .canvas-zoom-percentage:active {

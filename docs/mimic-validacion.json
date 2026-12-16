@@ -1,0 +1,25 @@
+{
+  "synthetic": true,
+  "excel_csv": {
+    "matched": 3,
+    "missing": 0,
+    "extra": 0,
+    "exact": true
+  },
+  "sqlite": {
+    "exact": 20,
+    "input_rows": 90291
+  },
+  "parquet_numpy": {
+    "matched": 12,
+    "missing": 0,
+    "extra": 0,
+    "exact": true,
+    "input_rows": 60000000,
+    "output_rows": 12,
+    "batches": 300,
+    "max_batch_bytes": 3600000,
+    "ms": 2107.1
+  },
+  "total_ms": 3947.33
+}

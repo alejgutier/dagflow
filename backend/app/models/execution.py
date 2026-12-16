@@ -138,6 +138,23 @@ class NodeExecution(Base):
     execution: Mapped["Execution"] = relationship(back_populates="node_executions")
 
 
+class PublishedOutputTable(Base):
+    __tablename__ = "published_output_tables"
+    __table_args__ = (UniqueConstraint("execution_id", "source_key", name="uq_published_output_source"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    execution_id: Mapped[int] = mapped_column(ForeignKey("executions.id", ondelete="CASCADE"), index=True)
+    node_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    connection_id: Mapped[int] = mapped_column(nullable=False)
+    table_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    cutoff: Mapped[str] = mapped_column(String(10), nullable=False)
+    cutoff_column: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    parquet_path: Mapped[str] = mapped_column(String, nullable=False)
+    row_count: Mapped[int] = mapped_column(nullable=False)
+    columns: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
 class NodeXCom(Base):
     __tablename__ = "node_xcoms"
     __table_args__ = (

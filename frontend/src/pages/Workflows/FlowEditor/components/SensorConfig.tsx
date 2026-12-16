@@ -1,3 +1,5 @@
+import { NodeConnectionCheck } from "./NodeDependencyCheck";
+import { useMutation } from "@tanstack/react-query";
 import { useState, type Dispatch, type SetStateAction } from "react";
 import {
   CalendarCheck2,
@@ -7,16 +9,19 @@ import {
   Clock,
   Copy,
   Database,
+  FlaskConical,
   GitBranch,
   ListOrdered,
+  Loader2,
   Repeat2,
 } from "lucide-react";
 
 import type { IntegrationConnection } from "../../../../lib/types";
+import { WorkflowsApi } from "../../../../lib/api";
+import { friendlyErrorMessage } from "../../../../lib/errors";
 import type { NodeFormState } from "../nodeConfig/types";
 import { durationSummary } from "../nodeConfig/etlConfig";
-import { SENSOR_INTERVAL_UNITS } from "../nodeConfig/sensorLoopConfig";
-import { normalizeSensorOutputMode, type SensorOutputMode } from "../nodeConfig/sensorLoopConfig";
+import { SENSOR_INTERVAL_UNITS, TABLE_CONDITION, normalizeSensorOutputMode, sensorUsesExpectedDate, type SensorOutputMode } from "../nodeConfig/sensorLoopConfig";
 import { StepFlow, StepFlowStep } from "./StepFlow";
 
 type Translate = (es: string, en: string) => string;
@@ -30,6 +35,7 @@ interface SensorConfigProps {
   sensorIngestionMode: string;
   sensorInterval: { value: number; unit: number };
   impalaConnections: IntegrationConnection[];
+  workflowId?: number;
   nodeKey?: string | null;
   internalNode: boolean;
   tr: Translate;
@@ -245,6 +251,7 @@ function StatsDateExpressionField({
 
 interface SensorRouteSelectionProps {
   comparesDateSources: boolean;
+  condition?: boolean;
   mode: SensorOutputMode;
   onChange: (mode: SensorOutputMode) => void;
   tr: Translate;
@@ -252,6 +259,7 @@ interface SensorRouteSelectionProps {
 
 function SensorRouteSelection({
   comparesDateSources,
+  condition,
   mode,
   onChange,
   tr,
@@ -263,7 +271,9 @@ function SensorRouteSelection({
       icon: <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300" />,
       activeClass: "border-emerald-500 bg-emerald-500/10",
       hoverClass: "hover:border-emerald-400/60",
-      detail: comparesDateSources
+      detail: condition
+        ? tr("Avanza cuando una fila cumple la condición.", "Continues when a row meets the condition.")
+        : comparesDateSources
         ? tr("Abre la salida verde con fechas presentes en ambas fuentes.", "Opens the green output with dates present in both sources.")
         : tr("Abre la salida verde con las fechas encontradas.", "Opens the green output with matched dates."),
     },
@@ -273,7 +283,9 @@ function SensorRouteSelection({
       icon: <CircleAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-300" />,
       activeClass: "border-rose-500 bg-rose-500/10",
       hoverClass: "hover:border-rose-400/60",
-      detail: comparesDateSources
+      detail: condition
+        ? tr("Avanza cuando ninguna fila cumple la condición.", "Continues when no row meets the condition.")
+        : comparesDateSources
         ? tr("Abre la salida roja con fechas que faltan en el resultado.", "Opens the red output with dates missing from the target.")
         : tr("Abre la salida roja con las fechas pendientes.", "Opens the red output with pending dates."),
     },
@@ -283,7 +295,9 @@ function SensorRouteSelection({
       icon: <GitBranch className="mt-0.5 h-4 w-4 shrink-0 text-brand-600 dark:text-brand-300" />,
       activeClass: "border-brand-500 bg-brand-500/10",
       hoverClass: "hover:border-brand-400/60",
-      detail: tr(
+      detail: condition
+        ? tr("Cada comprobación toma una sola salida según el resultado.", "Each check takes one output based on the result.")
+        : tr(
         "Muestra las dos salidas y distribuye cada grupo por su ruta en la misma evaluación.",
         "Shows both outputs and sends each group through its route in the same evaluation.",
       ),
@@ -312,14 +326,136 @@ function SensorRouteSelection({
           </button>
         ))}
       </div>
-      <div className="rounded-md border border-line bg-bg-hover/40 px-3 py-2 text-xs leading-5 text-ink-secondary">
+      {!condition && <div className="rounded-md border border-line bg-bg-hover/40 px-3 py-2 text-xs leading-5 text-ink-secondary">
         {mode === "both"
           ? tr("Ejemplo: si 01 coincide y 02 falta, 01 viaja por TRUE y 02 por FALSE.", "Example: if 01 matches and 02 is missing, 01 travels through TRUE and 02 through FALSE.")
           : mode === "false"
             ? tr("El canvas mostrará únicamente el conector rojo FALSE.", "The canvas will show only the red FALSE connector.")
             : tr("El canvas mostrará únicamente el conector verde TRUE.", "The canvas will show only the green TRUE connector.")}
-      </div>
+      </div>}
     </div>
+  );
+}
+
+function SensorTableConditionFields({
+  state, setState, setCfg, workflowId, tr,
+}: Pick<SensorConfigProps, "state" | "setState" | "setCfg" | "workflowId" | "tr">) {
+  const withDate = sensorUsesExpectedDate(state.config);
+  const payload = {
+    workflow_id: workflowId || undefined,
+    connection_id: Number(state.config.connection_id ?? 0),
+    condition_table: String(state.config.condition_table ?? ""),
+    condition_column: String(state.config.condition_column ?? ""),
+    condition_value: String(state.config.condition_value ?? ""),
+    condition_date_column: String(state.config.condition_date_column ?? ""),
+    condition_date: String(state.config.condition_date ?? ""),
+    query_timeout_seconds: Math.max(1, Math.trunc(Number(state.config.query_timeout_seconds)) || 60),
+  };
+  const ready = payload.connection_id > 0 &&
+    [payload.condition_table, payload.condition_column, payload.condition_value].every((value) => value.trim()) &&
+    (!withDate || (payload.condition_date_column.trim() && payload.condition_date.trim()));
+  const conditionTest = useMutation({ mutationFn: WorkflowsApi.testSensorCondition });
+  const testIsCurrent = JSON.stringify(conditionTest.variables) === JSON.stringify(payload);
+  const result = testIsCurrent ? conditionTest.data : undefined;
+  const fields = [
+    { key: "condition_table", label: tr("Tabla", "Table"), placeholder: "esquema.tabla" },
+    { key: "condition_column", label: tr("Columna del campo", "Field column"), placeholder: "estado" },
+    { key: "condition_value", label: tr("Valor esperado", "Expected value"), placeholder: "LISTO" },
+  ];
+  const dateFields = [
+    { key: "condition_date_column", label: tr("Columna de fecha", "Date column"), placeholder: "fecha_corte" },
+    { key: "condition_date", label: tr("Fecha esperada", "Expected date"), placeholder: "$fechahoy" },
+  ];
+  const input = ({ key, label, placeholder }: (typeof fields)[number]) => (
+    <label key={key} className="label">
+      {label}
+      <input
+        data-config-field={key}
+        className="input mt-1"
+        value={String(state.config[key] ?? "")}
+        placeholder={placeholder}
+        onChange={(e) => setCfg(key, e.target.value)}
+      />
+    </label>
+  );
+
+  return (
+    <section className="space-y-3 rounded-xl border border-line bg-bg-panel p-4">
+      {input(fields[0])}
+      <div className="grid gap-3 sm:grid-cols-2">{fields.slice(1).map(input)}</div>
+      <p className="helper">{tr("Dagflow busca una fila cuyo campo sea exactamente igual al valor esperado.", "Dagflow looks for a row whose field exactly equals the expected value.")}</p>
+      <label className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+        <input
+          type="checkbox"
+          checked={withDate}
+          onChange={(e) => {
+            const checked = e.target.checked;
+            setState((current) => ({
+              ...current,
+              config: {
+                ...current.config,
+                condition_date_column: "",
+                condition_date: checked ? "$fechahoy" : "",
+              },
+            }));
+          }}
+        />
+        {tr("Exigir también una fecha", "Also require a date")}
+      </label>
+      {withDate && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2">{dateFields.map(input)}</div>
+          <p className="helper">
+            {tr(
+              "La fecha y el valor deben coincidir en la misma fila. Usa AAAA-MM-DD o un parámetro como $fechahoy.",
+              "The date and value must match in the same row. Use YYYY-MM-DD or a parameter such as $fechahoy.",
+            )}
+          </p>
+        </>
+      )}
+      <div className="space-y-2 border-t border-line pt-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={!ready || conditionTest.isPending}
+            onClick={() => conditionTest.mutate(payload)}
+          >
+            {conditionTest.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />}
+            {conditionTest.isPending ? tr("Comprobando…", "Checking…") : tr("Probar condición", "Test condition")}
+          </button>
+          <p className="text-xs text-ink-secondary">
+            {ready
+              ? tr("Comprueba los valores del inspector sin iniciar el flujo.", "Checks the inspector values without starting the workflow.")
+              : tr("Completa la conexión y los campos de la condición.", "Complete the connection and the condition fields.")}
+          </p>
+        </div>
+        {result && (
+          <div
+            role="status"
+            aria-label={tr("Resultado de la condición", "Condition result")}
+            className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-bg-input px-3 py-2 text-sm"
+          >
+            <span className={result.matched
+              ? "font-bold text-emerald-700 dark:text-emerald-300"
+              : "font-bold text-rose-700 dark:text-rose-300"}
+            >
+              {result.matched ? "TRUE" : "FALSE"}
+            </span>
+            <span className="text-ink-secondary">
+              {result.evaluated_date
+                ? <>{tr("Fecha evaluada", "Evaluated date")} <span className="font-semibold text-ink-primary">{result.evaluated_date}</span></>
+                : tr("Sin filtro de fecha", "No date filter")}
+            </span>
+          </div>
+        )}
+        {testIsCurrent && conditionTest.isError && (
+          <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-ink-primary">
+            {friendlyErrorMessage(conditionTest.error, tr("No se pudo comprobar la condición.", "Could not check the condition."))}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -332,6 +468,7 @@ export function SensorConfig({
   sensorIngestionMode,
   sensorInterval,
   impalaConnections,
+  workflowId,
   nodeKey,
   internalNode,
   tr,
@@ -339,6 +476,14 @@ export function SensorConfig({
   const recurrenceOnlyInternal = internalNode && sensorType === "recurrence";
   const sensorRecurrenceMode = recurrenceOnlyInternal ? "once" : configuredRecurrenceMode;
   const sensorOutputMode = normalizeSensorOutputMode(state.config);
+  const isTableCondition = sensorType === TABLE_CONDITION;
+  const [selectedIntervalUnit, setSelectedIntervalUnit] = useState<number | null>(null);
+  const intervalUnit = selectedIntervalUnit ?? sensorInterval.unit;
+  const intervalSeconds = Math.max(1, Number(state.config.poke_interval_seconds) || 300);
+  const intervalValue = selectedIntervalUnit === null ? sensorInterval.value : intervalSeconds / intervalUnit;
+  const effectiveIntervalSeconds = !internalNode && sensorType !== "recurrence"
+    ? Math.max(30, intervalSeconds)
+    : intervalSeconds;
   const setSensorOutputMode = (mode: SensorOutputMode) => {
     setState((current) => ({
       ...current,
@@ -387,29 +532,41 @@ export function SensorConfig({
               </span>
             </label>
             <div>
-              <label className="label">{tr("Tipo de sensor", "Sensor type")}</label>
+              <label htmlFor="sensor-type" className="label">{tr("Tipo de sensor", "Sensor type")}</label>
               <select
+                id="sensor-type"
                 className="input mt-1"
                 value={sensorType}
-                onChange={(e) => setCfg("sensor_type", e.target.value)}
+                onChange={(e) => {
+                  const type = e.target.value;
+                  if (type === TABLE_CONDITION) {
+                    setState((current) => ({
+                      ...current,
+                      config: { ...current.config, sensor_type: type, recurrence_mode: "once", sensor_output_mode: "both" },
+                    }));
+                  } else {
+                    setCfg("sensor_type", type);
+                  }
+                }}
               >
                 <option value="query_lz_ingestion">
                   {tr("Última ingestión", "Latest ingestion")}
+                </option>
+                <option value={TABLE_CONDITION}>
+                  {tr("Condición de tabla", "Table condition")}
                 </option>
                 <option value="recurrence">
                   {tr("Recurrencia", "Recurrence")}
                 </option>
               </select>
             </div>
-            {!recurrenceOnlyInternal && <div className="rounded-xl border border-line bg-bg-panel p-4">
+            {!recurrenceOnlyInternal && <section className="rounded-xl border border-brand-400/40 bg-bg-panel p-4">
               <div className="mb-3 flex items-start gap-3">
                 <div className="rounded-lg border border-brand-400/40 bg-brand-500/10 p-2 text-brand-700 dark:text-brand-200">
                   <Clock className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-ink-primary">
-                    {tr("Modo de recurrencia", "Recurrence mode")}
-                  </div>
+                  <h3 className="text-sm font-semibold text-ink-primary">{tr("Recurrencia del Sensor", "Sensor recurrence")}</h3>
                   <div className="mt-1 text-xs leading-5 text-ink-secondary">
                     {sensorRecurrenceMode === "once"
                       ? tr(
@@ -421,10 +578,12 @@ export function SensorConfig({
                             "Si ninguna salida habilitada tiene datos, vuelve a comprobar dentro de la misma ejecución.",
                             "If no enabled output has data, it checks again within the same run.",
                           )
-                        : tr(
-                          "Dagflow puede reintentar este sensor por watcher con el intervalo configurado.",
-                          "Dagflow can retry this sensor through the watcher using the configured interval.",
-                        )}
+                        : sensorType === "recurrence"
+                          ? tr("Dagflow inicia el flujo con esta frecuencia.", "Dagflow starts the workflow at this interval.")
+                          : tr(
+                              "Si el Sensor inicia el flujo, Dagflow comprueba la condición en segundo plano.",
+                              "If this Sensor is the workflow's first node, Dagflow checks the condition in the background.",
+                            )}
                   </div>
                 </div>
               </div>
@@ -438,7 +597,7 @@ export function SensorConfig({
                   {
                     id: "interval",
                     title: tr("Por intervalo", "By interval"),
-                    description: internalNode ? tr("En la misma ejecución.", "Within the same run.") : tr("Usa watcher.", "Uses watcher."),
+                    description: internalNode ? tr("En la misma ejecución.", "Within the same run.") : tr("En segundo plano.", "In the background."),
                   },
                 ].map((option) => (
                   <button
@@ -459,12 +618,63 @@ export function SensorConfig({
                 ))}
               </div>
               {sensorRecurrenceMode === "interval" && (
-                <div className="mt-3 inline-flex items-center gap-2 rounded-md border border-line bg-bg-input px-2.5 py-1 text-xs font-semibold text-ink-secondary">
-                  <Clock className="h-3.5 w-3.5" />
-                  {tr("Cada", "Every")} {durationSummary(Number(state.config.poke_interval_seconds ?? 300))}
+                <div className="mt-3 space-y-3 border-t border-line pt-3">
+                  <div className="grid gap-3">
+                    <div>
+                      <label className="label" htmlFor="sensor-recurrence-value">{tr("Recurrencia del sensor", "Sensor recurrence")}</label>
+                      <div className="mt-1 grid grid-cols-[minmax(0,1fr)_minmax(112px,1fr)] gap-2">
+                        <input
+                          id="sensor-recurrence-value"
+                          type="number"
+                          min={1 / intervalUnit}
+                          step="any"
+                          className="input"
+                          value={intervalValue}
+                          onChange={(e) => {
+                            setSelectedIntervalUnit(intervalUnit);
+                            setCfg("poke_interval_seconds", Math.max(1, Math.round((Number(e.target.value) || 1) * intervalUnit)));
+                          }}
+                        />
+                        <select
+                          aria-label={tr("Unidad de recurrencia", "Recurrence unit")}
+                          className="input"
+                          value={intervalUnit}
+                          onChange={(e) => {
+                            const unit = Number(e.target.value);
+                            setSelectedIntervalUnit(unit);
+                            setCfg("poke_interval_seconds", Math.max(1, Math.round(intervalValue * unit)));
+                          }}
+                        >
+                          {SENSOR_INTERVAL_UNITS.map((option) => (
+                            <option key={option.value} value={option.value}>{tr(option.labelEs, option.labelEn)}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {internalNode && (
+                      <label className="label">
+                        {tr("Espera máxima para reintentar (minutos)", "Maximum retry wait (minutes)")}
+                        <input
+                          type="number"
+                          min={1}
+                          className="input mt-1"
+                          value={Number(state.config.sensor_timeout_minutes ?? 60)}
+                          onChange={(e) => setCfg("sensor_timeout_minutes", Math.max(1, Number(e.target.value) || 60))}
+                        />
+                      </label>
+                    )}
+                  </div>
+                  <p className="text-xs font-semibold text-ink-secondary">
+                    {tr("Intervalo efectivo", "Effective interval")} · {durationSummary(effectiveIntervalSeconds)}
+                    {effectiveIntervalSeconds > intervalSeconds && (
+                      <span className="ml-2 font-normal">
+                        {tr("Mínimo para comprobaciones en segundo plano.", "Minimum for background checks.")}
+                      </span>
+                    )}
+                  </p>
                 </div>
               )}
-            </div>}
+            </section>}
 
             {sensorType === "recurrence" ? (
               <div className="rounded-xl border border-brand-400/30 bg-brand-500/5 p-4">
@@ -492,7 +702,7 @@ export function SensorConfig({
               <div className="space-y-4">
                 <div>
                   <label className="label">{tr("Conexión Impala ODBC", "Impala ODBC connection")}</label>
-                  <select
+                  <select data-config-field="connection_id"
                     className="input mt-1"
                     value={(state.config.connection_id as number | null) ?? ""}
                     onChange={(e) =>
@@ -506,6 +716,7 @@ export function SensorConfig({
                       </option>
                     ))}
                   </select>
+                  <NodeConnectionCheck id={state.config.connection_id} />
                   {impalaConnections.length === 0 && (
                     <div className="helper">
                       {tr(
@@ -515,6 +726,19 @@ export function SensorConfig({
                     </div>
                   )}
                 </div>
+                {isTableCondition ? (
+                  <>
+                    <SensorTableConditionFields key={nodeKey} state={state} setState={setState} setCfg={setCfg} workflowId={workflowId} tr={tr} />
+                    <SensorRouteSelection
+                      condition
+                      comparesDateSources={false}
+                      mode={sensorOutputMode}
+                      onChange={setSensorOutputMode}
+                      tr={tr}
+                    />
+                  </>
+                ) : (
+                <>
                 <div>
                   <label className="label">{tr("Modo de validación", "Validation mode")}</label>
                   <select
@@ -841,6 +1065,8 @@ export function SensorConfig({
                 {nodeKey && (
                   <SensorOutputVariables nodeKey={nodeKey} outputMode={sensorOutputMode} tr={tr} />
                 )}
+                </>
+                )}
                 <div>
                   <label className="label">{tr("Timeout consulta Impala (segundos)", "Impala query timeout (seconds)")}</label>
                   <input
@@ -851,7 +1077,7 @@ export function SensorConfig({
                     onChange={(e) => setCfg("query_timeout_seconds", Math.max(1, Number(e.target.value) || 60))}
                   />
                 </div>
-                <div className="rounded-md border border-line bg-bg-hover/40 px-3 py-2 text-xs text-ink-secondary">
+                {!isTableCondition && <div className="rounded-md border border-line bg-bg-hover/40 px-3 py-2 text-xs text-ink-secondary">
 	                  {sensorIngestionMode === "table_has_date" || sensorIngestionMode === "compare_tables"
 	                    ? tr(
 	                        "SHOW TABLE STATS conserva por separado las fechas disponibles y pendientes para seguimiento.",
@@ -861,80 +1087,10 @@ export function SensorConfig({
 	                        "Dagflow conserva por separado las fechas disponibles y pendientes para seguimiento.",
 	                        "Dagflow keeps available and pending dates separate for tracking.",
 	                      )}
-                </div>
+                </div>}
               </div>
             )}
 
-            {sensorRecurrenceMode === "interval" && (
-            <div className="grid grid-cols-1 gap-4">
-              <div>
-                <label className="label" htmlFor="sensor-recurrence-value">{tr("Recurrencia del sensor", "Sensor recurrence")}</label>
-                <div className="mt-1 grid grid-cols-[1fr_130px] gap-2">
-                  <input
-                    id="sensor-recurrence-value"
-                    type="number"
-                    min={1}
-                    className="input"
-                    value={sensorInterval.value}
-                    onChange={(e) =>
-                      setCfg(
-                        "poke_interval_seconds",
-                        Math.max(1, Number(e.target.value) || 1) * sensorInterval.unit,
-                      )
-                    }
-                  />
-                  <select
-                    className="input"
-                    value={sensorInterval.unit}
-                    onChange={(e) =>
-                      setCfg(
-                        "poke_interval_seconds",
-                        sensorInterval.value * Number(e.target.value),
-                      )
-                    }
-                  >
-                    {SENSOR_INTERVAL_UNITS.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {tr(option.labelEs, option.labelEn)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              {internalNode && (
-                <label className="label">
-                  {tr("Espera máxima para reintentar (minutos)", "Maximum retry wait (minutes)")}
-                  <input
-                    type="number"
-                    min={1}
-                    className="input mt-1"
-                    value={Number(state.config.sensor_timeout_minutes ?? 60)}
-                    onChange={(e) => setCfg("sensor_timeout_minutes", Math.max(1, Number(e.target.value) || 60))}
-                  />
-                </label>
-              )}
-            </div>
-            )}
-            {!internalNode && <div className="helper">
-              {sensorType === "recurrence"
-                ? sensorRecurrenceMode === "once"
-                  ? tr(
-                      "Este sensor libera la ejecución cuando se corre manualmente y no programa reintentos por tiempo.",
-                      "This sensor releases execution when run manually and does not schedule timed retries.",
-                    )
-                  : tr(
-                      "Dagflow usa esta recurrencia para disparar el flujo; no requiere tablas, SQL, URL ni archivos.",
-                      "Dagflow uses this recurrence to trigger the workflow; it does not require tables, SQL, URLs, or files.",
-                    )
-                : tr(
-                    sensorRecurrenceMode === "once"
-                      ? "Dagflow evalúa la condición una sola vez por ejecución. Si aún no está lista, no agenda reintentos por watcher."
-                      : "Dagflow evalúa la condición una vez por run. Si aún no está lista, cierra el run y el watcher vuelve a intentarlo con esta recurrencia.",
-                    sensorRecurrenceMode === "once"
-                      ? "Dagflow evaluates the condition once per execution. If it is not ready, it does not schedule watcher retries."
-                      : "Dagflow evaluates the condition once per run. If it is not ready, it closes the run and the watcher retries with this recurrence.",
-                  )}
-            </div>}
           </div>
   );
 }

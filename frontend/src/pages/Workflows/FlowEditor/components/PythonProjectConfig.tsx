@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { NodeSecretCheck, NodeVariableCheck } from "./NodeDependencyCheck";
 import { T } from "../../../../lib/i18n";
 import { type Dispatch, type SetStateAction } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -78,6 +80,13 @@ export function PythonProjectConfig({
     enabled: !showCreateProject && selectedProjectId > 0 && executionMode === "file",
     retry: false,
   });
+  const source = useQuery({
+    queryKey: ["project-source-status", selectedProjectId],
+    queryFn: () => ProjectsApi.sourceStatus(selectedProjectId),
+    enabled: !showCreateProject && Boolean(selectedProject),
+    staleTime: 30_000,
+    retry: false,
+  });
   const availableFiles = pythonFiles(tree.data?.entries ?? []);
   const inferredProjectName = inferProjectName(
     newProject.source,
@@ -91,6 +100,7 @@ export function PythonProjectConfig({
         <label className="label">{tr("Proyecto", "Project")}</label>
         <select
           className="input mt-1"
+          data-config-field="project_id"
           value={showCreateProject ? CREATE_PROJECT_VALUE : ((state.config.project_id as number | null) ?? "")}
           onChange={(event) => {
             if (event.target.value === CREATE_PROJECT_VALUE) {
@@ -118,6 +128,20 @@ export function PythonProjectConfig({
             </option>
           ))}
         </select>
+        {selectedProjectId > 0 && !selectedProject && !showCreateProject && (
+          <p className="mt-1 text-xs text-ink-secondary">{tr("Si el proyecto ya no aparece en la lista, selecciónalo de nuevo.", "If the project is missing from the list, select it again.")}</p>
+        )}
+        {selectedProject && !showCreateProject && (
+          <p className="mt-1 text-xs text-ink-secondary">
+            {source.data?.prepared ? tr("Código disponible", "Source available")
+              : source.data ? tr("Código pendiente de preparar", "Source needs preparation")
+              : source.isError ? tr("No se pudo comprobar el código", "Source check unavailable")
+              : tr("Comprobando código…", "Checking source…")}
+            {" · "}
+            <Link target="_blank" rel="noreferrer" to={`/projects?project=${selectedProjectId}`}
+              className="text-brand-600 underline dark:text-brand-300">{tr("Revisar código y Python", "Review source and Python")}</Link>
+          </p>
+        )}
       </div>
 
       <div className="space-y-2">
@@ -160,10 +184,18 @@ export function PythonProjectConfig({
           )}
           <input
             className="input-mono mt-2"
+            data-config-field="main_file"
             value={textInputValue(state.config.main_file)}
             onChange={(event) => setCfg("main_file", event.target.value)}
             placeholder="scripts/main.py"
           />
+          <NodeVariableCheck value={mainFile} />
+          {mainFile && !mainFile.includes("***") && !mainFile.includes("{{") && !mainFile.includes("$") && tree.isSuccess &&
+            !availableFiles.includes(mainFile.replaceAll("\\", "/").replace(/^\.\//, "")) && (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                {tr("El archivo no aparece en la carpeta inspeccionada. Comprueba la ruta relativa.", "The file is missing from the inspected folder. Check the relative path.")}
+              </p>
+            )}
           <p className="mt-1 text-xs text-ink-muted">
             {tr("Ruta relativa a la carpeta del proyecto. Dagflow ejecuta ese archivo desde la raíz del proyecto.", "Path relative to the project folder. Dagflow runs that file from the project root.")}
             {tree.isError ? ` ${tr("Si no aparece la lista, escribe la ruta manualmente.", "If the list is unavailable, type the path manually.")}` : ""}
@@ -343,13 +375,14 @@ export function PythonProjectConfig({
         <label className="label">{tr("Argumentos para este nodo (opcional)", "Arguments for this node (optional)")}</label>
         <input
           className="input-mono mt-1"
-          value={textInputValue(state.config.args)}
+          data-config-field="args" value={textInputValue(state.config.args)}
           onChange={(event) => setCfg("args", event.target.value)}
           placeholder={tr(
             "-y 2026 -m 5 -d 4 (vacío = usa default_args del proyecto)",
             "-y 2026 -m 5 -d 4 (empty = use project default_args)",
           )}
         />
+        <NodeVariableCheck value={state.config.args} />
       </div>
 
       <div className="rounded-md border border-line bg-bg-hover/30 p-3">
@@ -359,7 +392,7 @@ export function PythonProjectConfig({
         </label>
         <select
           className="input mt-2"
-          value={(state.config.password_secret_id as number | null) ?? ""}
+          data-config-field="password_secret_id" value={(state.config.password_secret_id as number | null) ?? ""}
           onChange={(event) => setCfg("password_secret_id", event.target.value ? Number(event.target.value) : null)}
         >
           <option value="">{tr("No enviar password por stdin", "Do not send password through stdin")}</option>
@@ -369,6 +402,7 @@ export function PythonProjectConfig({
             </option>
           ))}
         </select>
+        <NodeSecretCheck id={state.config.password_secret_id} />
         <div className="helper">
           {tr(
             "Si el proyecto solicita una contraseña con input() o stdin, Dagflow enviará este secreto como una línea de entrada durante la ejecución.",

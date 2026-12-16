@@ -315,7 +315,7 @@ export function CanvasNoteNode({ data }: NodeProps) {
         autoFocus={!readOnly && selected && !note.text.trim()}
         placeholder={tr("Comentario...", "Comment...")}
         aria-label={tr("Comentario del canvas", "Canvas comment")}
-        className="nodrag nopan pointer-events-auto absolute left-4 right-4 top-4 min-h-0 resize-none bg-transparent outline-none placeholder:text-slate-500/75"
+        className="nodrag nopan nowheel pointer-events-auto absolute left-4 right-4 top-4 min-h-0 resize-none bg-transparent outline-none placeholder:text-slate-500/75"
         style={{
           color: textColor,
           fontSize: note.fontSize,

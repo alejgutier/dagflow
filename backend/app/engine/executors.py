@@ -71,7 +71,7 @@ from ..services.runtime_locks import (
     describe_runtime_lock,
     release_runtime_lock,
 )
-from dagflow.shell_runtime import interpreter_command, shell_mode
+from dagflow.shell_runtime import interpreter_command, native_shell_result_code, shell_mode
 
 from ..services.shell_execution import prepare_shell_interpreter
 from ..services.schedule_conditions import (
@@ -96,7 +96,8 @@ from ..services.corporate_identity import (
     email_recipients_outside_attachment_safe_domains,
     parse_email_recipients,
 )
-from .sensor_contract import normalize_sensor_output_mode
+from .sensor_contract import TABLE_CONDITION, WATCHABLE_SENSOR_TYPES, normalize_sensor_output_mode
+from .sensor_table_condition import check_table_condition
 from .super_nodes import super_node_children, super_node_edges
 from .execution_events import encode_node_event
 from .execution_state import (
@@ -107,6 +108,7 @@ from .execution_state import (
 )
 from ..services.etl_cache import safe_cache_part
 from ..services.variable_resolver import (
+    VariableResolutionError,
     contains_variable_reference,
     resolve_variables,
     resolve_workflow_parameters,
@@ -130,6 +132,7 @@ from ..services.python_operation_recovery import (
     recovery_source_for_python_project,
 )
 from ..services.xcom import (
+    XComResolutionError,
     contains_xcom_reference,
     parse_xcom_stdout_line,
     referenced_xcom_node_keys,
@@ -151,7 +154,7 @@ from .execution_policy import (
 from .graph import email_result_for_node, should_node_run, topological_order
 from .email_messages import email_dependency_config, message_enabled, select_email_message, uses_result_messages
 from .microsoft_graph import MicrosoftGraphClient, MicrosoftGraphSubmissionUncertain
-from .process_runner import run_subprocess
+from .process_runner import LogBatchFn, run_subprocess
 from .sensor_contract import (
     SENSOR_BOTH_RETURN_CODE,
     SENSOR_DISABLED_RETURN_CODE,
@@ -196,6 +199,7 @@ class ExecutionContext:
     node_retry_attempt: int = 1
     node_invocation_scope: str = ""
     resuming_super_node: bool = False
+    log_batch: Optional[LogBatchFn] = None
 
 
 def _workflow_runtime_context(ctx: ExecutionContext) -> SimpleNamespace | None:
@@ -280,11 +284,31 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
     """Dispatch to the correct executor for a node type."""
     workflow = _workflow_runtime_context(ctx)
     effective_type = coerce_node_type(getattr(node, "type", None))
+    if effective_type == NodeType.NEXO:
+        from ..services.nexo import execute_nexo
+
+        return execute_nexo(ctx, node)
+    if effective_type == NodeType.PARADOX:
+        from ..services.paradox import execute_paradox
+
+        return execute_paradox(ctx, node)
+    if effective_type == NodeType.MIMIC:
+        from ..services.mimic import execute_mimic
+
+        return execute_mimic(ctx, node)
+    if effective_type == NodeType.SEMANTIC:
+        from ..services.semantic_development import execute_semantic
+
+        return execute_semantic(ctx, node)
     raw_config = node.config or {}
     runtime_config_override = _runtime_node_config_override(ctx, getattr(node, "node_key", None))
     if runtime_config_override:
         raw_config = {**dict(raw_config or {}), **runtime_config_override}
     raw_config_hash = _stable_config_hash(raw_config)
+    declared_outputs = None
+    if effective_type in {NodeType.PYTHON_PROJECT, NodeType.RUN_CDP_JOB} and "output_tables" in raw_config:
+        raw_config = dict(raw_config)
+        declared_outputs = raw_config.pop("output_tables")
     if effective_type == NodeType.SEND_EMAIL and uses_result_messages(raw_config):
         outcome = getattr(ctx, "email_outcome", None) or "success"
         if not message_enabled(raw_config, outcome):
@@ -356,6 +380,10 @@ def execute_node(ctx: ExecutionContext, node: Node) -> int:
             )
     if deferred_children:
         resolved_config = {**resolved_config, **deferred_children}
+    if declared_outputs:
+        # Capture workflow date parameters at the start. A project can supply
+        # its own output names or cutoffs via XCom, available after it finishes.
+        resolved_config["output_tables"] = resolve_workflow_parameters(declared_outputs, runtime_parameters)
     if effective_type in ETL_NODE_TYPES:
         resolved_config = {**dict(resolved_config or {}), ETL_CONFIG_HASH_KEY: raw_config_hash}
     resolved_node = SimpleNamespace(
@@ -657,7 +685,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         and str(config.get("recurrence_mode") or "").strip().lower() == "interval"
         and sensor_type != "recurrence"
     )
-    watcher_retry = not internal and recurrence_mode != "once" and sensor_type in {"query_lz_ingestion", "recurrence"}
+    watcher_retry = not internal and recurrence_mode != "once" and sensor_type in WATCHABLE_SENSOR_TYPES
     poke_interval = _positive_int(config.get("poke_interval_seconds"), 300, minimum=1)
     started = time.monotonic()
     deadline = started + _positive_int(config.get("sensor_timeout_minutes"), 60, minimum=1) * 60
@@ -843,13 +871,14 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
         ctx.log("system", "[dagflow] sensor no encontró datos para las salidas habilitadas")
         return SENSOR_NO_OUTPUT_RETURN_CODE
 
-    next_poke_at = _utc_timestamp_after(poke_interval) if watcher_retry else None
-    sensor_state = "waiting" if watcher_retry else "condition_not_met"
+    waiting_for_watcher = watcher_retry and sensor_type != TABLE_CONDITION
+    next_poke_at = _utc_timestamp_after(poke_interval) if waiting_for_watcher else None
+    sensor_state = "waiting" if waiting_for_watcher else "condition_not_met"
     _emit_sensor_event(
         ctx,
         phase=sensor_state,
         sensor_type=sensor_type,
-        status="waiting" if watcher_retry else "skipped",
+        status="waiting" if waiting_for_watcher else "skipped",
         sensor_state=sensor_state,
         attempt=attempt,
         attempts=attempt,
@@ -875,7 +904,7 @@ def _execute_sensor(ctx: ExecutionContext, node: Node) -> int:
     ctx.log(
         "system",
         "[dagflow] sensor habilitó la ruta FALSE y finalizó la comprobación"
-        if not watcher_retry
+        if not waiting_for_watcher
         else "[dagflow] sensor habilitó la ruta FALSE; closing this run and waiting for the background watcher",
     )
     return SENSOR_WAITING_RETURN_CODE
@@ -924,6 +953,27 @@ def _poke_sensor(ctx: ExecutionContext, config: dict, sensor_type: str, node_key
             raise RuntimeError(f"sensor http_status failed: {type(exc).__name__}: {exc}") from exc
         return _sensor_route_for_condition(config, expected_min <= status <= expected_max), f"status={status}"
 
+    if sensor_type == TABLE_CONDITION:
+        matched, expected_date = check_table_condition(
+            _query_lz_sensor_dsn(ctx, config),
+            config,
+            timeout_seconds=_positive_int(config.get("query_timeout_seconds"), 60, minimum=1),
+            execution_id=ctx.execution_id,
+            node_key=node_key,
+            cancel_event=ctx.cancel_event,
+        )
+        if not ctx.cancel_event.is_set():
+            _emit_xcom(ctx, "sensor_condition_matched", matched)
+            if expected_date is not None:
+                _emit_xcom(ctx, "sensor_expected_date", expected_date)
+        observed = (
+            f"{config['condition_table']} · {config['condition_column']} · "
+            + ("Se encontró una fila que cumple la condición." if matched else "Ninguna fila cumple la condición.")
+        )
+        if expected_date is not None:
+            observed += f" Fecha esperada {expected_date}."
+        return _sensor_route_for_condition(config, matched), observed
+
     if sensor_type == "query_lz_ingestion":
         return _poke_query_lz_ingestion_sensor(ctx, config, node_key)
 
@@ -962,6 +1012,9 @@ def _sensor_query_previews(config: Mapping[str, Any], sensor_type: str) -> list[
     if sensor_type == "http_status":
         method = str(config.get("method") or "GET").upper()
         return [{"label": "http", "target": f"{method} {str(config.get('url') or '').strip()}"}]
+    if sensor_type == TABLE_CONDITION:
+        target = str(config.get("condition_table") or "").strip()
+        return [{"label": TABLE_CONDITION, "target": target}] if target else []
     if sensor_type != "query_lz_ingestion":
         return []
 
@@ -2441,6 +2494,42 @@ def _wait_for_cancel(cancel_event: Any, seconds: float) -> bool:
     return bool(cancel_event.is_set())
 
 
+def _publish_table_results(ctx: ExecutionContext, node: Node, *, node_outputs: dict | None = None) -> None:
+    declared = (node.config or {}).get("output_tables")
+    if not declared:
+        return
+    from ..services.published_tables import MAX_OUTPUTS, publish_node_tables
+
+    outputs = declared
+    if isinstance(declared, list) and len(declared) <= MAX_OUTPUTS:
+        workflow = _workflow_runtime_context(ctx)
+        parameters = _runtime_workflow_parameters(ctx, workflow)
+        resolved = []
+        for item in declared:
+            try:
+                if workflow and workflow.owner_id is not None and contains_variable_reference(item):
+                    item = resolve_variables(item, db=ctx.db, owner_id=workflow.owner_id, parameters=parameters)
+                if contains_xcom_reference(item):
+                    item = resolve_xcom_references(item, db=ctx.db, execution_id=ctx.execution_id,
+                                                   workflow_id=ctx.workflow_id,
+                                                   node_outputs=(node.node_key, node_outputs) if node_outputs is not None else None)
+                if isinstance(item, dict) and isinstance(item.get("cutoff"), list) and len(item["cutoff"]) == 1:
+                    item = {**item, "cutoff": item["cutoff"][0]}
+            except (VariableResolutionError, XComResolutionError):
+                item = None
+            resolved.append(item)
+        outputs = resolved
+    results = publish_node_tables(ctx, node, outputs)
+    if not results:
+        return
+    _emit_xcom(ctx, "published_tables", results)
+    for item in results:
+        if item["status"] == "published":
+            ctx.log("system", f"[dagflow] Tabla publicada: {item['table']} · corte {item['cutoff']} · {item['rows']} filas.")
+        else:
+            ctx.log("system", f"[dagflow] Registro de tabla {item.get('table', item.get('output', 'de salida'))}: {item['message']}")
+
+
 def _execute_run_cdp_job(ctx: ExecutionContext, node: Node) -> int:
     config = node.config or {}
     api_key_secret_id = config.get("api_key_secret_id")
@@ -2589,6 +2678,7 @@ def _execute_run_cdp_job(ctx: ExecutionContext, node: Node) -> int:
         if initial_class == "success":
             remote_run_detached_or_terminal = True
             _emit_xcom(ctx, "cdp_status", "success")
+            _publish_table_results(ctx, node)
             return 0
         if initial_class == "failed":
             remote_run_detached_or_terminal = True
@@ -2598,6 +2688,8 @@ def _execute_run_cdp_job(ctx: ExecutionContext, node: Node) -> int:
         if not wait_for_completion:
             remote_run_detached_or_terminal = True
             ctx.log("system", "[dagflow] CDP/CML job run launched in detached mode; Dagflow will not own remote cancellation after this node finishes")
+            if config.get("output_tables"):
+                ctx.log("system", "[dagflow] Activa la espera de finalización de CDP para publicar sus tablas de salida.")
             return 0
         if not run_id:
             ctx.log("stderr", "[dagflow] CDP/CML API did not return a run id; cannot poll completion")
@@ -2629,6 +2721,7 @@ def _execute_run_cdp_job(ctx: ExecutionContext, node: Node) -> int:
                 remote_run_detached_or_terminal = True
                 ctx.log("system", "[dagflow] CDP/CML job run succeeded")
                 _emit_xcom(ctx, "cdp_status", "success")
+                _publish_table_results(ctx, node)
                 return 0
             if status_class == "failed":
                 remote_run_detached_or_terminal = True
@@ -4711,10 +4804,11 @@ def _execute_harbor(ctx: ExecutionContext, node: Node) -> int:
             + (f" and target DSN '{target_dsn}'" if target_dsn else ""),
         )
         return run_subprocess(
-            [python, *(["-I", "-X", "utf8"] if managed_runtime else []), str(script_path)],
+            [python, "-u", *(["-I", "-X", "utf8"] if managed_runtime else []), str(script_path)],
             cwd=cwd,
             env=env,
             on_line=ctx.log,
+            on_batch=getattr(ctx, "log_batch", None),
             cancel_event=ctx.cancel_event,
             timeout=node.timeout_seconds or 0,
         )
@@ -6097,6 +6191,7 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
 
         ctx.log("system", f"[dagflow] Starting Python project command in {runtime_workdir}")
         protocol_errors: list[str] = []
+        output_values = {} if config.get("output_tables") else None
 
         def operation_log(stream: str, line: str) -> None:
             try:
@@ -6106,6 +6201,11 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 ctx.log("stderr", f"[dagflow] Checkpoint interno rechazado: {exc}")
                 return
             if marker is None or execution is None or not node_key:
+                if output_values is not None and stream == "stdout":
+                    parsed = parse_xcom_stdout_line(line)
+                    if parsed is not None:
+                        key, value = parsed
+                        output_values[key] = value
                 ctx.log(stream, line)
                 return
             try:
@@ -6187,6 +6287,8 @@ def _execute_python_project(ctx: ExecutionContext, node: Node) -> int:
                 "[dagflow] Recuperación protegida detenida: " + " ".join(dict.fromkeys(protocol_errors)),
             )
             raise PythonProjectRecoveryBlocked(" ".join(dict.fromkeys(protocol_errors)))
+        if process_rc == 0 and output_values is not None:
+            _publish_table_results(ctx, node, node_outputs=output_values)
         return process_rc
     finally:
         if password_injector_dir:
@@ -6522,6 +6624,7 @@ def _execute_shell_interpreter(ctx: ExecutionContext, node: Node, mode: str) -> 
     executable, scripts = prepare_shell_interpreter(config, owner_id=getattr(workflow, "owner_id", None))
     timeout_seconds = float(node.timeout_seconds or 0)
     deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
+    source = str(config.get("command") or "")
     for index, script in enumerate(scripts, start=1):
         if ctx.cancel_event.is_set():
             return 130
@@ -6531,11 +6634,14 @@ def _execute_shell_interpreter(ctx: ExecutionContext, node: Node, mode: str) -> 
         cwd = script.parent if script else ensure_optional_cwd_allowed(config.get("cwd") or settings.workspaces_dir)
         label = script.name if script else mode
         ctx.log("system", f"[dagflow] Shell {index}/{len(scripts)}: {label}")
-        with interpreter_command(mode, executable, command=str(config.get("command") or ""), batch_file=script) as (command, env):
+        with interpreter_command(mode, executable, command=source, batch_file=script) as (command, env):
             result = run_subprocess(command, cwd=cwd, env=env, on_line=ctx.log, cancel_event=ctx.cancel_event,
                                     timeout=remaining, log_command=False, stdin_disabled=True)
-        if result != 0:
-            return result
+        exit_code = native_shell_result_code(mode, source, result)
+        if exit_code != result:
+            ctx.log("system", f"[dagflow] Robocopy terminó correctamente con código {result}.")
+        if exit_code != 0:
+            return exit_code
     return 0
 
 

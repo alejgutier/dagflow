@@ -10,10 +10,12 @@ export function ExecutionStartedModal({
   execution,
   onClose,
   navigationState,
+  onReviewInCanvas,
 }: {
   execution: Execution | null;
   onClose: () => void;
   navigationState?: ExecutionNavigationState;
+  onReviewInCanvas?: (execution: Execution) => void;
 }) {
   const tr = useTr();
   return (
@@ -27,8 +29,13 @@ export function ExecutionStartedModal({
           <button type="button" className="btn-secondary" onClick={onClose}>
             <T es={"Ejecutar en segundo plano"} en={"Run in the background"} />
           </button>
+          {execution && onReviewInCanvas && (
+            <button type="button" className="btn-primary" onClick={() => onReviewInCanvas(execution)}>
+              {tr("Ver ejecución en el canvas", "View run on the canvas")}
+            </button>
+          )}
           {execution && (
-            <Link className="btn-primary" to={`/executions/${execution.id}`} state={navigationState}>
+            <Link className={onReviewInCanvas ? "btn-secondary" : "btn-primary"} to={`/executions/${execution.id}`} state={navigationState}>
               <Activity className="h-4 w-4" />
               <T es={"Visualizar ejecución en vivo"} en={"View live execution"} />
             </Link>

@@ -9,6 +9,7 @@ from ..crud import workflows as crud_workflows
 from ..database import get_db
 from ..models.user import User
 from ..models.workflow_permission import WorkflowPermission
+from ..services.development_nodes import require_production_workflow
 from ..schemas.workflow_permission import (
     WorkflowPermissionCreate,
     WorkflowPermissionRead,
@@ -64,6 +65,7 @@ def create_permission(
     user: User = Depends(get_current_user),
 ):
     workflow = _get_owned_workflow(workflow_id, db, user)
+    require_production_workflow(workflow)
     target_user = crud_permissions.get_user_by_username(db, payload.username)
     if not target_user:
         raise HTTPException(status_code=404, detail="User not found")

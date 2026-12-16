@@ -1,3 +1,4 @@
+import { NodeConnectionCheck, NodeSecretCheck } from "./NodeDependencyCheck";
 import { T, useTr } from "../../../../lib/i18n";
 import { type ReactNode } from "react";
 import { ChevronDown, CloudLightning, FileCode2, KeyRound, Table2 } from "lucide-react";
@@ -171,7 +172,7 @@ export function SparkyConfig({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label className="label">{tr("Conexión Impala ODBC", "Impala ODBC connection")}</label>
-          <select
+          <select data-config-field="connection_id"
             className="input mt-1"
             value={(config.connection_id as number | null) ?? ""}
             onChange={(event) => setCfg("connection_id", event.target.value ? Number(event.target.value) : null)}
@@ -183,6 +184,7 @@ export function SparkyConfig({
               </option>
             ))}
           </select>
+          <NodeConnectionCheck id={config.connection_id} />
           {impalaConnections.length === 0 && (
             <div className="helper">
               {tr(
@@ -233,7 +235,7 @@ export function SparkyConfig({
             <KeyRound className="h-3.5 w-3.5 text-violet-400" />
             {tr("Password desde Bóveda", "Password from Vault")}
           </label>
-          <select
+          <select data-config-field="password_secret_id"
             className="input mt-1"
             value={(config.password_secret_id as number | null) ?? ""}
             onChange={(event) => setCfg("password_secret_id", event.target.value ? Number(event.target.value) : null)}
@@ -245,6 +247,7 @@ export function SparkyConfig({
               </option>
             ))}
           </select>
+          <NodeSecretCheck id={(config.password_secret_id as number | null) ?? ""} />
           <div className="helper">
             {tr(
               "Dagflow lo lee al ejecutar y no guarda la contraseña en el nodo.",

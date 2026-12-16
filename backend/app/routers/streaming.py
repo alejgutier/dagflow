@@ -18,10 +18,12 @@ from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sse_starlette.sse import EventSourceResponse
 
-from ..auth import authenticate_request, authenticate_with_query_token
+from ..auth import authenticate_request
+from ..config import settings
+from ..crud.executions import get_execution
 from ..database import SessionLocal
 from ..models.execution import (
     Execution,
@@ -31,10 +33,11 @@ from ..models.execution import (
     NodeXCom,
 )
 from ..models.workflow import Workflow
-from ..models.workflow_permission import WorkflowPermission
-from ..engine.execution_events import parse_node_event_line
+from ..models.user import User
+from ..engine.execution_events import NODE_EVENT_LOG_PREFIX, parse_node_event_line
 from ..engine.live_handoff import mark_execution_stream_observer_ready
 from ..services.node_reuse import project_reused_node_timings
+from ..services.development_access import unlocked
 
 
 router = APIRouter(prefix="/api/executions", tags=["executions"])
@@ -47,6 +50,7 @@ TERMINAL = {
 }
 
 _SENSOR_EVENT_PREFIX = "::dagflow:sensor "
+_LOG_BATCH_SIZE = 500
 _LOOP_XCOM_KEY_MAP = {
     "quality_progress": "quality_progress",
     "loop_index": "loop_index",
@@ -366,7 +370,7 @@ def _serialize_status(execution: Execution) -> dict:
 
 
 async def _event_generator(
-    request: Request, execution_id: int
+    request: Request, execution_id: int, development_user: User | None = None, *, include_logs: bool = True
 ) -> AsyncGenerator[dict, None]:
     # EventSourceResponse has already committed the stream response before it
     # advances this generator. Release the bounded manual-launch handoff now,
@@ -389,7 +393,7 @@ async def _event_generator(
     sensor_log_states_initialized = False
 
     while True:
-        if await request.is_disconnected():
+        if await request.is_disconnected() or (development_user is not None and not unlocked(development_user, request)):
             return
 
         db = SessionLocal()
@@ -406,14 +410,30 @@ async def _event_generator(
                 sensor_log_states = _latest_sensor_log_states(db, execution_id)
                 sensor_log_states_initialized = True
 
-            # New log lines (batched up to 500 per tick)
-            new_logs = db.scalars(
+            # A state-only client must also advance past plain output. Capture
+            # the boundary before reading transitions so new rows stay eligible.
+            state_log_boundary = last_log_id
+            if not include_logs:
+                state_log_boundary = db.scalar(
+                    select(ExecutionLog.id).where(ExecutionLog.execution_id == execution_id)
+                    .order_by(ExecutionLog.id.desc()).limit(1)
+                ) or last_log_id
+            log_query = (
                 select(ExecutionLog)
                 .where(ExecutionLog.execution_id == execution_id)
                 .where(ExecutionLog.id > last_log_id)
                 .order_by(ExecutionLog.id.asc())
-                .limit(500)
-            ).all()
+                .limit(_LOG_BATCH_SIZE)
+            )
+            if not include_logs:
+                log_query = log_query.where(
+                    ExecutionLog.id <= state_log_boundary,
+                    or_(
+                        ExecutionLog.line.startswith(NODE_EVENT_LOG_PREFIX),
+                        ExecutionLog.line.startswith(_SENSOR_EVENT_PREFIX),
+                    ),
+                )
+            new_logs = db.scalars(log_query).all()
             for row in new_logs:
                 last_log_id = row.id
                 payload = _parse_sensor_event_line(row.line)
@@ -441,13 +461,16 @@ async def _event_generator(
                         # frame before publishing the terminal DB snapshot.
                         if recovered_missed_running:
                             await asyncio.sleep(0.025)
-                event_sequence += 1
-                yield {
-                    "event": "log",
-                    "data": json.dumps(
-                        {**_serialize_log(row), "event_sequence": event_sequence}
-                    ),
-                }
+                if include_logs:
+                    event_sequence += 1
+                    yield {
+                        "event": "log",
+                        "data": json.dumps(
+                            {**_serialize_log(row), "event_sequence": event_sequence}
+                        ),
+                    }
+            if not include_logs and len(new_logs) < _LOG_BATCH_SIZE:
+                last_log_id = max(last_log_id, state_log_boundary)
 
             # Node status changes
             cache_reused, cache_updated_at, sensor_xcom_states, loop_xcom_states = _runtime_xcom_state(
@@ -522,33 +545,23 @@ async def stream_execution(
     request: Request,
     token: str | None = Query(default=None, description="Legacy JWT query token."),
     after_id: int = Query(default=0, ge=0),
+    include_logs: bool = Query(default=True),
 ):
     """SSE stream of an execution. New clients authenticate with the session cookie."""
     db = SessionLocal()
     try:
-        user = (
-            authenticate_with_query_token(token, db)
-            if token
-            else authenticate_request(request, db)
-        )
-        execution = db.get(Execution, execution_id)
+        user = authenticate_request(request, db, token)
+        execution = get_execution(db, execution_id, owner_id=user.id)
         if not execution:
             raise HTTPException(status_code=404, detail="Execution not found")
         workflow = db.get(Workflow, execution.workflow_id)
         if not workflow:
             raise HTTPException(status_code=404, detail="Execution not found")
-        if workflow.owner_id != user.id:
-            allowed = db.scalar(
-                select(WorkflowPermission.id)
-                .where(WorkflowPermission.workflow_id == workflow.id)
-                .where(WorkflowPermission.user_id == user.id)
-            )
-            if not allowed:
-                raise HTTPException(status_code=404, detail="Execution not found")
+        development_user = user if workflow.development_mode and settings.desktop_development_password_gate else None
     finally:
         db.close()
     return EventSourceResponse(
-        _event_generator(request, execution_id),
+        _event_generator(request, execution_id, development_user, include_logs=include_logs),
         ping=15,
         # Starlette's global GZipMiddleware compresses streaming responses in
         # this runtime version and may buffer small SSE frames until the native

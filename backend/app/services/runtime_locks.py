@@ -230,6 +230,7 @@ def ensure_workflow_node_locks_for_execution(
     trigger: str,
     run_id: str,
     ttl_seconds: int = 21600,
+    commit: bool = True,
 ) -> None:
     seen: set[str] = set()
     lock_specs: list[tuple[str, str]] = []
@@ -251,14 +252,16 @@ def ensure_workflow_node_locks_for_execution(
     )
     existing_rows = db.scalars(select(RuntimeLock).where(RuntimeLock.lock_key.in_(lock_keys))).all()
     for existing in existing_rows:
-        if existing.execution_id != execution_id:
-            db.rollback()
-            raise RuntimeLockConflict(describe_workflow_node_lock(existing), lock=existing)
+        if existing.execution_id == execution_id:
+            continue
+        db.rollback()
+        raise RuntimeLockConflict(describe_workflow_node_lock(existing), lock=existing)
 
     existing_keys = {row.lock_key for row in existing_rows}
     missing = [(lock_key, node_key) for lock_key, node_key in lock_specs if lock_key not in existing_keys]
     if not missing:
-        db.commit()
+        if commit:
+            db.commit()
         return
 
     expires_at = now + timedelta(seconds=max(60, int(ttl_seconds or 21600)))
@@ -280,7 +283,10 @@ def ensure_workflow_node_locks_for_execution(
         for lock_key, node_key in missing
     )
     try:
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except IntegrityError:
         db.rollback()
         existing = db.scalars(select(RuntimeLock).where(RuntimeLock.lock_key.in_(lock_keys))).first()

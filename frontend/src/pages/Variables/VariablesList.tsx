@@ -1,3 +1,10 @@
+import { ResourceImpactPreview } from "../../components/ResourceImpactPreview";
+import { DraftModal } from "../../components/DraftModal";
+import { useFormDraft } from "../../hooks/useFormDraft";
+import { PageLoading } from "../../components/PageLoading";
+import { ListLoadError } from "../../components/ListLoadError";
+import { useListDetail } from "../../hooks/useListDetail";
+import { ResourceConfigurationReview } from "../../components/ResourceConfigurationReview";
 import { T, useTr } from "../../lib/i18n";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -5,7 +12,6 @@ import { Braces, Pencil, Plus, Trash2 } from "lucide-react";
 
 import { EmptyState } from "../../components/EmptyState";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { Modal } from "../../components/Modal";
 import { PageHeader } from "../../components/PageHeader";
 import { useToast } from "../../components/Toast";
 import { VariablesApi } from "../../lib/api";
@@ -38,7 +44,9 @@ function VariableForm({
   const tr = useTr();
   const qc = useQueryClient();
   const toast = useToast();
-  const [form, setForm] = useState<VariableFormState>(formFromVariable(initial));
+  const { values: form, setValues: setForm, accept, requestClose } = useFormDraft(
+    `variable:${initial?.id ?? "new"}`, () => formFromVariable(initial),
+  );
   const [error, setError] = useState<string | null>(null);
 
   const set = <K extends keyof VariableFormState>(key: K, value: VariableFormState[K]) =>
@@ -49,7 +57,7 @@ function VariableForm({
       const payload = {
         key: form.key.trim(),
         value: form.value,
-        description: null,
+        description: initial?.description ?? null,
         is_active: form.is_active,
       };
       return initial
@@ -57,6 +65,7 @@ function VariableForm({
         : VariablesApi.create(payload);
     },
     onSuccess: () => {
+      accept();
       qc.invalidateQueries({ queryKey: ["variables"] });
       toast.success(initial ? "Variable actualizada" : "Variable creada");
       onClose();
@@ -79,8 +88,9 @@ function VariableForm({
         save.mutate();
       }}
     >
+      {initial && <ResourceConfigurationReview kind="variable" id={initial.id} />}
       <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-sm text-sky-700 dark:text-sky-200">
-        <T es={"EE.UU"} en={"USA"} /> <code className="font-mono">***MI_VARIABLE</code> <T es={"dentro de la configuración de cualquier nodo. Para contraseñas o tokens usa la Bóveda. Las variables"} en={"within the configuration of any node. For passwords or tokens use the Vault. The variables"} /> <code className="font-mono"><T es={"***bucle.*"} en={"***loop.*"} /></code> <T es={"son internas del nodo Loop Start."} en={"They are internal to the Loop Start node."} />
+        <T es={"Usa"} en={"Use"} /> <code className="font-mono">***MI_VARIABLE</code> <T es={"dentro de la configuración de cualquier nodo. Para contraseñas o tokens usa la Bóveda. Las variables"} en={"within the configuration of any node. For passwords or tokens use the Vault. The variables"} /> <code className="font-mono">***loop.*</code> <T es={"son internas del nodo Loop Start."} en={"They are internal to the Loop Start node."} />
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -88,6 +98,7 @@ function VariableForm({
           <label className="label"><T es={"Llave"} en={"Key"} /></label>
           <input
             className="input-mono mt-1"
+            data-config-field="key"
             value={form.key}
             onChange={(event) => set("key", event.target.value)}
             placeholder="ENV_NAME"
@@ -103,6 +114,7 @@ function VariableForm({
           <label className="mt-2 flex items-center gap-2 text-sm text-ink-primary">
             <input
               type="checkbox"
+              data-config-field="is_active"
               checked={form.is_active}
               onChange={(event) => set("is_active", event.target.checked)}
             />
@@ -115,6 +127,7 @@ function VariableForm({
         <label className="label"><T es="Valor" en="Value" /></label>
         <textarea
           className="input-mono mt-1 min-h-[120px]"
+          data-config-field="value"
           value={form.value}
           onChange={(event) => set("value", event.target.value)}
           required
@@ -127,8 +140,13 @@ function VariableForm({
         </div>
       )}
 
+
+      {initial && (form.key.trim() !== initial.key || form.value !== initial.value || form.is_active !== initial.is_active) && (
+        <ResourceImpactPreview kind="variable" id={initial.id} />
+      )}
+
       <div className="flex justify-end gap-2 border-t border-line pt-4">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" onClick={requestClose ?? onClose}>
           <T es={"Cancelar"} en={"Cancel"} />
         </button>
         <button type="submit" className="btn-primary" disabled={save.isPending}>
@@ -149,7 +167,9 @@ export function VariablesList() {
     queryFn: VariablesApi.list,
     staleTime: tunneledAccess ? 5 * 60_000 : 30_000,
   });
-  const [editing, setEditing] = useState<GlobalVariable | null>(null);
+  const { item: editing, open: openDetail, close: closeDetail } = useListDetail(
+    "variable", variables.data, variables.isSuccess && !variables.isFetching,
+  );
   const [creating, setCreating] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GlobalVariable | null>(null);
 
@@ -174,7 +194,13 @@ export function VariablesList() {
         }
       />
 
-      {(variables.data ?? []).length === 0 ? (
+      {variables.isError && (
+        <ListLoadError message={tr("No se pudieron cargar las variables.", "Variables could not be loaded.")}
+          onRetry={() => void variables.refetch()} retrying={variables.isFetching} />
+      )}
+      {variables.isLoading ? (
+        <PageLoading variant="table" title={tr("Cargando variables", "Loading variables")} />
+      ) : variables.isError && !variables.data?.length ? null : (variables.data ?? []).length === 0 ? (
         <EmptyState
           title={tr("Sin variables", "No variables")}
           description={tr("Crea variables para parametrizar rutas, ambientes, tablas o flags sin editar cada nodo.", "Create variables to parameterize routes, environments, tables or flags without editing each node.")}
@@ -222,11 +248,13 @@ export function VariablesList() {
                   </td>
                   <td className="table-td text-ink-secondary">{formatDate(variable.updated_at)}</td>
                   <td className="table-td text-right">
-                    <button className="btn-ghost" onClick={() => setEditing(variable)}>
+                    <button className="btn-ghost" onClick={() => openDetail(variable)}
+                      aria-label={tr(`Editar variable ${variable.key}`, `Edit variable ${variable.key}`)}>
                       <Pencil className="h-4 w-4" />
                     </button>
                     <button
                       className="btn-ghost text-rose-600 hover:bg-rose-500/10"
+                      aria-label={tr(`Eliminar variable ${variable.key}`, `Delete variable ${variable.key}`)}
                       onClick={() => setDeleteTarget(variable)}
                     >
                       <Trash2 className="h-4 w-4" />
@@ -239,22 +267,23 @@ export function VariablesList() {
         </div>
       )}
 
-      <Modal
+      <DraftModal
         open={creating || editing !== null}
         onClose={() => {
           setCreating(false);
-          setEditing(null);
+          closeDetail();
         }}
         title={editing ? tr(`Editar variable: ${editing.key}`, `Edit variable: ${editing.key}`) : tr("Nueva variable", "New variable")}
       >
         <VariableForm
+          key={editing?.id ?? "new"}
           initial={editing}
           onClose={() => {
             setCreating(false);
-            setEditing(null);
+            closeDetail();
           }}
         />
-      </Modal>
+      </DraftModal>
       <ConfirmDialog
         open={deleteTarget !== null}
         title={tr("Eliminar variable", "Delete variable")}
@@ -263,6 +292,7 @@ export function VariablesList() {
             ? tr(`Se eliminará "${deleteTarget.key}". Los flujos que la usen podrían requerir ajuste.`, `"${deleteTarget.key}" will be removed. Flows that use it may require adjustment.`)
             : ""
         }
+        details={deleteTarget && <ResourceImpactPreview kind="variable" id={deleteTarget.id} />}
         confirmLabel={remove.isPending ? "Eliminando..." : tr("Eliminar", "Eliminate")}
         loading={remove.isPending}
         onCancel={() => setDeleteTarget(null)}

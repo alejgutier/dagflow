@@ -180,9 +180,26 @@ class ExecutionDetailRead(ExecutionRead):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ExecutionHistoryRead(BaseModel):
+    items: List[ExecutionRead]
+    total: int
+    page: int
+    page_size: int
+    kind_counts: Dict[str, int]
+    status_counts: Dict[str, int]
+
+
 class ExecutionCanvasFailureRead(BaseModel):
     category: str
     action: str
+
+
+class ExecutionCanvasSensorRead(BaseModel):
+    condition_type: Optional[str] = None
+    phase: Optional[str] = None
+    observed: Optional[str] = None
+    attempt: Optional[int] = None
+    next_check_at: Optional[datetime] = None
 
 
 class ExecutionCanvasNodeRead(BaseModel):
@@ -194,6 +211,7 @@ class ExecutionCanvasNodeRead(BaseModel):
     run: Optional[NodeExecutionRead] = None
     decision: Optional[Literal["true", "false", "approved", "rejected"]] = None
     failure: Optional[ExecutionCanvasFailureRead] = None
+    sensor: Optional[ExecutionCanvasSensorRead] = None
     internal_graph: Optional[ExecutionCanvasGraphRead] = None
 
 
@@ -209,6 +227,11 @@ class ExecutionCanvasGraphRead(BaseModel):
     edges: list[ExecutionCanvasEdgeRead]
 
 
+class ExecutionCanvasInternalScopeRead(BaseModel):
+    super_node_key: str
+    target_node_key: str
+
+
 class ExecutionCanvasRead(ExecutionCanvasGraphRead):
     id: int
     workflow_id: int
@@ -218,3 +241,4 @@ class ExecutionCanvasRead(ExecutionCanvasGraphRead):
     finished_at: Optional[datetime] = None
     error_message: Optional[str] = None
     graph_source: Literal["execution", "version", "unavailable"]
+    internal_scope: Optional[ExecutionCanvasInternalScopeRead] = None

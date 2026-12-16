@@ -169,6 +169,11 @@ NODE_CONTRACTS: dict[NodeType, NodeContract] = {
         runtime_scope="global",
     ),
     NodeType.QUERY_LZ: _contract(NodeType.QUERY_LZ, output_dataset=True, preview="table"),
+    # Reads explicitly pinned sources outside the graph, like a dataset reader.
+    NodeType.NEXO: _contract(NodeType.NEXO, output_dataset=True, preview="table"),
+    NodeType.PARADOX: _contract(NodeType.PARADOX, output_dataset=True, preview="table"),
+    NodeType.MIMIC: _contract(NodeType.MIMIC, output_dataset=True, preview="table"),
+    NodeType.SEMANTIC: _contract(NodeType.SEMANTIC, output_dataset=True, preview="table"),
     NodeType.HARBOR: _contract(NodeType.HARBOR, preview="terminal", runtime_scope="external"),
     NodeType.RUN_CDP_JOB: _contract(NodeType.RUN_CDP_JOB, preview="terminal", runtime_scope="external"),
 }

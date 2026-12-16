@@ -1,10 +1,11 @@
 import { T, useTr } from "../../lib/i18n";
+import { useFormDraft } from "../../hooks/useFormDraft";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { IntegrationConnectionsApi, SchedulesApi } from "../../lib/api";
 import { useToast } from "../../components/Toast";
 import { friendlyErrorMessage } from "../../lib/errors";
-import { BOGOTA_TIME_ZONE_LABEL } from "../../lib/bogotaTime";
+import { BOGOTA_TIME_ZONE_LABEL, bogotaDateTimeInput } from "../../lib/bogotaTime";
 import type {
   IntegrationConnection,
   Schedule,
@@ -50,6 +51,7 @@ interface CronBuilderState {
   every_minutes: number;
   every_hours: number;
   minute: number;
+  second: number;
   time: string;
   day_of_week: number;
   day_of_month: number;
@@ -67,17 +69,19 @@ function emptyCronBuilder(): CronBuilderState {
     every_minutes: 15,
     every_hours: 2,
     minute: 0,
-    time: "08:00",
+    second: 0,
+    time: "08:00:00",
     day_of_week: 0,
     day_of_month: 1,
     advanced_expression: "",
   };
 }
 
-function timeFromParts(hour: string, minute: string) {
+function timeFromParts(hour: string, minute: string, second: string) {
   const h = clampNumber(Number(hour), 0, 23, 8);
   const m = clampNumber(Number(minute), 0, 59, 0);
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  const s = clampNumber(Number(second), 0, 59, 0);
+  return [h, m, s].map(value => String(value).padStart(2, "0")).join(":");
 }
 
 function parseCronExpression(expression?: string | null): CronBuilderState {
@@ -85,10 +89,11 @@ function parseCronExpression(expression?: string | null): CronBuilderState {
   const value = (expression ?? "").trim();
   if (!value) return base;
   const parts = value.split(/\s+/);
-  if (parts.length !== 5) {
+  const [minute, hour, dayOfMonth, month, dayOfWeek, second = "0"] = parts;
+  if ((parts.length !== 5 && parts.length !== 6) || !/^\d{1,2}$/.test(second) || Number(second) > 59) {
     return { ...base, mode: "advanced", advanced_expression: value };
   }
-  const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
+  base.second = Number(second);
   const everyMinute = minute.match(/^\*\/(\d+)$/);
   if (everyMinute && hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
     return {
@@ -109,14 +114,14 @@ function parseCronExpression(expression?: string | null): CronBuilderState {
     };
   }
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
-    return { ...base, mode: "daily", time: timeFromParts(hour, minute), advanced_expression: value };
+    return { ...base, mode: "daily", time: timeFromParts(hour, minute, second), advanced_expression: value };
   }
   const weekdayIndex = CRON_WEEKDAY_NAMES.indexOf(dayOfWeek.toLowerCase());
   if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && dayOfMonth === "*" && month === "*" && weekdayIndex >= 0) {
     return {
       ...base,
       mode: "weekly",
-      time: timeFromParts(hour, minute),
+      time: timeFromParts(hour, minute, second),
       day_of_week: weekdayIndex,
       advanced_expression: value,
     };
@@ -125,7 +130,7 @@ function parseCronExpression(expression?: string | null): CronBuilderState {
     return {
       ...base,
       mode: "monthly",
-      time: timeFromParts(hour, minute),
+      time: timeFromParts(hour, minute, second),
       day_of_month: clampNumber(Number(dayOfMonth), 1, 31, 1),
       advanced_expression: value,
     };
@@ -134,37 +139,42 @@ function parseCronExpression(expression?: string | null): CronBuilderState {
 }
 
 function splitTime(value: string) {
-  const [hour = "08", minute = "00"] = value.split(":");
+  const [hour = "08", minute = "00", second = "00"] = value.split(":");
   return {
     hour: clampNumber(Number(hour), 0, 23, 8),
     minute: clampNumber(Number(minute), 0, 59, 0),
+    second: clampNumber(Number(second), 0, 59, 0),
   };
 }
 
 function buildCronExpression(cron: CronBuilderState) {
   const time = splitTime(cron.time);
+  const second = clampNumber(cron.second, 0, 59, 0);
+  const repeatSecond = second ? ` ${second}` : "";
+  const timeSecond = time.second ? ` ${time.second}` : "";
   if (cron.mode === "minutes") {
-    return `*/${clampNumber(cron.every_minutes, 1, 59, 15)} * * * *`;
+    return `*/${clampNumber(cron.every_minutes, 1, 59, 15)} * * * *${repeatSecond}`;
   }
   if (cron.mode === "hours") {
-    return `${clampNumber(cron.minute, 0, 59, 0)} */${clampNumber(cron.every_hours, 1, 23, 2)} * * *`;
+    return `${clampNumber(cron.minute, 0, 59, 0)} */${clampNumber(cron.every_hours, 1, 23, 2)} * * *${repeatSecond}`;
   }
   if (cron.mode === "daily") {
-    return `${time.minute} ${time.hour} * * *`;
+    return `${time.minute} ${time.hour} * * *${timeSecond}`;
   }
   if (cron.mode === "weekly") {
-    return `${time.minute} ${time.hour} * * ${CRON_WEEKDAY_NAMES[cron.day_of_week] ?? "mon"}`;
+    return `${time.minute} ${time.hour} * * ${CRON_WEEKDAY_NAMES[cron.day_of_week] ?? "mon"}${timeSecond}`;
   }
   if (cron.mode === "monthly") {
-    return `${time.minute} ${time.hour} ${clampNumber(cron.day_of_month, 1, 31, 1)} * *`;
+    return `${time.minute} ${time.hour} ${clampNumber(cron.day_of_month, 1, 31, 1)} * *${timeSecond}`;
   }
   return cron.advanced_expression.trim();
 }
 
 function cronSummary(cron: CronBuilderState) {
-  if (cron.mode === "minutes") return `Se ejecutará cada ${clampNumber(cron.every_minutes, 1, 59, 15)} minutos.`;
+  const second = clampNumber(cron.second, 0, 59, 0);
+  if (cron.mode === "minutes") return `Se ejecutará cada ${clampNumber(cron.every_minutes, 1, 59, 15)} minutos, en el segundo ${second}.`;
   if (cron.mode === "hours") {
-    return `Se ejecutará cada ${clampNumber(cron.every_hours, 1, 23, 2)} horas, en el minuto ${clampNumber(cron.minute, 0, 59, 0)}.`;
+    return `Se ejecutará cada ${clampNumber(cron.every_hours, 1, 23, 2)} horas, en el minuto ${clampNumber(cron.minute, 0, 59, 0)} y segundo ${second}.`;
   }
   if (cron.mode === "daily") return `Se ejecutará todos los días a las ${cron.time}.`;
   if (cron.mode === "weekly") {
@@ -212,7 +222,7 @@ function emptyForm(workflows: Workflow[]): FormState {
     workflow_id: workflows[0]?.id ?? "",
     name: "",
     frequency: "daily",
-    run_at_time: "08:00",
+    run_at_time: "08:00:00",
     day_of_week: 0,
     day_of_month: 1,
     cron_expression: "",
@@ -248,11 +258,11 @@ function fromSchedule(s: Schedule): FormState {
     workflow_id: s.workflow_id,
     name: s.name,
     frequency: s.frequency,
-    run_at_time: s.run_at_time ?? "08:00",
+    run_at_time: s.run_at_time ?? "08:00:00",
     day_of_week: s.day_of_week ?? 0,
     day_of_month: s.day_of_month ?? 1,
     cron_expression: s.cron_expression ?? "",
-    run_once_at: s.run_once_at ? s.run_once_at.slice(0, 16) : "",
+    run_once_at: bogotaDateTimeInput(s.run_once_at),
     is_active: s.is_active,
     catchup_enabled: s.catchup_enabled,
     catchup_window_days: s.catchup_window_days,
@@ -304,11 +314,9 @@ export function ScheduleForm({
     queryKey: ["integration-connections"],
     queryFn: IntegrationConnectionsApi.list,
   });
-  const [form, setForm] = useState<FormState>(
-    initial ? fromSchedule(initial) : emptyForm(workflows),
-  );
-  const [cron, setCronState] = useState<CronBuilderState>(() =>
-    parseCronExpression(initial?.cron_expression),
+  const { values: { form, cron }, setValues, accept, requestClose } = useFormDraft(
+    `schedule:${initial?.id ?? "new"}`,
+    () => ({ form: initial ? fromSchedule(initial) : emptyForm(workflows), cron: parseCronExpression(initial?.cron_expression) }),
   );
   const [error, setError] = useState<string | null>(null);
   const impalaConnections = useMemo(
@@ -320,9 +328,9 @@ export function ScheduleForm({
   );
 
   const set = <K extends keyof FormState>(k: K, v: FormState[K]) =>
-    setForm((f) => ({ ...f, [k]: v }));
+    setValues((draft) => ({ ...draft, form: { ...draft.form, [k]: v } }));
   const setCron = <K extends keyof CronBuilderState>(k: K, v: CronBuilderState[K]) =>
-    setCronState((c) => ({ ...c, [k]: v }));
+    setValues((draft) => ({ ...draft, cron: { ...draft.cron, [k]: v } }));
 
   const submit = useMutation({
     mutationFn: () => {
@@ -387,6 +395,7 @@ export function ScheduleForm({
       return initial ? SchedulesApi.update(initial.id, body) : SchedulesApi.create(body);
     },
     onSuccess: () => {
+      accept();
       qc.invalidateQueries({ queryKey: ["schedules"] });
       qc.invalidateQueries({ queryKey: ["schedule-calendar"] });
       onClose();
@@ -443,6 +452,7 @@ export function ScheduleForm({
           <label className="label"><T es={"Flujo"} en={"Workflow"} /></label>
           <select
             className="input mt-1"
+            aria-label={tr("Flujo", "Workflow")}
             value={form.workflow_id}
             onChange={(e) => set("workflow_id", Number(e.target.value))}
             required
@@ -470,6 +480,7 @@ export function ScheduleForm({
         <label className="label"><T es={"Frecuencia"} en={"Frequency"} /></label>
         <select
           className="input mt-1"
+          aria-label={tr("Frecuencia", "Frequency")}
           value={form.frequency}
           onChange={(e) => set("frequency", e.target.value as ScheduleFrequency)}
         >
@@ -489,6 +500,8 @@ export function ScheduleForm({
             </label>
             <input
               type="time"
+              step={1}
+              aria-label={tr("Hora del día", "Time of day")}
               className="input mt-1"
               value={form.run_at_time}
               onChange={(e) => set("run_at_time", e.target.value)}
@@ -496,7 +509,7 @@ export function ScheduleForm({
             />
             {form.frequency === "hourly" && (
               <p className="mt-1 text-xs text-ink-secondary">
-                <T es={"(sólo se usan los minutos)"} en={"(only minutes are used)"} />
+                <T es={"Se ejecuta cada hora en el minuto y segundo indicados."} en={"Runs every hour at the selected minute and second."} />
               </p>
             )}
           </div>
@@ -539,6 +552,8 @@ export function ScheduleForm({
           </label>
           <input
             type="datetime-local"
+            step={1}
+            aria-label={tr("Fecha y hora", "Date and time")}
             className="input mt-1"
             value={form.run_once_at}
             onChange={(e) => set("run_once_at", e.target.value)}
@@ -555,6 +570,7 @@ export function ScheduleForm({
             </label>
             <select
               className="input mt-1"
+              aria-label={tr("Recurrencia personalizada", "Custom recurrence")}
               value={cron.mode}
               onChange={(e) => setCron("mode", e.target.value as CronMode)}
             >
@@ -628,11 +644,21 @@ export function ScheduleForm({
             </div>
           )}
 
+          {(cron.mode === "minutes" || cron.mode === "hours") && (
+            <label className="block">
+              <span className="label"><T es={"Segundo del minuto"} en={"Second of the minute"} /></span>
+              <input type="number" min={0} max={59} step={1} className="input mt-1 w-28"
+                value={cron.second ?? 0} onChange={(e) => setCron("second", clampNumber(Number(e.target.value), 0, 59, 0))}
+                required />
+            </label>
+          )}
+
           {cron.mode === "daily" && (
             <div>
               <label className="label"><T es={"Hora de ejecución"} en={"Execution time"} /></label>
               <input
                 type="time"
+                step={1}
                 className="input mt-1"
                 value={cron.time}
                 onChange={(e) => setCron("time", e.target.value)}
@@ -661,6 +687,7 @@ export function ScheduleForm({
                 <label className="label"><T es={"Hora de ejecución"} en={"Execution time"} /></label>
                 <input
                   type="time"
+                  step={1}
                   className="input mt-1"
                   value={cron.time}
                   onChange={(e) => setCron("time", e.target.value)}
@@ -693,6 +720,7 @@ export function ScheduleForm({
                 <label className="label"><T es={"Hora de ejecución"} en={"Execution time"} /></label>
                 <input
                   type="time"
+                  step={1}
                   className="input mt-1"
                   value={cron.time}
                   onChange={(e) => setCron("time", e.target.value)}
@@ -713,7 +741,8 @@ export function ScheduleForm({
                 required
               />
               <p className="mt-1 text-xs text-ink-secondary">
-                <T es={"Úsalo sólo para casos especiales. Formato interno de 5 campos."} en={"Use it only for special cases. Internal 5-field format."} />
+                <T es={"Cinco campos cron y un segundo fijo opcional al final (*/15 * * * * 30)."}
+                   en={"Five cron fields with an optional fixed second at the end (*/15 * * * * 30)."} />
               </p>
             </div>
           )}
@@ -1096,7 +1125,7 @@ export function ScheduleForm({
       )}
 
       <div className="flex justify-end gap-2">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" onClick={requestClose ?? onClose}>
           <T es={"Cancelar"} en={"Cancel"} />
         </button>
         <button type="submit" className="btn-primary" disabled={submit.isPending}>

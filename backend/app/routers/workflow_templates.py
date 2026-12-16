@@ -1869,7 +1869,7 @@ def _template_by_id(template_id: str) -> WorkflowTemplateRead | None:
 
 
 def _workflow_name_exists(db: Session, name: str) -> bool:
-    return db.scalar(select(Workflow.id).where(Workflow.name == name)) is not None
+    return db.scalar(select(Workflow.id).where(Workflow.name == name, Workflow.development_mode.is_(False))) is not None
 
 
 def _unique_workflow_name(db: Session, base: str) -> str:

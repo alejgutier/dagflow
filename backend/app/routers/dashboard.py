@@ -67,6 +67,7 @@ def dashboard_summary(
     failed_stmt = (
         select(func.count(Execution.id))
         .join(Workflow, Workflow.id == Execution.workflow_id)
+        .where(Workflow.development_mode.is_(False))
         .where(Execution.status == ExecutionStatus.FAILED)
         .where(Execution.created_at >= since)
     )
@@ -154,6 +155,7 @@ def dashboard_summary(
     recent_failures_stmt = (
         select(Execution, Workflow.name)
         .join(Workflow, Workflow.id == Execution.workflow_id)
+        .where(Workflow.development_mode.is_(False))
         .where(Execution.status == ExecutionStatus.FAILED)
         .where(Execution.created_at >= since)
         .order_by(Execution.created_at.desc())
@@ -178,7 +180,7 @@ def dashboard_summary(
         for execution, workflow_name in db.execute(recent_failures_stmt).all()
     ]
 
-    accessible_workflows_stmt = select(func.count(distinct(Workflow.id)))
+    accessible_workflows_stmt = select(func.count(distinct(Workflow.id))).where(Workflow.development_mode.is_(False))
     if owner_scope is not None:
         accessible_workflows_stmt = (
             accessible_workflows_stmt.outerjoin(

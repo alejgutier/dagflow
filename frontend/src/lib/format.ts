@@ -1,5 +1,6 @@
 import { APP_TIME_ZONE } from "./workflowParameters";
-import { formatBogotaDate } from "./bogotaTime";
+import { formatBogotaDate, parseBogotaDate } from "./bogotaTime";
+import type { Execution } from "./types";
 
 const ISO_WITHOUT_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/;
 
@@ -31,6 +32,25 @@ export function formatDate(
   }
 }
 
+type ExecutionDateFields = Pick<Execution, "logical_date" | "created_at" | "schedule_id" | "trigger" | "run_config">;
+
+export function hasScheduledLogicalDate(execution: ExecutionDateFields): boolean {
+  const trigger = execution.run_config?.original_trigger ?? execution.trigger;
+  // Occurrences are stored as Bogotá civil times. A manual run of a schedule
+  // follows the runner's UTC convention, just like an ordinary manual run.
+  if (trigger === "schedule_manual") return false;
+  return Boolean(execution.schedule_id || execution.run_config?.schedule_id || execution.run_config?.backfill
+    || trigger === "schedule" || trigger === "schedule_retry" || trigger === "backfill");
+}
+
+export function formatExecutionLogicalDate(execution: ExecutionDateFields, language: "es" | "en" = "es"): string {
+  if (execution.logical_date && hasScheduledLogicalDate(execution)) {
+    const showSeconds = Boolean(parseBogotaDate(execution.logical_date)?.getUTCSeconds());
+    return formatBogotaDate(execution.logical_date, language, showSeconds);
+  }
+  return formatDate(execution.logical_date ?? execution.created_at, language);
+}
+
 export function formatDuration(start?: string | null, end?: string | null): string {
   if (!start) return "—";
   const startMs = parseApiDate(start)?.getTime() ?? NaN;
@@ -59,9 +79,11 @@ export function describeFrequency(s: {
   const t = s.run_at_time || "00:00";
   switch (s.frequency) {
     case "once":
-      return s.run_once_at ? `Una sola vez · ${formatBogotaDate(s.run_once_at)}` : "Una sola vez";
-    case "hourly":
-      return `Cada hora al :${t.split(":")[1] ?? "00"}`;
+      return s.run_once_at ? `Una sola vez · ${formatBogotaDate(s.run_once_at, "es", true)}` : "Una sola vez";
+    case "hourly": {
+      const [, minute = "00", second = "00"] = t.split(":");
+      return `Cada hora al :${minute}:${second}`;
+    }
     case "daily":
       return `Diario a las ${t}`;
     case "weekly":

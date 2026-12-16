@@ -5,31 +5,17 @@ import calendar
 from datetime import datetime, timedelta
 from typing import Iterable
 
-from apscheduler.triggers.cron import CronTrigger
-
 try:
     from zoneinfo import ZoneInfo
 except ImportError:  # pragma: no cover
     from backports.zoneinfo import ZoneInfo  # type: ignore
 
 from ..models.schedule import Schedule, ScheduleFrequency
+from ..schedule_timing import schedule_cron_trigger, schedule_time_parts
 
 
 class BackfillRangeTooLarge(ValueError):
     """Raised when a requested backfill would create more than the allowed runs."""
-
-
-def _parse_hhmm(value: str | None) -> tuple[int, int]:
-    if not value:
-        return (0, 0)
-    try:
-        hour_raw, minute_raw, *_ = value.split(":") + ["0"]
-        return (
-            max(0, min(23, int(hour_raw))),
-            max(0, min(59, int(minute_raw))),
-        )
-    except (TypeError, ValueError):
-        return (0, 0)
 
 
 def _as_tz(value: datetime, tz: ZoneInfo) -> datetime:
@@ -48,6 +34,7 @@ def _monthly_occurrences(
     day: int,
     hour: int,
     minute: int,
+    second: int,
 ) -> Iterable[datetime]:
     year = start.year
     month = start.month
@@ -60,7 +47,7 @@ def _monthly_occurrences(
                 day=day,
                 hour=hour,
                 minute=minute,
-                second=0,
+                second=second,
                 microsecond=0,
             )
             if start <= candidate <= end:
@@ -87,7 +74,7 @@ def schedule_occurrences(
 
     start_tz = _as_tz(start, tz)
     end_tz = _as_tz(end, tz)
-    hour, minute = _parse_hhmm(schedule.run_at_time)
+    hour, minute, second = schedule_time_parts(schedule.run_at_time)
     occurrences: list[datetime] = []
 
     def add(value: datetime) -> None:
@@ -104,7 +91,7 @@ def schedule_occurrences(
         return occurrences
 
     if schedule.frequency == ScheduleFrequency.HOURLY:
-        cursor = start_tz.replace(minute=minute, second=0, microsecond=0)
+        cursor = start_tz.replace(minute=minute, second=second, microsecond=0)
         if cursor < start_tz:
             cursor += timedelta(hours=1)
         while cursor <= end_tz:
@@ -113,7 +100,7 @@ def schedule_occurrences(
         return occurrences
 
     if schedule.frequency == ScheduleFrequency.DAILY:
-        cursor = start_tz.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        cursor = start_tz.replace(hour=hour, minute=minute, second=second, microsecond=0)
         if cursor < start_tz:
             cursor += timedelta(days=1)
         while cursor <= end_tz:
@@ -127,7 +114,7 @@ def schedule_occurrences(
         anchor = _as_tz(schedule.created_at, tz).replace(
             hour=hour,
             minute=minute,
-            second=0,
+            second=second,
             microsecond=0,
         )
         anchor += timedelta(days=(weekday - anchor.weekday()) % 7)
@@ -149,6 +136,7 @@ def schedule_occurrences(
             day=max(1, min(31, day)),
             hour=hour,
             minute=minute,
+            second=second,
         ):
             add(occurrence)
         return occurrences
@@ -156,7 +144,7 @@ def schedule_occurrences(
     if schedule.frequency == ScheduleFrequency.CRON:
         if not schedule.cron_expression:
             return occurrences
-        trigger = CronTrigger.from_crontab(schedule.cron_expression, timezone=tz)
+        trigger = schedule_cron_trigger(schedule.cron_expression, timezone=tz)
         previous = None
         current = trigger.get_next_fire_time(previous, start_tz)
         while current and current <= end_tz:

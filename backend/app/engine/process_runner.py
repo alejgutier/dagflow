@@ -21,6 +21,7 @@ from ..services.runtime_security import sanitize_log_line
 
 
 LogFn = Callable[[str, str], None]
+LogBatchFn = Callable[[list[tuple[str, str]]], None]
 
 PASSWORD_PROMPT_RE = re.compile(
     r"(?:^|[\s>])"
@@ -75,6 +76,7 @@ def run_subprocess(
     stdin_close_after_send_seconds: Optional[float] = _STDIN_CLOSE_GRACE_SECONDS,
     timeout: Optional[int] = None,
     on_line: Optional[LogFn] = None,
+    on_batch: Optional[LogBatchFn] = None,
     cancel_event: Optional[threading.Event] = None,
     log_command: bool = True,
     stdin_disabled: bool = False,
@@ -84,7 +86,8 @@ def run_subprocess(
     If `cancel_event` is set during execution, the process is terminated.
     If `timeout` (seconds) is reached, the process is terminated and a system
     log line is emitted. Every callback is delivered on the calling thread so
-    consumers may safely use thread-affine execution state.
+    consumers may safely use thread-affine execution state. With `on_line`
+    and `on_batch` set, pipe output is delivered in batches.
     """
     full_env = os.environ.copy()
     if env:
@@ -115,15 +118,21 @@ def run_subprocess(
         # queue preserves backpressure when a child emits output very quickly.
         pending_logs.put((stream, sanitized))
 
-    def _drain_logs(limit: Optional[int] = None) -> int:
+    def _drain_logs(limit: int = _LOG_DRAIN_BATCH_SIZE) -> int:
         delivered = 0
-        while limit is None or delivered < limit:
+        batch: list[tuple[str, str]] = []
+        while delivered < limit:
             try:
                 stream, line = pending_logs.get_nowait()
             except Empty:
                 break
-            _deliver_log(stream, line)
+            if on_batch is None:
+                _deliver_log(stream, line)
+            else:
+                batch.append((stream, line))
             delivered += 1
+        if on_batch is not None and batch:
+            on_batch(batch)
         return delivered
 
     if on_line and log_command:
@@ -328,8 +337,7 @@ def run_subprocess(
                     continue
                 buffer += char
                 recent = (recent + char)[-240:]
-                visible_recent = _ANSI_CONTROL_RE.sub("", recent)
-                if stdin_text is not None and PASSWORD_PROMPT_RE.search(visible_recent):
+                if stdin_text is not None and PASSWORD_PROMPT_RE.search(_ANSI_CONTROL_RE.sub("", recent)):
                     if buffer:
                         _emit(buffer, replace=replace_mode, force=True)
                     buffer = ""
@@ -435,7 +443,8 @@ def run_subprocess(
             _drain_logs(_LOG_DRAIN_BATCH_SIZE)
             out_thread.join(timeout=0.01)
             err_thread.join(timeout=0.01)
-        _drain_logs()
+        while _drain_logs() == _LOG_DRAIN_BATCH_SIZE:
+            pass
 
     return process.returncode if process.returncode is not None else -1
 

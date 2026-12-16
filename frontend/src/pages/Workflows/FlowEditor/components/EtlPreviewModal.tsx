@@ -3,12 +3,14 @@ import { Loader2, Table2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Modal } from "../../../../components/Modal";
-import type { EtlPreview } from "../../../../lib/types";
+import type { DatasetTransformResult, EtlPreview } from "../../../../lib/types";
 import type { PreviewColumnFilters, PreviewSort } from "../previewTable";
 import { EtlReportPreview, hasSpecializedEtlReportPreview } from "./EtlReportPreview";
 import { PreviewDataTable } from "./PreviewDataTable";
+import { DatasetTransformPanel } from "./DatasetTransformPanel";
 
 export interface EtlPreviewModalContext {
+  transform?: { workflowId: number; onSave: (nodeKey: string, name: string, step: DatasetTransformResult) => boolean };
   reportNavigation?: { active: boolean; onReport: () => void; onTable: () => void };
   onInspectQualityResults?: (filters: PreviewColumnFilters) => void;
   columnFilters: PreviewColumnFilters;
@@ -47,6 +49,9 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
   const tr = useTr();
   const [detail, setDetail] = useState(false);
   useEffect(() => { setDetail(false); }, [ctx.open, ctx.preview?.node_key]);
+  const [showTransform, setShowTransform] = useState(false);
+  const [transformOpened, setTransformOpened] = useState(false);
+  useEffect(() => { setShowTransform(false); setTransformOpened(false); }, [ctx.open, ctx.preview?.node_key]);
   const {
     columnFilters,
     columnOffset,
@@ -88,6 +93,12 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
       bodyClassName="min-h-0 flex-1 overflow-hidden px-4 py-3"
       footer={
         <>
+          {ctx.transform && preview?.transform_source && (
+            <button type="button" className="btn-secondary" aria-expanded={showTransform}
+              onClick={() => { setTransformOpened(true); setShowTransform((shown) => !shown); }}>
+              {showTransform ? tr("Ocultar transformación", "Hide transformation") : tr("Probar transformación", "Test a transformation")}
+            </button>
+          )}
           <button
             type="button"
             className="btn-secondary"
@@ -124,6 +135,17 @@ export function EtlPreviewModal({ ctx }: EtlPreviewModalProps) {
         {!isPending && isError && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
             {errorMessage}
+          </div>
+        )}
+
+        {transformOpened && ctx.transform && preview?.transform_source && (
+          <div hidden={!showTransform}>
+            <DatasetTransformPanel key={preview.node_key} preview={preview} workflowId={ctx.transform.workflowId}
+              refreshing={isPending} onSave={(nodeKey, name, step) => {
+                const saved = ctx.transform?.onSave(nodeKey, name, step) ?? false;
+                if (saved) onClose();
+                return saved;
+              }} />
           </div>
         )}
 

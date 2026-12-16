@@ -421,6 +421,7 @@ def evaluate_schedule_condition(
     schedule: Schedule,
     *,
     logical_date: datetime | None = None,
+    resolved_parameters: dict[str, Any] | None = None,
 ) -> ScheduleConditionResult:
     if schedule.condition_type != CONDITION_IMPALA_SHOW_TABLE_STATS:
         return ScheduleConditionResult(
@@ -433,7 +434,7 @@ def evaluate_schedule_condition(
     try:
         connection = _connection_for_schedule(db, schedule, config.get("connection_id"))
         dsn = _dsn_from_connection(connection)
-        parameters = _resolve_workflow_parameters_for_logical_date(
+        parameters = resolved_parameters if resolved_parameters is not None else _resolve_workflow_parameters_for_logical_date(
             getattr(schedule.workflow, "parameters", None),
             logical_date,
         )

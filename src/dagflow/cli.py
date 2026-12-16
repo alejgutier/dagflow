@@ -693,15 +693,27 @@ def _run_local_server(
             _print_shutdown_complete()
         return
 
+    development_gate = windows or args.host in {"localhost", "127.0.0.1"}
+    if development_gate:
+        os.environ["DAGFLOW_DESKTOP_DEVELOPMENT_PASSWORD_GATE"] = "true"
+    if development_gate and not windows:
+        from .windows_local import DesktopEndpoint
+
+        endpoint = DesktopEndpoint(args.port, secrets.token_hex(32))
+        os.environ["DAGFLOW_DESKTOP_TOKEN"] = endpoint.token
+        lifetime.callback(os.environ.pop, "DAGFLOW_DESKTOP_TOKEN", None)
+        browser_url = endpoint.browser_url.replace(endpoint.url, url, 1)
+        application = "dagflow.windows_local:local_desktop_app"
+
     config = uvicorn.Config(
         application,
         host=args.host,
         port=int(args.port),
         reload=args.reload,
-        factory=windows,
+        factory=endpoint is not None,
         log_level=log_level,
         access_log=access_log,
-        proxy_headers=not windows,
+        proxy_headers=not development_gate,
     )
     server = uvicorn.Server(config)
     if args.reload:
@@ -784,7 +796,7 @@ def _run_local_server(
             )
         ready = (
             wait_for_desktop(home, stop_event=server_stopped) is not None
-            if endpoint is not None else _wait_for_http_ready(ready_url, stop_event=server_stopped)
+            if windows else _wait_for_http_ready(ready_url, stop_event=server_stopped)
         )
         if ready:
             _print_ready(url, opened_browser=not args.no_browser)

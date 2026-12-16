@@ -211,9 +211,13 @@ def authenticate_request(
     db: Session,
     bearer_token: Optional[str] = None,
 ) -> User:
-    if not settings.auth_enabled:
-        return get_or_create_local_user(db)
-    return _user_from_token(token_from_request(request, bearer_token), db)
+    user = (_user_from_token(token_from_request(request, bearer_token), db)
+            if settings.auth_enabled else get_or_create_local_user(db))
+    if settings.desktop_development_password_gate:
+        from .services.development_nodes import can_manage_development_nodes
+
+        db.info["development_actor"] = user.id if can_manage_development_nodes(user, request) else None
+    return user
 
 
 def get_current_user(

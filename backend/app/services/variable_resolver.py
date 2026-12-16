@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -63,6 +63,22 @@ def contains_variable_reference(value: Any) -> bool:
     if isinstance(value, dict):
         return any(contains_variable_reference(item) for item in value.values())
     return False
+
+
+def global_variable_reference_keys(value: Any, *, parameter_keys: Iterable[str] = ()) -> set[str]:
+    """Return literal variable references that are not shadowed by workflow parameters."""
+    if not isinstance(value, str):
+        return set()
+    known = set(parameter_keys)
+    keys = {match.group(1) for match in _VAR_PATTERN.finditer(value)}
+    keys.update(match.group(2) for match in _SHORT_VAR_PATTERN.finditer(value))
+
+    def is_parameter(key: str) -> bool:
+        parts = key.split(".")
+        prefixes = (".".join(parts[:size]) for size in range(1, len(parts) + 1))
+        return any(prefix in known or _LOOP_PARAMETER_ALIASES.get(prefix) in known for prefix in prefixes)
+
+    return {key for key in keys if not is_parameter(key) and not _SENSOR_ROUTE_ALIAS_RE.fullmatch(key)}
 
 
 def resolve_variables(

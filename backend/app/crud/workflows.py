@@ -12,14 +12,21 @@ from ..models.workflow_permission import WorkflowPermission, WorkflowPermissionL
 from ..models.node import Node
 from ..models.edge import Edge
 from ..schemas.workflow import WorkflowCreate, WorkflowUpdate, GraphPayload
+from ..services.development_nodes import development_request_allows
 
 
-def list_workflows(db: Session, owner_id: Optional[int] = None) -> List[Workflow]:
+def list_workflows(
+    db: Session, owner_id: Optional[int] = None, *, development_owner_id: Optional[int] = None,
+) -> List[Workflow]:
     stmt = select(Workflow).order_by(
         Workflow.is_pinned.desc(),
         Workflow.updated_at.desc(),
         Workflow.id.desc(),
     )
+    visibility = Workflow.development_mode.is_(False)
+    if development_owner_id is not None and development_request_allows(db, development_owner_id):
+        visibility = or_(visibility, Workflow.owner_id == development_owner_id)
+    stmt = stmt.where(visibility)
     if owner_id is not None:
         stmt = (
             stmt.outerjoin(
@@ -47,10 +54,17 @@ def get_workflow(
     workflow_id: int,
     owner_id: Optional[int] = None,
     min_permission: str = "view",
+    *, development_owner_id: Optional[int] = None,
 ) -> Optional[Workflow]:
     wf = db.get(Workflow, workflow_id)
     if wf is None:
         return None
+    if wf.development_mode:
+        actor_id = owner_id if owner_id is not None else development_owner_id
+        if actor_id is None or actor_id != wf.owner_id or not development_request_allows(db, actor_id) or not db.scalar(
+            select(User.is_superuser).where(User.id == actor_id, User.is_active.is_(True))
+        ):
+            return None
     if owner_id is not None and not user_can_access(db, wf, owner_id, min_permission):
         return None
     if owner_id is not None:
@@ -269,6 +283,11 @@ def delete_workflow(db: Session, workflow: Workflow) -> None:
 
 def replace_graph(db: Session, workflow: Workflow, payload: GraphPayload, *, commit: bool = True) -> Workflow:
     """Replace the entire node/edge set of a workflow with the provided graph."""
+    from ..services.development_nodes import development_graph_error
+
+    error = development_graph_error(db, workflow, payload.nodes)
+    if error:
+        raise ValueError(error)
     workflow.canvas_notes = [note.model_dump(mode="json") for note in payload.canvas_notes]
     for node in list(workflow.nodes):
         db.delete(node)

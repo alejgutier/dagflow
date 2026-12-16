@@ -1,3 +1,4 @@
+import { useListPreference, useListScroll, useListSelection } from "../../hooks/useListContext";
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,6 +39,7 @@ import { friendlyErrorMessage } from "../../lib/errors";
 import { PageHeader } from "../../components/PageHeader";
 import { EmptyState } from "../../components/EmptyState";
 import { PageLoading } from "../../components/PageLoading";
+import { ListLoadError } from "../../components/ListLoadError";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Modal } from "../../components/Modal";
 import { StatusBadge } from "../../components/StatusBadge";
@@ -364,6 +366,10 @@ const MINI_NODE_COLORS: Record<NodeType, string> = {
   sub_workflow: "#a855f7",
   email_trigger: "#be185d",
   query_lz: "#14b8a6",
+  semantic: "#0e7490",
+  paradox: "#0d9488",
+  nexo: "#0369a1",
+  mimic: "#7c3aed",
   table_ingestion_stats: "#7c3aed",
   data_quality_lz: "#7c3aed",
   harbor: "#06b6d4",
@@ -1378,7 +1384,7 @@ export function WorkflowsList() {
   const tr = (es: string, en: string) => (language === "en" ? en : es);
   const tunneledAccess = isTunneledAccess();
   const [templateOpen, setTemplateOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>("cards");
+  const [viewMode, setViewMode] = useListPreference<ViewMode>("workflows.view", "cards");
   const workflows = useQuery({
     queryKey: ["workflows", "index"],
     queryFn: ({ signal }) => WorkflowsApi.indexBootstrap(signal),
@@ -1465,7 +1471,7 @@ export function WorkflowsList() {
   const [deleteTarget, setDeleteTarget] = useState<Workflow | null>(null);
   const [sensorMenuWorkflowId, setSensorMenuWorkflowId] = useState<number | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [selectedWorkflowIds, setSelectedWorkflowIds] = useState<Set<number>>(() => new Set());
+  const [selectedWorkflowIds, setSelectedWorkflowIds] = useListSelection("workflows.selection");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const projectFileInputRef = useRef<HTMLInputElement>(null);
   const projectFolderInputRef = useRef<HTMLInputElement>(null);
@@ -2175,6 +2181,7 @@ export function WorkflowsList() {
   );
   const initialLoading =
     workflows.isLoading && !workflows.data && stableWorkflowListRef.current.length === 0;
+  useListScroll("workflows", !initialLoading);
   const importBusy =
     importMut.isPending ||
     inspectJsonMut.isPending ||
@@ -2195,12 +2202,13 @@ export function WorkflowsList() {
   }, [filteredTemplates, selectedTemplateId, templateOpen]);
 
   useEffect(() => {
+    if (!workflows.data) return;
     const validIds = new Set(removableWorkflows.map((workflow) => workflow.id));
     setSelectedWorkflowIds((previous) => {
       const next = new Set([...previous].filter((workflowId) => validIds.has(workflowId)));
       return next.size === previous.size ? previous : next;
     });
-  }, [removableWorkflows]);
+  }, [removableWorkflows, setSelectedWorkflowIds, workflows.data]);
 
   return (
     <>
@@ -2618,13 +2626,17 @@ export function WorkflowsList() {
         </div>
       </Modal>
 
+      {workflows.isError && (
+        <ListLoadError message={tr("No se pudieron cargar los flujos.", "Workflows could not be loaded.")}
+          onRetry={() => void workflows.refetch()} retrying={workflows.isFetching} />
+      )}
       {initialLoading ? (
         <PageLoading
           variant="panel"
           title={tr("Cargando flujos", "Loading workflows")}
           description={tr("Recuperando tus grafos y permisos.", "Preparing your graphs and permissions.")}
         />
-      ) : workflowList.length === 0 ? (
+      ) : workflows.isError && !workflowList.length ? null : workflowList.length === 0 ? (
         <EmptyState
           title={t("workflows.emptyTitle")}
           action={

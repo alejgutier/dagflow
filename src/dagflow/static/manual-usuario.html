@@ -933,7 +933,7 @@
   <div class="section-head"><div><div class="eyebrow">Primeros pasos</div><h2>Primer flujo, paso a paso</h2></div>
     <label class="section-check"><input type="checkbox" data-done="quickstart" /> Leído</label></div>
 
-<p>Esta guía corresponde a <strong>Dagflow 1.0.5</strong>, edición local, con fecha de producción <strong>9 de diciembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
+<p>Esta guía corresponde a <strong>Dagflow 1.1.0</strong>, edición local, con fecha de producción <strong>16 de diciembre de 2026</strong>. Los nombres de los nodos se mantienen en inglés; las instrucciones están en español. Busca por el nombre que aparece en la biblioteca o por el problema que tengas. Los ejemplos usan datos ficticios: adapta rutas, tablas y destinatarios antes de ejecutar.</p>
 <div class="callout ok"><strong>Tu primera prueba no necesita conexión corporativa.</strong> Vamos a leer tres filas, filtrar dos y escribir un archivo nuevo. No envía correos ni modifica bases de datos.</div>
 <ol class="steps">
 <li>Abre Dagflow y elige <strong>Flujos → Nuevo flujo</strong>. Dagflow guardará el borrador cuando agregues el primer nodo.</li>
@@ -1052,9 +1052,10 @@ C,250,Medellin</code></pre></div>
 </tbody></table></div>
 <h3>Fechas y parámetros del flujo</h3>
 <p>Abre <strong>Parámetros del flujo</strong>. Revisa los parámetros de sistema <code>$año</code>, <code>$mes</code>, <code>$dia</code>, <code>$añomes</code> y <code>$fechahoy</code>. Para un reproceso, confirma los valores que se resolverán antes de ejecutar. Los ejemplos de fechas compactas son <code>2026</code>, <code>202609</code> y <code>20260917</code>. La referencia temporal de la aplicación es Bogotá, UTC-5.</p>
-<h3>Crear una ruta reutilizable</h3>
+<h3 id="global-variable-checks">Crear una ruta reutilizable</h3>
 <ol class="steps"><li>Ve a Variables y crea <code>ruta_reportes</code> con una carpeta existente, por ejemplo <code>C:\Datos\Reportes</code>.</li><li>En la salida de Write CSV usa <code>***ruta_reportes/ventas_$fechahoy.csv</code>.</li><li>Ejecuta una prueba y confirma que el archivo se generó en la carpeta y fecha esperadas.</li></ol>
 <p>No agregues los asteriscos al nombre al crear la variable; se usan al referenciarla. Los nombres y las keys deben coincidir exactamente. El espacio <code>loop.</code> está reservado para los bucles. Una variable global no es un secreto cifrado.</p>
+<p>Si la referencia queda sin resolver, abre la variable y revisa que esté activa. En <strong>Comprobar configuración y ver usos</strong> encontrarás los flujos que guardan esa referencia.</p>
 <h3>Usar salidas sin aprender sintaxis interna</h3>
 <p>Prefiere los selectores de <strong>Dataset de entrada</strong>, <strong>Adjuntar reporte</strong> e <strong>Incluir tabla en mensaje</strong>. Si debes escribir XCom, reemplaza <code>KEY_DEL_NODO</code> por su key real, no por el nombre visible. Verifica que ese productor publicó la propiedad que estás pidiendo.</p>
 <div class="callout warn"><strong>XComResolutionError no significa necesariamente que Python esté mal.</strong> Puede faltar el resultado de un nodo anterior, haberse limpiado su caché o ser incorrecta la key. Ejecuta/repara el productor, selecciona otra vez el origen y vuelve a intentar. No sustituyas a ciegas la referencia por una cadena vacía.</div>
@@ -1064,11 +1065,16 @@ C,250,Medellin</code></pre></div>
   <div class="section-head"><div><div class="eyebrow">Operación diaria</div><h2>Bóveda, ODBC y requisitos</h2></div>
     <label class="section-check"><input type="checkbox" data-done="vault-connections" /> Leído</label></div>
 
-<h3>Registrar una conexión Impala ODBC</h3>
+<h3 id="connection-checks">Comprobar una conexión guardada</h3>
+<p>Abre la conexión y selecciona <strong>Comprobar configuración y ver usos</strong>. Corrige el campo señalado, guarda y selecciona <strong>Probar conexión guardada</strong>. Dagflow registra el resultado de la prueba.</p>
+<h3 id="odbc-connection">Registrar una conexión Impala ODBC</h3>
 <ol class="steps"><li>Solicita el driver y DSN corporativos al equipo autorizado. El DSN debe estar configurado para el usuario/equipo que ejecuta Dagflow, con arquitectura compatible.</li><li>En <strong>Conexiones → Nueva conexión</strong>, selecciona el DSN Impala detectado o escribe su nombre exacto si corresponde. Selecciona el tipo Impala ODBC para consultas y cargas. Para el nuevo Outlook, usa una conexión Microsoft Graph.</li><li>Deja la conexión activa, guarda y usa <strong>Probar conexión</strong>.</li><li>En Query LZ, Sensor, Ingestion Status, Harbor o Sparky selecciona esa conexión según el ambiente requerido.</li></ol>
 <p>Si no aparece: revisa driver, DSN y usuario del sistema. Si aparece pero falla: comprueba VPN/red, autenticación y permisos. Una prueba de conexión correcta no otorga permisos sobre todas las tablas.</p>
-<h3>Guardar un secreto</h3>
+<h3 id="graph-connection">Configurar Microsoft Graph</h3>
+<p>Revisa los identificadores de la aplicación y del tenant, el buzón autorizado y el secreto asociado en Bóveda. Si Dagflow marca el secreto como inactivo o no verificable, abre la entrada vinculada para corregirla. Guarda y vuelve a probar la conexión.</p>
+<h3 id="vault-credentials">Guardar un secreto</h3>
 <ol class="steps"><li>Abre <strong>Bóveda</strong>, crea el secreto con un nombre reconocible y su valor.</li><li>Abre el nodo que lo necesita y selecciónalo en <em>Password desde Bóveda</em> o <em>API Key desde Bóveda</em>.</li><li>Tras rotarlo o importar un flujo, vuelve a comprobar la asociación y ejecuta una prueba autorizada.</li></ol>
+<p>Si el secreto guardado está inactivo, actívalo y vuelve a comprobarlo. Si Dagflow indica que la Bóveda no tiene llaves, revisa la configuración de ese entorno. Ante un valor no verificable, comprueba las llaves vigentes o rota el secreto con un valor válido.</p>
 <div class="table-wrap"><table><thead><tr><th>Integración</th><th>Necesita antes de ejecutar</th></tr></thead><tbody>
 <tr><td>Query LZ / Sensor de ingestas / Ingestion Status</td><td>DSN Impala, red y permiso para consultar las tablas.</td></tr>
 <tr><td>Harbor</td><td>Conexiones de origen/destino según la operación y permisos de lectura/escritura. Dagflow prepara <code>harbor-transporter==1.0.4</code> en su propio entorno Python al ejecutar. La contraseña OnPrem de Bóveda también se usa al descargar desde CDP.</td></tr>
@@ -1617,6 +1623,7 @@ aws sso login --profile otro-perfil</code></pre></div>
 <p>Dagflow conserva datasets, reportes y metadatos para reutilizar resultados. En el canvas, Recursos se limita al flujo; en la sección global puedes revisar el conjunto de flujos y el consumo observado.</p>
 <p>Mientras una ejecución está activa, los nodos que aprovechan resultados anteriores muestran <strong>Reutilizado</strong> junto a su duración original (por ejemplo, <code>30s</code>), no el tiempo que tomó recuperar el resultado. Al pasar el cursor verás la ejecución de origen cuando esté disponible. Al finalizar, la etiqueta desaparece: quedan el estado OK y el tiempo original, también al salir y volver a abrir el flujo. Se conservan los estados de ramas ejecutadas en corridas diferentes. Un reinicio o un cambio de configuración invalida los resultados afectados; esos nodos vuelven a pendientes. El tiempo histórico no se suma a la duración real de la corrida actual. Si no puede recuperarse, aparece un guion en lugar de inventar un cero. Esta presentación no cambia las reglas de reutilización ni vuelve a ejecutar el nodo.</p>
 <ol class="steps"><li>Identifica el nodo por nombre, key y flujo. No te guíes solo por el tamaño de una carpeta.</li><li>Revisa qué archivos genera y qué nodos posteriores los consumen.</li><li>Conserva una salida permanente si es evidencia de negocio; la caché administrada no es un archivo de entrega duradero.</li><li>Limpia únicamente lo que ya no necesitas. Después, vuelve a ejecutar los productores antes de sus consumidores.</li></ol>
+<p>En <strong>Recursos</strong>, abre la revisión de limpieza desde la tarjeta del nodo o desde <strong>Compactar legacy</strong>. La revisión estima el espacio recuperable y muestra los resultados guardados afectados. La compactación indica cuántas referencias podrá enlazar a un archivo de origen disponible. Los cambios se aplican al confirmar.</p>
 <p>Una limpieza puede invalidar previews, referencias XCom o reportes adjuntos. Compactar datos legacy reorganiza resultados antiguos; no uses esa acción como sustituto de un respaldo. El consumo observado de CPU/memoria es diagnóstico, no una cuota garantizada.</p>
 <h3>Si la aplicación se siente lenta</h3>
 <ul><li>Usa disco local para datos de trabajo y evita carpetas de red o sincronizadas para la caché activa.</li><li>Reduce el volumen de vista previa, cierra reportes pesados y usa Resumen/Trabajo en canvases grandes.</li><li>Separa el tiempo de abrir una sección del tiempo de consultar Impala, instalar un entorno o ejecutar el nodo.</li><li>Revisa espacio libre, antivirus corporativo, acceso a archivos y memoria. No desactives controles corporativos; solicita una revisión dirigida si bloquean una ruta aprobada.</li><li>Ocho tareas intensivas pueden competir por disco y memoria. Paralelismo no garantiza ocho veces la velocidad.</li></ul>
@@ -1661,6 +1668,7 @@ dagflow project run --project . --max-workers 3</code></pre></div>
     <label class="section-check"><input type="checkbox" data-done="configuration" /> Leído</label></div>
 
 <p>En Configuración revisa las opciones presentes en tu instalación: página inicial, apariencia, preferencias del canvas, caché y transferencia. No cambies parámetros avanzados para corregir un problema de permisos o un dato inválido. Algunas opciones administrativas dependen del modo de despliegue.</p>
+<p>Selecciona <strong>Comprobar dependencias</strong> para consultar las rutas de proyectos, las carpetas de trabajo, el estado registrado de las conexiones y la disponibilidad de la Bóveda. Desde cada resultado puedes abrir la sección correspondiente y su guía.</p>
 <h3>Antes de entregar un flujo a otro operador</h3>
 <div class="checklist">
 <label><input type="checkbox" data-task="ready-owner" /> Nombre del flujo, responsable y propósito entendibles.</label>
@@ -1774,7 +1782,7 @@ dagflow project run --project . --max-workers 3</code></pre></div>
 </section>
 
         <p class="footer">
-          Manual de usuario Dagflow local. Revisión: 9 de diciembre de 2026. Guía de configuración y operación; los permisos y políticas corporativas siguen aplicando.
+          Manual de usuario Dagflow local. Revisión: 16 de diciembre de 2026. Guía de configuración y operación; los permisos y políticas corporativas siguen aplicando.
         </p>
       </main>
     </div>

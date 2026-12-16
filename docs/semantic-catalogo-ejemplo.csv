@@ -1,0 +1,9 @@
+concept,column,source,workflow_id,role,entity,aliases,objectives,description
+Punto,k,base,,entity,punto,sucursal,,Identificador del punto
+Fecha de corte,corte,base,,cutoff,,,,Fecha de la decisión
+Fin de observación,observado,base,,observed_through,,,,Última fecha con cobertura confirmada
+Agotamiento,y9,base,,target,,quiebre de inventario|rotura de existencias,,Indica quiebre en los 30 días siguientes
+Punto,k,datos,,entity,punto,sucursal,,Identificador del punto
+Fecha disponible,disponible,datos,,available_at,,,,Primera fecha en que se conocía el dato
+Nivel de stock,z3,datos,,feature,,inventario|existencias,Agotamiento,Unidades disponibles en bodega
+Surtido,v5,datos,,feature,,variedad,Agotamiento,Número de referencias ofrecidas

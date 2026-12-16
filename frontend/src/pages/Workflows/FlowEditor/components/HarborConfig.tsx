@@ -1,3 +1,4 @@
+import { NodeConnectionCheck, NodeSecretCheck } from "./NodeDependencyCheck";
 import { KeyRound, Ship } from "lucide-react";
 
 import type { IntegrationConnection, Secret } from "../../../../lib/types";
@@ -85,7 +86,7 @@ export function HarborConfig({
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <div>
           <label className="label">{tr(`DSN origen ${harborSourceEnv}`, `${harborSourceEnv} source DSN`)}</label>
-          <select
+          <select data-config-field="source_connection_id"
             className="input mt-1"
             aria-label={tr(`DSN origen ${harborSourceEnv}`, `${harborSourceEnv} source DSN`)}
             value={(state.config.source_connection_id as number | null) ?? ""}
@@ -98,11 +99,12 @@ export function HarborConfig({
               </option>
             ))}
           </select>
+          <NodeConnectionCheck id={state.config.source_connection_id} />
         </div>
         {harborNeedsTarget ? (
           <div>
             <label className="label">{tr(`DSN destino ${harborTargetEnv}`, `${harborTargetEnv} target DSN`)}</label>
-            <select
+            <select data-config-field="target_connection_id"
               className="input mt-1"
               aria-label={tr(`DSN destino ${harborTargetEnv}`, `${harborTargetEnv} target DSN`)}
               value={(state.config.target_connection_id as number | null) ?? ""}
@@ -115,6 +117,7 @@ export function HarborConfig({
                 </option>
               ))}
             </select>
+            <NodeConnectionCheck id={state.config.target_connection_id} />
           </div>
         ) : (
           <div className="rounded-lg border border-line bg-bg-hover/30 px-3 py-2 text-sm text-ink-secondary">
@@ -208,7 +211,7 @@ export function HarborConfig({
                 <KeyRound className="h-3.5 w-3.5 text-cyan-400" />
                 {tr("Password OnPrem desde Bóveda", "OnPrem password from Vault")}
               </label>
-              <select
+              <select data-config-field="onprem_password_secret_id"
                 className="input mt-1"
                 aria-label={tr("Password OnPrem desde Bóveda", "OnPrem password from Vault")}
                 value={(state.config.onprem_password_secret_id as number | null) ?? ""}
@@ -223,6 +226,7 @@ export function HarborConfig({
                   </option>
                 ))}
               </select>
+              <NodeSecretCheck id={(state.config.onprem_password_secret_id as number | null) ?? ""} />
               <div className="helper">
                 {tr(
                   "Dagflow lo inyecta como variable de entorno temporal, no lo guarda en el nodo.",

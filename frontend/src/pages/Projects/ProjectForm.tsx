@@ -1,3 +1,6 @@
+import { ResourceImpactPreview } from "../../components/ResourceImpactPreview";
+import { useFormDraft } from "../../hooks/useFormDraft";
+import { ResourceConfigurationReview } from "../../components/ResourceConfigurationReview";
 import { T, useTr } from "../../lib/i18n";
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -26,6 +29,10 @@ interface FormState {
 }
 
 const EXECUTION_ENTRY_SUFFIX = ".ejecucion";
+const IMPACT_FIELDS: (keyof FormState)[] = [
+  "source", "local_path", "repo_url", "repo_branch", "azure_pat", "entry_point", "run_as_module",
+  "python_executable", "venv_path", "default_args", "install_requirements_policy", "upgrade_requirements",
+];
 
 function normalizeExecutionEntryPoint(value: string, runAsModule: boolean) {
   let text = value.trim();
@@ -85,7 +92,10 @@ export function ProjectForm({
 }) {
   const tr = useTr();
   const qc = useQueryClient();
-  const [form, setForm] = useState<FormState>(initial ? fromProject(initial) : emptyForm());
+  const { values: form, setValues: setForm, accept, requestClose } = useFormDraft(
+    `project:${initial?.id ?? "new"}`, () => initial ? fromProject(initial) : emptyForm(),
+  );
+  const savedForm = initial ? fromProject(initial) : form;
   const [error, setError] = useState<string | null>(null);
   const usesExternalVenv = form.venv_path.trim().length > 0;
 
@@ -119,6 +129,7 @@ export function ProjectForm({
         : await ProjectsApi.create(body);
     },
     onSuccess: () => {
+      accept();
       qc.invalidateQueries({ queryKey: ["projects"] });
       qc.invalidateQueries({ queryKey: ["project-source-status"] });
       qc.invalidateQueries({ queryKey: ["project-orchestrator"] });
@@ -197,6 +208,7 @@ export function ProjectForm({
       }}
       className="space-y-4"
     >
+      {initial && <ResourceConfigurationReview kind="project" id={initial.id} />}
       <div className="space-y-3">
         {initial ? (
           <div>
@@ -215,6 +227,7 @@ export function ProjectForm({
             <button
               type="button"
               onClick={() => selectSource("local")}
+              data-config-field={form.source === "local" ? "source" : undefined}
               className={[
                 "group relative overflow-hidden rounded-xl border p-4 text-left transition-all duration-200",
                 "hover:-translate-y-0.5 hover:shadow-card focus:outline-none focus:ring-2 focus:ring-teal-400/35",
@@ -251,6 +264,7 @@ export function ProjectForm({
             <button
               type="button"
               onClick={() => selectSource("azure_devops")}
+              data-config-field={form.source === "azure_devops" ? "source" : undefined}
               className={[
                 "group relative overflow-hidden rounded-xl border p-4 text-left transition-all duration-200",
                 "hover:-translate-y-0.5 hover:shadow-card focus:outline-none focus:ring-2 focus:ring-sky-400/35",
@@ -319,6 +333,7 @@ export function ProjectForm({
           <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
             <input
               className="input-mono"
+              data-config-field="local_path"
               value={form.local_path}
               onChange={(e) => set("local_path", e.target.value)}
               placeholder="C:\\Users\\usuario\\Repos\\ventas_diario"
@@ -347,6 +362,7 @@ export function ProjectForm({
             <label className="label"><T es={"URL del repositorio"} en={"Repository URL"} /></label>
             <input
               className="input-mono mt-1"
+              data-config-field="repo_url"
               value={form.repo_url}
               onChange={(e) => set("repo_url", e.target.value)}
               placeholder={tr("https://dev.azure.com/<org>/<proyecto>/_git/<repo>", "https://dev.azure.com/<org>/<project>/_git/<repo>")}
@@ -360,6 +376,7 @@ export function ProjectForm({
             <label className="label"><T es={"Rama"} en={"Branch"} /></label>
             <input
               className="input mt-1"
+              data-config-field="repo_branch"
               value={form.repo_branch}
               onChange={(e) => set("repo_branch", e.target.value)}
             />
@@ -369,6 +386,7 @@ export function ProjectForm({
             <input
               className="input-mono mt-1"
               type="password"
+              data-config-field="azure_pat"
               value={form.azure_pat}
               onChange={(e) => set("azure_pat", e.target.value)}
               placeholder={tr("(deja vacío para usar AZURE_DEVOPS_PAT del .env)", "(leave empty to use AZURE_DEVOPS_PAT from .env)")}
@@ -384,6 +402,7 @@ export function ProjectForm({
             id="project-entry-point"
             aria-describedby="project-entry-point-help"
             className="input-mono mt-1"
+            data-config-field="entry_point"
             value={form.entry_point}
             onChange={(e) => set("entry_point", e.target.value)}
             onBlur={() => set("entry_point", normalizeExecutionEntryPoint(form.entry_point, form.run_as_module))}
@@ -453,6 +472,7 @@ export function ProjectForm({
             <label className="label"><T es={"Estrategia de instalación"} en={"Installation strategy"} /></label>
             <select
               className="input mt-1"
+              data-config-field="install_requirements_policy"
               value={form.install_requirements_policy}
               onChange={(e) => set("install_requirements_policy", e.target.value as InstallRequirementsPolicy)}
               disabled={usesExternalVenv}
@@ -484,6 +504,7 @@ export function ProjectForm({
         <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
           <input
             className="input-mono"
+            data-config-field="python_executable"
             value={form.python_executable}
             onChange={(e) => set("python_executable", e.target.value)}
             placeholder="C:\\Users\\usuario\\AppData\\Local\\Programs\\Python\\Python311\\python.exe"
@@ -508,6 +529,7 @@ export function ProjectForm({
         <div className="mt-1 grid grid-cols-[1fr_auto] gap-2">
           <input
             className="input-mono"
+            data-config-field="venv_path"
             value={form.venv_path}
             onChange={(e) => set("venv_path", e.target.value)}
             placeholder="venv, .venv o C:\\Users\\usuario\\ambientes\\mi-proyecto"
@@ -535,8 +557,13 @@ export function ProjectForm({
           {error}
         </div>
       )}
+
+      {initial && IMPACT_FIELDS.some((key) => form[key] !== savedForm[key]) && (
+        <ResourceImpactPreview kind="project" id={initial.id} />
+      )}
+
       <div className="flex justify-end gap-2">
-        <button type="button" className="btn-secondary" onClick={onClose}>
+        <button type="button" className="btn-secondary" onClick={requestClose ?? onClose}>
           <T es={"Cancelar"} en={"Cancel"} />
         </button>
         <button type="submit" className="btn-primary" disabled={submit.isPending}>

@@ -6,13 +6,24 @@ export const SENSOR_INTERVAL_UNITS = [
 ];
 export const SENSOR_INGESTION_MODES = ["reference_table", "table_has_date", "compare_tables", "parameters"] as const;
 export const SENSOR_OUTPUT_MODES = ["true", "false", "both"] as const;
+export const TABLE_CONDITION = "table_condition";
 export const LOOP_ITERATION_MODES = ["range", "list", "dates", "dataset_column"] as const;
 
 export type SensorOutputMode = (typeof SENSOR_OUTPUT_MODES)[number];
 
+export function normalizeSensorType(value: unknown) {
+  if (value === TABLE_CONDITION || value === "recurrence") return value;
+  return "query_lz_ingestion";
+}
+
+export function sensorUsesExpectedDate(config: Record<string, unknown>) {
+  return Boolean(config.condition_date_column || config.condition_date);
+}
+
 export function normalizeSensorOutputMode(config: Record<string, unknown> | undefined): SensorOutputMode {
   const explicit = String(config?.sensor_output_mode ?? "").trim().toLowerCase();
   if (SENSOR_OUTPUT_MODES.includes(explicit as SensorOutputMode)) return explicit as SensorOutputMode;
+  if (config?.sensor_type === TABLE_CONDITION) return "both";
   return String(config?.date_selection_mode ?? "matched").trim().toLowerCase() === "missing"
     ? "false"
     : "true";

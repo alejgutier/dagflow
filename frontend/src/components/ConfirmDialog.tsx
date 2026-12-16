@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Trash2 } from "lucide-react";
 
 import { Modal } from "./Modal";
@@ -30,6 +31,7 @@ export function ConfirmDialog({
   open,
   title,
   description,
+  details,
   confirmLabel = "Confirmar",
   cancelLabel = "Cancelar",
   tone = "danger",
@@ -41,6 +43,7 @@ export function ConfirmDialog({
   open: boolean;
   title: string;
   description: string;
+  details?: ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: ConfirmTone;
@@ -78,6 +81,7 @@ export function ConfirmDialog({
         </div>
         <p className="text-sm leading-6 text-ink-secondary">{description}</p>
       </div>
+      {details && <div className="mt-3">{details}</div>}
     </Modal>
   );
 }

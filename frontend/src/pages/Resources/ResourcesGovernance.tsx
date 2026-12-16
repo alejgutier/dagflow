@@ -1,6 +1,7 @@
 import { T, useTr } from "../../lib/i18n";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import {
   Activity,
   AlertTriangle,
@@ -11,6 +12,7 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
+  Search,
   Table2,
   Trash2,
   type LucideIcon,
@@ -19,23 +21,17 @@ import {
 import { PageHeader } from "../../components/PageHeader";
 import { PageLoading } from "../../components/PageLoading";
 import { useToast } from "../../components/Toast";
+import { useListPreference } from "../../hooks/useListContext";
 import { useTheme } from "../../hooks/useTheme";
 import { EtlApi } from "../../lib/api";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { formatDate } from "../../lib/format";
 import { useLanguage } from "../../lib/i18n";
-import { isTunneledAccess, pollInterval } from "../../lib/networkProfile";
-import type { EtlCacheInventoryItem, NodeType } from "../../lib/types";
+import { isTunneledAccess } from "../../lib/networkProfile";
+import { normalizeWorkspaceSearch } from "../../lib/workspaceNavigation";
+import type { NodeType } from "../../lib/types";
 import { NODE_META } from "../Workflows/FlowEditor/nodeTypes";
-
-interface WorkflowResourceRow {
-  workflow_id: number | null;
-  workflow_name: string;
-  total_bytes: number;
-  total_label: string;
-  file_count: number;
-  node_count: number;
-}
+import { CacheMaintenanceDialog, type CacheMaintenanceTarget } from "./CacheMaintenanceDialog";
 
 interface DeleteNodePayload {
   workflowId: number;
@@ -137,39 +133,6 @@ function KpiCard({
   );
 }
 
-function workflowRowsFromItems(items: EtlCacheInventoryItem[]): WorkflowResourceRow[] {
-  const rows = new Map<string, WorkflowResourceRow & { nodeKeys: Set<string> }>();
-  for (const item of items) {
-    const key = String(item.workflow_id ?? "sin-workflow");
-    const existing =
-      rows.get(key) ??
-      {
-        workflow_id: item.workflow_id ?? null,
-        workflow_name: item.workflow_name || (item.workflow_id ? `Workflow ${item.workflow_id}` : "Sin workflow"),
-        total_bytes: 0,
-        total_label: "0 B",
-        file_count: 0,
-        node_count: 0,
-        nodeKeys: new Set<string>(),
-      };
-    existing.total_bytes += Number(item.size_bytes || 0);
-    existing.file_count += 1;
-    const keys = item.node_keys?.length ? item.node_keys : item.node_key ? [item.node_key] : [];
-    keys.forEach((nodeKey) => existing.nodeKeys.add(nodeKey));
-    rows.set(key, existing);
-  }
-  return [...rows.values()]
-    .map((row) => ({
-      workflow_id: row.workflow_id,
-      workflow_name: row.workflow_name,
-      total_bytes: row.total_bytes,
-      total_label: formatResourceBytes(row.total_bytes),
-      file_count: row.file_count,
-      node_count: row.nodeKeys.size,
-    }))
-    .sort((left, right) => right.total_bytes - left.total_bytes);
-}
-
 export function ResourcesGovernance() {
   const tr = useTr();
   const { t } = useLanguage();
@@ -177,19 +140,23 @@ export function ResourcesGovernance() {
   const toast = useToast();
   const qc = useQueryClient();
   const tunneledAccess = isTunneledAccess();
+  const [maintenanceTarget, setMaintenanceTarget] = useState<CacheMaintenanceTarget | null>(null);
+
+  const [nodeSearch, setNodeSearch] = useListPreference("resources.nodeSearch", "");
+  const [nodeLimit, setNodeLimit] = useListPreference("resources.nodeLimit", 12);
 
   const inventory = useQuery({
     queryKey: ["etl-cache-inventory", "all"],
-    queryFn: EtlApi.cacheInventoryAll,
-    staleTime: 15_000,
-    refetchOnMount: "always",
-    refetchInterval: tunneledAccess ? false : pollInterval(20_000, 60_000),
+    queryFn: EtlApi.cacheOverview,
+    staleTime: 30_000,
+    refetchInterval: tunneledAccess ? false : 60_000,
     retry: 1,
   });
 
   const compactLegacy = useMutation({
     mutationFn: () => EtlApi.compactLegacyCache(null),
     onSuccess: (result) => {
+      setMaintenanceTarget(null);
       qc.invalidateQueries({ queryKey: ["etl-cache-inventory"] });
       qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
       toast.success(
@@ -198,6 +165,7 @@ export function ResourcesGovernance() {
       );
     },
     onError: (error: any) => {
+      void qc.invalidateQueries({ queryKey: ["etl-cleanup-preview"] });
       toast.error(tr("No se pudo compactar cache", "The cache could not be compacted"), friendlyErrorMessage(error, "Revisa permisos y vuelve a intentar."));
     },
   });
@@ -206,12 +174,19 @@ export function ResourcesGovernance() {
     mutationFn: ({ workflowId, paths }: DeleteNodePayload) =>
       EtlApi.deleteCacheFiles(workflowId, paths, { delete_xcom_rows: true }),
     onSuccess: (result, payload) => {
+      setMaintenanceTarget(null);
       qc.invalidateQueries({ queryKey: ["etl-cache-inventory"] });
       qc.invalidateQueries({ queryKey: ["etl-runtime-states", payload.workflowId] });
       qc.invalidateQueries({ queryKey: ["dashboard-bootstrap"] });
-      toast.success(tr("Cache del nodo eliminado", "Node cache cleared"), tr(`${result.deleted_files} archivo(s), ${result.deleted_label} liberados`, `${result.deleted_files} file(s), ${result.deleted_label} freed`));
+      const freed = tr(`${result.deleted_files} archivo(s), ${result.deleted_label} liberados`, `${result.deleted_files} file(s), ${result.deleted_label} freed`);
+      if (result.rejected_paths.length) {
+        toast.info(tr("Limpieza actualizada", "Cleanup updated"), `${freed} · ${tr(`${result.rejected_paths.length} archivos omitidos`, `${result.rejected_paths.length} files skipped`)}`);
+      } else {
+        toast.success(tr("Cache del nodo eliminado", "Node cache cleared"), freed);
+      }
     },
     onError: (error: any) => {
+      void qc.invalidateQueries({ queryKey: ["etl-cleanup-preview"] });
       toast.error(tr("No se pudo limpiar el nodo", "The node could not be cleared"), friendlyErrorMessage(error, "Revisa permisos y vuelve a intentar."));
     },
   });
@@ -228,20 +203,11 @@ export function ResourcesGovernance() {
       }),
     [data?.nodes],
   );
-  const nodePathsByKey = useMemo(() => {
-    const entries = new Map<string, Set<string>>();
-    for (const item of data?.items ?? []) {
-      const keys = item.node_keys?.length ? item.node_keys : item.node_key ? [item.node_key] : [];
-      for (const key of keys) {
-        const mapKey = nodeCacheMapKey(item.workflow_id, key);
-        const current = entries.get(mapKey) ?? new Set<string>();
-        current.add(item.path);
-        entries.set(mapKey, current);
-      }
-    }
-    return new Map([...entries.entries()].map(([key, value]) => [key, [...value]]));
-  }, [data?.items]);
-  const workflowRows = useMemo(() => workflowRowsFromItems(data?.items ?? []), [data?.items]);
+  const term = normalizeWorkspaceSearch(nodeSearch);
+  const matchingNodes = term ? cacheNodes.filter((node) =>
+    [node.node_name, node.node_key, node.workflow_name, String(node.workflow_id ?? "")]
+      .some((value) => value && normalizeWorkspaceSearch(value).includes(term))) : cacheNodes;
+  const workflowRows = data?.workflows ?? [];
   const resourceTotalBytes = Number(data?.summary.total_bytes ?? 0);
   const topNode = cacheNodes.find((node) => Number(node.size_bytes || 0) > 0) ?? null;
   const hasCache = Boolean(topNode && resourceTotalBytes > 0);
@@ -296,7 +262,7 @@ export function ResourcesGovernance() {
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => compactLegacy.mutate()}
+              onClick={() => setMaintenanceTarget({ kind: "legacy" })}
               disabled={legacyFiles === 0 || compactLegacy.isPending}
               title={legacyFiles > 0 ? tr("Compacta snapshots legacy de todos los flujos", "Compact legacy snapshots of all flows") : tr("No hay snapshots legacy por compactar", "There are no legacy snapshots to compact")}
             >
@@ -306,6 +272,23 @@ export function ResourcesGovernance() {
           </>
         }
       />
+
+      {data?.root && <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs text-ink-secondary">
+        <p className="min-w-0 break-all">
+          <span className="font-semibold text-ink-primary">{tr("Carpeta de caché en uso", "Active cache folder")}</span>{" "}
+          <code>{data.root}</code>
+        </p>
+        <Link className="shrink-0 text-brand-600 underline dark:text-brand-300" to="/settings?section=etl">
+          {tr("Configurar caché", "Configure cache")}
+        </Link>
+      </div>}
+
+      {maintenanceTarget && <CacheMaintenanceDialog target={maintenanceTarget}
+        saving={compactLegacy.isPending || deleteNodeCache.isPending} onClose={() => setMaintenanceTarget(null)}
+        onConfirm={(target) => {
+          if (target.kind === "legacy") compactLegacy.mutate();
+          else deleteNodeCache.mutate(target);
+        }} />}
 
       {inventory.isError && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200">
@@ -444,20 +427,27 @@ export function ResourcesGovernance() {
                 <h2 className="text-sm font-bold text-ink-primary"><T es={"Consumo por nodo"} en={"Consumption per node"} /></h2>
                 <p className="text-[11px] text-ink-muted"><T es={"Nodos inventariados en todos los flujos, tengan cache o no."} en={"Nodes inventoried in all flows, whether cached or not."} /></p>
               </div>
-              <span className="rounded-full border border-line bg-bg-input px-2 py-0.5 text-[11px] font-semibold text-ink-muted">
-                {cacheNodes.length} <T es={"nodo(s)"} en={"node(s)"} />
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+                  <input type="search" aria-label={tr("Buscar nodos o flujos", "Search nodes or workflows")}
+                    placeholder={tr("Buscar nodo o flujo", "Search node or workflow")} className="input h-9 pl-9"
+                    value={nodeSearch} onChange={(event) => { setNodeSearch(event.target.value); setNodeLimit(12); }} />
+                </label>
+                <span role="status" className="text-xs text-ink-muted">
+                  {tr(`${matchingNodes.length} de ${cacheNodes.length} nodos`, `${matchingNodes.length} of ${cacheNodes.length} nodes`)}
+                </span>
+              </div>
             </div>
             <div className="grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-3">
-              {cacheNodes.slice(0, 12).map((node, index) => {
+              {matchingNodes.slice(0, nodeLimit).map((node) => {
                 const nodeType = knownNodeType(node.node_type);
                 const meta = nodeType ? NODE_META[nodeType] : NODE_META.python_project;
                 const Icon = meta.icon;
                 const accent = theme === "dark" ? meta.darkColor : meta.color;
                 const share = resourcePercent(node.size_bytes, resourceTotalBytes);
                 const width = Number(node.size_bytes || 0) > 0 ? Math.max(share, 2) : 0;
-                const paths = nodePathsByKey.get(nodeCacheMapKey(node.workflow_id, node.node_key)) ?? [];
-                const canDelete = typeof node.workflow_id === "number" && paths.length > 0;
+                const canDelete = typeof node.workflow_id === "number" && node.has_cache_paths;
                 const deleting =
                   deleteNodeCache.isPending &&
                   deleteNodeCache.variables?.workflowId === node.workflow_id &&
@@ -478,15 +468,18 @@ export function ResourcesGovernance() {
                             <div className="mt-0.5 truncate text-[11px] font-semibold text-ink-muted">{nodeType ? t(meta.labelKey) : tr("Nodo", "Node")}</div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
-                            <span className="font-mono text-[11px] font-semibold text-ink-muted">#{index + 1}</span>
                             <button
                               type="button"
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-rose-300/60 bg-rose-50 text-rose-600 transition hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
                               disabled={!canDelete || deleteNodeCache.isPending}
-                              title={canDelete ? tr("Eliminar cache de este nodo", "Delete cache from this node") : tr("Este nodo no tiene cache eliminable desde esta vista", "This node does not have cache that can be deleted from this view")}
+                              aria-label={tr(`Revisar limpieza de ${node.node_name || node.node_key}`, `Review cleanup for ${node.node_name || node.node_key}`)}
+                              title={canDelete ? tr("Revisar limpieza de caché", "Review cache cleanup") : tr("Este nodo no tiene cache eliminable desde esta vista", "This node does not have cache that can be deleted from this view")}
                               onClick={() => {
                                 if (!canDelete || typeof node.workflow_id !== "number") return;
-                                deleteNodeCache.mutate({ workflowId: node.workflow_id, nodeKey: node.node_key, paths });
+                                const nodeNames = new Map(cacheNodes.filter((item) => item.workflow_id === node.workflow_id)
+                                  .map((item) => [item.node_key, item.node_name || item.node_key]));
+                                setMaintenanceTarget({ kind: "node", workflowId: node.workflow_id,
+                                  workflowName: node.workflow_name || `#${node.workflow_id}`, nodeKey: node.node_key, nodeNames });
                               }}
                             >
                               {deleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
@@ -498,9 +491,11 @@ export function ResourcesGovernance() {
                             <span className="rounded border border-sky-300/35 bg-sky-500/10 px-1.5 py-0.5 font-mono text-sky-700 dark:text-sky-200">ID {node.node_id}</span>
                           ) : null}
                           <span className="max-w-[150px] truncate rounded border border-line bg-bg-input px-1.5 py-0.5 font-mono" title={node.node_key}>{node.node_key}</span>
-                          {node.workflow_name ? (
-                            <span className="max-w-[150px] truncate rounded border border-line bg-bg-input px-1.5 py-0.5" title={node.workflow_name}>{node.workflow_name}</span>
-                          ) : null}
+                          {node.workflow_id != null && (
+                            <Link to={`/workflows/${node.workflow_id}`}
+                              className="max-w-[150px] truncate rounded border border-line bg-bg-input px-1.5 py-0.5 hover:underline"
+                              title={tr("Abrir flujo", "Open workflow")}>{node.workflow_name || `#${node.workflow_id}`}</Link>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -525,12 +520,20 @@ export function ResourcesGovernance() {
                   </div>
                 );
               })}
-              {cacheNodes.length === 0 && (
+              {matchingNodes.length === 0 && (
                 <div className="rounded-lg border border-dashed border-line px-3 py-6 text-center text-sm text-ink-muted">
-                  <T es={"No hay cache activo para mostrar."} en={"There is no active cache to show."} />
+                  {term ? tr("Ningún nodo coincide con la búsqueda.", "No nodes match your search.")
+                    : tr("No hay nodos en el inventario.", "There are no nodes in the inventory.")}
                 </div>
               )}
             </div>
+            {matchingNodes.length > nodeLimit && (
+              <div className="px-4 pb-4">
+                <button type="button" className="btn-secondary" onClick={() => setNodeLimit(nodeLimit + 12)}>
+                  {tr("Mostrar más nodos", "Show more nodes")}
+                </button>
+              </div>
+            )}
           </section>
 
           <div className="grid gap-3 xl:grid-cols-[0.85fr_1.15fr]">
@@ -546,7 +549,7 @@ export function ResourcesGovernance() {
                     <div key={row.workflow_id ?? row.workflow_name} className="px-4 py-3">
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="truncate text-sm font-semibold text-ink-primary">{row.workflow_name}</div>
+                          <div className="truncate text-sm font-semibold text-ink-primary">{row.workflow_name || (row.workflow_id ? `#${row.workflow_id}` : tr("Sin flujo", "No workflow"))}</div>
                           <div className="text-[11px] text-ink-muted">
                             {row.node_count} <T es={"nodo(s) -"} en={"node(s) -"} /> {row.file_count} <T es={"archivo(s)"} en={"file(s)"} />
                           </div>

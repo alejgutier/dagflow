@@ -1,8 +1,10 @@
 import { T, useTr } from "../../lib/i18n";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   Archive,
+  BookOpen,
   CheckCircle2,
   Database,
   FolderOpen,
@@ -14,10 +16,12 @@ import {
 
 import { PageHeader } from "../../components/PageHeader";
 import { useToast } from "../../components/Toast";
-import { apiErrorMessage, ProjectsApi, SettingsApi } from "../../lib/api";
+import { apiErrorMessage, DEVELOPMENT_CONSOLE_KEY, DevelopmentNodesApi, ProjectsApi, SettingsApi } from "../../lib/api";
+import { manualHref } from "../../lib/manualTopics";
 import type { DagflowSettings } from "../../lib/types";
 import { useLanguage } from "../../lib/i18n";
 import { OperationalHandoffPanel } from "./OperationalHandoffPanel";
+import { ConfigurationChecksPanel } from "./ConfigurationChecksPanel";
 
 type SectionKey = Exclude<keyof DagflowSettings, "schema_version">;
 
@@ -251,11 +255,13 @@ function SummaryCard({
 }
 
 export function SettingsCenter() {
+  const developmentConsole = useQuery({ queryKey: DEVELOPMENT_CONSOLE_KEY, queryFn: DevelopmentNodesApi.console, retry: false });
   const tr = useTr();
   const toast = useToast();
   const { setLanguage } = useLanguage();
   const qc = useQueryClient();
-  const [activeSection, setActiveSection] = useState<SectionKey>("general");
+  const [params, setParams] = useSearchParams();
+  const activeSection = SECTIONS.find(({ key }) => key === params.get("section"))?.key ?? "general";
   const [draft, setDraft] = useState<DagflowSettings | null>(null);
 
   const settingsQuery = useQuery({
@@ -367,6 +373,10 @@ export function SettingsCenter() {
         subtitle={tr("Preferencias reales de Dagflow para entrada inicial, canvas, cache ETL y límites de datos grandes.", "Actual Dagflow preferences for initial input, canvas, ETL cache and big data limits.")}
         actions={
           <>
+            {(developmentConsole.data?.can_manage || developmentConsole.data?.password_access) &&
+              <Link to="/admin/development-nodes" className="btn-secondary">
+              <MonitorCog className="h-4 w-4" /> <T es="Nodos de desarrollo" en="Development nodes" />
+            </Link>}
             <button
               type="button"
               className="btn-secondary"
@@ -394,6 +404,7 @@ export function SettingsCenter() {
       </div>
 
       <OperationalHandoffPanel onRestored={() => qc.invalidateQueries()} />
+      <ConfigurationChecksPanel />
 
       <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
         <aside className="h-fit rounded-lg border border-line bg-bg-panel p-2 shadow-card lg:sticky lg:top-3">
@@ -408,7 +419,12 @@ export function SettingsCenter() {
               <button
                 key={key}
                 type="button"
-                onClick={() => setActiveSection(key)}
+                onClick={() => setParams((current) => {
+                  const next = new URLSearchParams(current);
+                  if (key === "general") next.delete("section");
+                  else next.set("section", key);
+                  return next;
+                }, { replace: true })}
                 className={
                   "flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors " +
                   (activeSection === key
@@ -527,6 +543,15 @@ export function SettingsCenter() {
                   </button>
                 </div>
               </Field>
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <Link className="text-brand-600 underline dark:text-brand-300" to="/resources" target="_blank" rel="noreferrer">
+                  {tr("Ver caché en Recursos", "Open cache in Resources")}
+                </Link>
+                <Link className="inline-flex items-center gap-1 text-brand-600 underline dark:text-brand-300"
+                  to={manualHref("resources-cache")} target="_blank" rel="noreferrer">
+                  <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />{tr("Ver guía de caché", "See cache guide")}
+                </Link>
+              </div>
               <Field label={tr("Límite seguro DataFrame (GB)", "Safe DataFrame Limit (GB)")} helper={tr("Recomendado para equipos analíticos con datasets grandes. Máximo 1024 GB.", "Recommended for analytical teams with large datasets. Maximum 1024 GB.")}>
                 <GigabytesField
                   valueMb={draft.etl.dataframe_safe_limit_mb}

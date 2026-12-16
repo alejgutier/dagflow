@@ -11,6 +11,7 @@ from ..crud import workflows as crud_workflows
 from ..database import get_db
 from ..models.user import User
 from ..schemas.workflow_trigger import WorkflowTriggerCreate, WorkflowTriggerRead
+from ..services.development_nodes import require_production_workflow
 
 router = APIRouter(prefix="/api/workflow-triggers", tags=["workflow-triggers"])
 
@@ -39,14 +40,18 @@ def create_workflow_trigger(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Source and target workflows must be different",
         )
-    if not crud_workflows.get_workflow(
+    source = crud_workflows.get_workflow(
         db, payload.source_workflow_id, owner_id=user.id, min_permission="edit"
-    ):
+    )
+    if not source:
         raise HTTPException(status_code=404, detail="Source workflow not found")
-    if not crud_workflows.get_workflow(
+    target = crud_workflows.get_workflow(
         db, payload.target_workflow_id, owner_id=user.id, min_permission="edit"
-    ):
+    )
+    if not target:
         raise HTTPException(status_code=404, detail="Target workflow not found")
+    require_production_workflow(source)
+    require_production_workflow(target)
     return crud_workflow_triggers.create_workflow_trigger(db, payload)
 
 

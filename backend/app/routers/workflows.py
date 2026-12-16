@@ -8,16 +8,18 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from ..auth import get_current_user
+from ..crud.integration_connections import get_connection
 from ..crud import workflows as crud_workflows
 from ..crud import workflow_versions as crud_versions
 from ..database import get_db
 from ..engine.sensor_watcher import sensor_watcher_manager
+from ..engine.sensor_table_condition import check_table_condition
 from ..engine.graph import topological_order
 from ..engine.super_nodes import iter_workflow_nodes, super_node_children, super_node_edges
 from ..engine.graph_validation import is_configuration_issue, validate_graph_payload
@@ -29,6 +31,7 @@ from ..models.edge import Edge
 from ..models.execution import Execution, ExecutionLog, ExecutionStatus, NodeExecution, NodeXCom
 from ..models.execution_pool import ExecutionPool
 from ..models.execution_queue import ExecutionQueue
+from ..models.integration_connection import IntegrationProvider
 from ..models.node import Node, node_type_value
 from ..models.schedule import Schedule
 from ..models.user import User
@@ -40,6 +43,8 @@ from ..schemas.workflow import (
     EdgeIn,
     GraphPayload,
     NodeIn,
+    SensorConditionTestRead,
+    SensorConditionTestRequest,
     WorkflowCreate,
     WorkflowCreateWithGraph,
     WorkflowBulkDeleteRead,
@@ -70,11 +75,15 @@ from ..schemas.workflow_version import (
 from ..schemas.operations import WorkflowPreflightRead
 from ..schemas.recovery import WorkflowRecoveryPolicy
 from ..services.local_resource_policy import (
+    assert_server_local_resource_allowed,
     assert_workflow_server_execution_allowed,
     can_use_server_local_resources,
 )
 from ..services.admin_requests import detect_mesh_changes, mesh_configuration_payload
 from ..services.etl_response_cache import clear_etl_response_caches
+from ..services.development_nodes import (
+    can_manage_development_nodes, development_graph_error, development_request_allows, require_production_workflow,
+)
 from ..services.etl_cache import purge_managed_cache_for_nodes, purge_managed_cache_for_workflow
 from ..services.workflow_preflight import build_workflow_preflight
 from ..services.workflow_edit_revision import reserve_graph_revision
@@ -84,7 +93,8 @@ from ..services.failed_execution_recovery import (
     set_workflow_recovery_policy,
     workflow_recovery_policy,
 )
-from ..services.xcom import latest_sensor_output_snapshots
+from ..services.variable_resolver import VariableResolutionError, resolve_variables, resolve_workflow_parameters
+from ..services.xcom import contains_xcom_reference, latest_sensor_output_snapshots
 
 router = APIRouter(prefix="/api/workflows", tags=["workflows"])
 
@@ -147,6 +157,25 @@ class DagflowProjectAzureSyncRequest(BaseModel):
 
 def _workflow_owner_scope(user: User) -> int | None:
     return None if user.is_superuser else user.id
+
+
+def _workflow_for_user(db: Session, workflow_id: int, user: User, *, min_permission: str = "view"):
+    return crud_workflows.get_workflow(
+        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission=min_permission,
+        development_owner_id=user.id if user.is_superuser else None,
+    )
+
+
+def _workflows_for_user(db: Session, user: User):
+    return crud_workflows.list_workflows(
+        db, owner_id=_workflow_owner_scope(user), development_owner_id=user.id if user.is_superuser else None,
+    )
+
+
+def _assert_development_graph(db: Session, workflow, nodes) -> None:
+    error = development_graph_error(db, workflow, nodes)
+    if error:
+        raise HTTPException(status_code=403, detail=error)
 
 
 def _resource_mappings_payload(value: DagflowProjectResourceMappings | Mapping[str, Any] | None) -> dict[str, Any]:
@@ -458,7 +487,7 @@ def list_workflows(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    return crud_workflows.list_workflows(db, owner_id=_workflow_owner_scope(user))
+    return _workflows_for_user(db, user)
 
 
 @router.get("/executions/active", response_model=list[WorkflowActiveExecutionRead])
@@ -468,7 +497,7 @@ def list_active_workflow_executions(
 ):
     accessible_ids = {
         int(workflow.id)
-        for workflow in crud_workflows.list_workflows(db, owner_id=_workflow_owner_scope(user))
+        for workflow in _workflows_for_user(db, user)
     }
     if not accessible_ids:
         return []
@@ -506,12 +535,7 @@ def get_recovery_policy(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="view",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="view")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return workflow_recovery_policy(workflow)
@@ -524,12 +548,7 @@ def update_recovery_policy(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="edit",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found or not editable")
     return set_workflow_recovery_policy(db, workflow, payload)
@@ -602,6 +621,7 @@ def create_workflow_with_graph(
     user: User = Depends(get_current_user),
 ):
     graph = payload.graph
+    _assert_development_graph(db, None, graph.nodes)
     if not graph.nodes:
         raise HTTPException(status_code=400, detail="Agrega al menos un nodo para guardar el flujo.")
     errors = _blocking_graph_errors(-1, graph)
@@ -789,6 +809,9 @@ def _create_imported_workflow(
     *,
     project_references_prepared: bool = False,
 ) -> WorkflowImportRead:
+    _assert_development_graph(db, None, payload.nodes)
+    for version in payload.versions:
+        _assert_development_graph(db, None, version.graph_snapshot.get("nodes"))
     import_pat = request.headers.get("X-Dagflow-Import-Azure-Pat", "").strip() if request is not None else ""
     if len(import_pat) > 4096:
         raise HTTPException(status_code=400, detail="El PAT de Azure DevOps supera la longitud permitida.")
@@ -811,6 +834,9 @@ def _persist_imported_workflow(
     user: User,
 ) -> Workflow:
     graph_payload = _graph_payload_from_import(payload)
+    _assert_development_graph(db, None, graph_payload.nodes)
+    for version in payload.versions:
+        _assert_development_graph(db, None, version.graph_snapshot.get("nodes"))
     errors = _blocking_graph_errors(-1, graph_payload)
     if errors:
         raise HTTPException(status_code=400, detail={"graph_errors": errors})
@@ -927,7 +953,7 @@ def workflow_sensors_summary(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflows = crud_workflows.list_workflows(db, owner_id=_workflow_owner_scope(user))
+    workflows = _workflows_for_user(db, user)
     return [_sensor_summary(workflow) for workflow in workflows]
 
 
@@ -937,15 +963,50 @@ def get_workflow_sensors(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="view",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="view")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return _sensor_summary(workflow)
+
+
+@router.post("/sensors/test-condition", response_model=SensorConditionTestRead)
+def preview_sensor_condition(
+    payload: SensorConditionTestRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="probar condición del Sensor")
+    parameters = {}
+    if payload.workflow_id is not None:
+        workflow = _workflow_for_user(db, payload.workflow_id, user, min_permission="edit")
+        if not workflow:
+            raise HTTPException(status_code=404, detail="Workflow not found")
+        parameters = workflow.parameters or {}
+    connection = get_connection(db, payload.connection_id, owner_id=user.id)
+    if not connection or not connection.is_active:
+        raise HTTPException(status_code=404, detail="La conexión seleccionada no está disponible.")
+    if connection.provider != IntegrationProvider.IMPALA_ODBC:
+        raise HTTPException(status_code=400, detail="Selecciona una conexión Impala ODBC.")
+    dsn = str((connection.config or {}).get("dsn") or "").strip()
+    if not dsn:
+        raise HTTPException(status_code=400, detail="La conexión Impala ODBC no tiene DSN configurado.")
+
+    try:
+        config = resolve_workflow_parameters(
+            payload.model_dump(exclude={"workflow_id", "query_timeout_seconds"}), parameters,
+        )
+        config = resolve_variables(config, db=db, owner_id=user.id, parameters=parameters)
+        if contains_xcom_reference(config):
+            raise ValueError("La condición usa una salida de otro nodo. Ingresa un valor de ejemplo para probarla.")
+        matched, evaluated_date = check_table_condition(
+            dsn, config, timeout_seconds=payload.query_timeout_seconds,
+        )
+    except (ValueError, VariableResolutionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return SensorConditionTestRead(matched=matched, evaluated_date=evaluated_date)
 
 
 @router.get(
@@ -957,12 +1018,7 @@ def get_workflow_sensor_outputs(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="view",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="view")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return latest_sensor_output_snapshots(db, workflow_id)
@@ -975,12 +1031,7 @@ def update_workflow_sensors(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="edit",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     sensors = [node for node in workflow.nodes if _is_sensor_node(node)]
@@ -1011,12 +1062,7 @@ def update_workflow_sensor(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="edit",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     node = next((item for item in workflow.nodes if item.node_key == node_key), None)
@@ -1043,7 +1089,7 @@ def get_workflow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return workflow
@@ -1056,7 +1102,7 @@ def workflow_preflight(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return build_workflow_preflight(
@@ -1074,9 +1120,7 @@ def update_workflow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     previous_parameters = dict(workflow.parameters or {})
@@ -1112,7 +1156,11 @@ def bulk_delete_workflows(
     stmt = select(Workflow).where(Workflow.id.in_(requested_ids))
     owner_scope = _workflow_owner_scope(user)
     if owner_scope is not None:
-        stmt = stmt.where(Workflow.owner_id == owner_scope)
+        stmt = stmt.where(Workflow.owner_id == owner_scope, Workflow.development_mode.is_(False))
+    elif development_request_allows(db, user.id):
+        stmt = stmt.where(or_(Workflow.development_mode.is_(False), Workflow.owner_id == user.id))
+    else:
+        stmt = stmt.where(Workflow.development_mode.is_(False))
     workflows = list(db.scalars(stmt).all())
     workflow_by_id = {workflow.id: workflow for workflow in workflows}
     deleted_ids = [workflow_id for workflow_id in requested_ids if workflow_id in workflow_by_id]
@@ -1151,9 +1199,7 @@ def delete_workflow(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="manage"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="manage")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     sensor_watcher_manager.remove_workflow(workflow_id)
@@ -1176,11 +1222,10 @@ def save_graph(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    _assert_development_graph(db, workflow, payload.nodes)
     errors = _blocking_graph_errors(workflow_id, payload)
     if errors:
         raise HTTPException(status_code=400, detail={"graph_errors": errors})
@@ -1228,9 +1273,7 @@ def save_canvas_notes(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     reserve_graph_revision(db, workflow, payload.base_revision)
@@ -1260,9 +1303,7 @@ def reset_node_runtime(
     super_node_key: str | None = None,
 ):
     """Clear execution state for a node without touching its configuration."""
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     result = _reset_runtime_for_node_keys(
@@ -1286,9 +1327,7 @@ def reset_nodes_runtime(
     user: User = Depends(get_current_user),
 ):
     """Clear execution state for multiple selected nodes without touching configuration."""
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     node_keys = {str(node_key).strip() for node_key in payload.node_keys if str(node_key).strip()}
@@ -1343,9 +1382,10 @@ def list_workflow_export_files(
     user: User = Depends(get_current_user),
     include_entries: bool = True,
 ):
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     nodes = list(crud_versions.graph_payload_from_workflow(workflow).nodes)
     if include_versions:
         for version in crud_versions.list_versions(db, workflow.id):
@@ -1379,9 +1419,10 @@ def _build_workflow_export(
     project_exclusions: dict[int, list[str]] | None = None,
 ):
     """Return a portable JSON representation of a workflow + its graph."""
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     versions = crud_versions.list_versions(db, workflow_id)
     selected_version = None
     if version_number is not None:
@@ -1494,9 +1535,10 @@ def _build_workflow_project_export(
     project_exclusions: dict[int, list[str]] | None = None,
 ):
     """Return the workflow as a Dagflow Project zip, ready for Git/Azure."""
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     try:
         bundle = dagflow_project.workflow_to_project_bundle(
             db, workflow, include_versions=include_versions, project_exclusions=project_exclusions,
@@ -1692,14 +1734,10 @@ def sync_workflow_project_to_azure(
     user: User = Depends(get_current_user),
 ):
     """Diff or push the Dagflow Project representation to Azure DevOps."""
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="edit",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     try:
         result = dagflow_project.sync_workflow_project_with_azure(
             db,
@@ -1737,14 +1775,10 @@ def publish_workflow_project_to_azure(
     user: User = Depends(get_current_user),
 ):
     """Publish a Dagflow Project representation to Azure DevOps."""
-    workflow = crud_workflows.get_workflow(
-        db,
-        workflow_id,
-        owner_id=_workflow_owner_scope(user),
-        min_permission="edit",
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
+    require_production_workflow(workflow)
     try:
         result = dagflow_project.publish_workflow_project_to_azure(
             db,
@@ -1777,7 +1811,7 @@ def list_workflow_versions(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     return crud_versions.list_versions(db, workflow_id)
@@ -1790,7 +1824,7 @@ def get_workflow_version(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(db, workflow_id, owner_id=_workflow_owner_scope(user))
+    workflow = _workflow_for_user(db, workflow_id, user)
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     version = crud_versions.get_version(db, workflow_id, version_number)
@@ -1807,15 +1841,14 @@ def restore_workflow_version(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     version = crud_versions.get_version(db, workflow_id, version_number)
     if not version:
         raise HTTPException(status_code=404, detail="Workflow version not found")
     graph_payload = crud_versions.payload_from_snapshot(version.graph_snapshot)
+    _assert_development_graph(db, workflow, graph_payload.nodes)
     errors = _blocking_graph_errors(workflow_id, graph_payload)
     if errors:
         raise HTTPException(status_code=400, detail={"graph_errors": errors})
@@ -1854,9 +1887,7 @@ def run_workflow(
     user: User = Depends(get_current_user),
 ):
     """Trigger a manual run of a workflow. Returns the new Execution row."""
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_workflow_server_execution_allowed(
@@ -1880,6 +1911,7 @@ def run_workflow(
             super_node_key=payload.super_node_key,
             internal_target_node_key=payload.internal_target_node_key,
             server_local_resources_allowed=can_use_server_local_resources(user, request),
+            development_actor_id=user.id if workflow.development_mode and can_manage_development_nodes(user, request) else None,
             defer_embedded_dispatch=True,
         )
         prepare_execution_stream_handoff(execution.id)
@@ -1909,9 +1941,7 @@ def run_workflow_iterations(
     user: User = Depends(get_current_user),
 ):
     """Trigger one execution per parameter set without creating graph cycles."""
-    workflow = crud_workflows.get_workflow(
-        db, workflow_id, owner_id=_workflow_owner_scope(user), min_permission="edit"
-    )
+    workflow = _workflow_for_user(db, workflow_id, user, min_permission="edit")
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_workflow_server_execution_allowed(
@@ -1948,6 +1978,7 @@ def run_workflow_iterations(
                     logical_date=item.logical_date,
                     run_config=run_config,
                     server_local_resources_allowed=can_use_server_local_resources(user, request),
+                    development_actor_id=user.id if workflow.development_mode and can_manage_development_nodes(user, request) else None,
                 )
             )
         except ExecutionConcurrencyError as exc:

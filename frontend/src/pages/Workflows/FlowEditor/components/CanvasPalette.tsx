@@ -6,12 +6,12 @@ import type { MessageKey } from "../../../../lib/i18n";
 import type { Theme } from "../../../../lib/theme";
 import {
   NODE_META,
-  PALETTE,
-  PALETTE_GROUPS,
   type PaletteGroupDefinition,
+  type PaletteNodeDefinition,
 } from "../nodeTypes";
 
 interface CanvasPaletteProps {
+  groups: PaletteGroupDefinition[];
   collapsed: boolean;
   search: string;
   activeGroupId: string;
@@ -22,12 +22,13 @@ interface CanvasPaletteProps {
   onCollapsedChange: Dispatch<SetStateAction<boolean>>;
   onSearchChange: (value: string) => void;
   onActiveGroupChange: (groupId: string) => void;
-  onNodeAdd: (type: (typeof PALETTE)[number]["type"]) => void;
-  onNodeDragStart: (type: (typeof PALETTE)[number]["type"]) => void;
+  onNodeAdd: (type: PaletteNodeDefinition["type"]) => void;
+  onNodeDragStart: (type: PaletteNodeDefinition["type"]) => void;
   onNodeDragEnd: (event: React.DragEvent) => void;
 }
 
 export function CanvasPalette({
+  groups,
   collapsed,
   search,
   activeGroupId,
@@ -54,6 +55,7 @@ export function CanvasPalette({
       >
         {collapsed ? (
           <CollapsedPalette
+            groups={groups}
             activeGroupId={activeGroupId}
             theme={theme}
             t={t}
@@ -62,6 +64,7 @@ export function CanvasPalette({
           />
         ) : (
           <ExpandedPalette
+            groups={groups}
             search={search}
             activeGroupId={activeGroupId}
             visibleGroups={visibleGroups}
@@ -93,12 +96,13 @@ export function CanvasPalette({
 }
 
 function CollapsedPalette({
+  groups,
   activeGroupId,
   theme,
   t,
   onCollapsedChange,
   onActiveGroupChange,
-}: Pick<CanvasPaletteProps, "activeGroupId" | "theme" | "t" | "onCollapsedChange" | "onActiveGroupChange">) {
+}: Pick<CanvasPaletteProps, "groups" | "activeGroupId" | "theme" | "t" | "onCollapsedChange" | "onActiveGroupChange">) {
   const tr = useTr();
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center gap-2">
@@ -113,7 +117,7 @@ function CollapsedPalette({
       </button>
       <div className="h-px w-full bg-line" />
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-visible py-1">
-        {PALETTE_GROUPS.map((group) => {
+        {groups.map((group) => {
           const representative = group.items[0];
           const Icon = representative?.icon ?? Boxes;
           const accent = representative
@@ -156,6 +160,7 @@ function CollapsedPalette({
 }
 
 function ExpandedPalette({
+  groups,
   search,
   activeGroupId,
   visibleGroups,
@@ -169,7 +174,7 @@ function ExpandedPalette({
   onNodeDragEnd,
 }: Pick<
   CanvasPaletteProps,
-  "search" | "activeGroupId" | "visibleGroups" | "groupHelp" | "theme" | "t" | "onSearchChange" | "onActiveGroupChange" | "onNodeAdd" | "onNodeDragStart" | "onNodeDragEnd"
+  "groups" | "search" | "activeGroupId" | "visibleGroups" | "groupHelp" | "theme" | "t" | "onSearchChange" | "onActiveGroupChange" | "onNodeAdd" | "onNodeDragStart" | "onNodeDragEnd"
 >) {
   const tr = useTr();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -200,11 +205,11 @@ function ExpandedPalette({
           <div className="truncate text-sm font-bold text-ink-primary">{t("flow.paletteTitle")}</div>
         </div>
         <span className="whitespace-nowrap rounded-full border border-line bg-bg-input px-2 py-0.5 text-[10px] font-bold text-ink-muted">
-          {PALETTE.length} <T es={"nodos"} en={"nodes"} />
+          {groups.reduce((count, group) => count + group.items.length, 0)} <T es={"nodos"} en={"nodes"} />
         </span>
       </div>
       <div className="palette-header mb-2.5 grid grid-cols-2 gap-1.5">
-        {PALETTE_GROUPS.map((group) => {
+        {groups.map((group) => {
           const active = group.id === activeGroupId && !search.trim();
           const representative = group.items[0];
           const accent = representative

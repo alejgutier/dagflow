@@ -1,3 +1,7 @@
+export function newestWorkflowRevision<T extends { graph_revision?: number }>(current: T | undefined, received: T): T {
+  return current && (current.graph_revision ?? 0) > (received.graph_revision ?? 0) ? current : received;
+}
+
 export function isWorkflowEditConflict(error: unknown): boolean {
   const failure = error as { code?: string; response?: { status?: number; data?: { detail?: { code?: string } } } };
   return failure?.code === "workflow_graph_conflict" ||

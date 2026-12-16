@@ -87,6 +87,7 @@ const ResourcesGovernance = lazy(loadResources);
 const SettingsCenter = lazy(loadSettings);
 const UserGuidePage = lazy(loadHelp);
 const WorkflowDetail = lazy(loadWorkflowDetail);
+const DevelopmentNodesConsole = lazy(() => import("./pages/Admin/DevelopmentNodesConsole").then(({ DevelopmentNodesConsole }) => ({ default: DevelopmentNodesConsole })));
 const ExecutionDetail = lazy(loadExecutionDetail);
 
 function RouteFallback() {
@@ -148,6 +149,7 @@ export default function App() {
           <Route path="executions/:id" element={<LazyPage><ExecutionDetail /></LazyPage>} />
           <Route path="resources" element={<LazyPage><ResourcesGovernance /></LazyPage>} />
           <Route path="settings" element={<LazyPage><SettingsCenter /></LazyPage>} />
+          <Route path="admin/development-nodes" element={<LazyPage><DevelopmentNodesConsole /></LazyPage>} />
           <Route path="help" element={<LazyPage><UserGuidePage /></LazyPage>} />
         </Route>
 

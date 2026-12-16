@@ -28,6 +28,7 @@ import { useToast } from "../../components/Toast";
 import { RequestsApi } from "../../lib/api";
 import { friendlyErrorMessage } from "../../lib/errors";
 import { describeFrequency, formatDate } from "../../lib/format";
+import { formatBogotaDate } from "../../lib/bogotaTime";
 import { isTunneledAccess } from "../../lib/networkProfile";
 import type { AdminRequest, AdminRequestStatus, Schedule, Workflow } from "../../lib/types";
 
@@ -293,11 +294,11 @@ function ScheduleCard({
         </div>
         <div className="flex items-center justify-between gap-3">
           <span><T es={"Próxima ejecución"} en={"Next execution"} /></span>
-          <span className="font-medium text-ink-primary">{formatDate(schedule.next_run_at)}</span>
+          <span className="font-medium text-ink-primary">{formatBogotaDate(schedule.next_run_at)}</span>
         </div>
         <div className="flex items-center justify-between gap-3">
           <span><T es={"Última ejecución"} en={"Last run"} /></span>
-          <span className="font-medium text-ink-primary">{formatDate(schedule.last_run_at)}</span>
+          <span className="font-medium text-ink-primary">{formatBogotaDate(schedule.last_run_at)}</span>
         </div>
       </div>
     </div>
