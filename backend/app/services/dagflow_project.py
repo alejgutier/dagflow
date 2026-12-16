@@ -601,7 +601,7 @@ Cada ejecucion local escribe trazabilidad en `runs/<run-id>/`:
 
 ## Dependencias corporativas
 
-Al instalar este proyecto, la dependencia `dagflow` instala `atlas-generator==1.2.1`.
+Al instalar este proyecto, la dependencia `dagflow` instala `atlas-generator==1.3.1`.
 El runner de Harbor prepara `harbor-transporter==1.0.4` en un entorno separado
 cuando se necesita. Sparky permanece opcional:
 

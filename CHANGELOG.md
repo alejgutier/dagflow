@@ -4,6 +4,7 @@
 
 **Fecha de producción:** 16 de diciembre de 2026.
 
+- **Atlas Generator 1.3.1.** Actualiza la instalación y la versión requerida para ejecutar YAML y abrir Atlas desde Dagflow.
 - **Sensor.** Comprueba si una fila de Impala cumple una igualdad y, opcionalmente, una fecha de corte. El inspector permite probar los valores del borrador y ver TRUE, FALSE y la fecha evaluada con una consulta independiente. La recurrencia muestra el intervalo y el tiempo máximo de espera dentro de los supernodos.
 - **Canvas.** La rueda del mouse acerca o aleja alrededor del cursor. El trackpad desplaza con dos dedos y admite zoom con pellizco. Los flujos y supernodos guardan su encuadre por separado. La herramienta de mano permite mover el canvas con clic izquierdo y arrastre.
 - **Calendarización.** Define horas, minutos y segundos para programar los flujos. Las programaciones existentes conservan el horario que tenían.
