@@ -2,7 +2,7 @@ import type { NodeType } from "../../../../lib/types";
 import { coerceQueryLzReturnStatementIndex } from "../components/QueryLzSqlWorkbench";
 import type { NodeFormState } from "./types";
 import { SPARKY_HOSTNAMES, SPARKY_WRITE_MODES } from "./harborSparkyConfig";
-import { normalizeSensorIngestionMode, normalizeSensorOutputMode, normalizeSensorType, TABLE_CONDITION } from "./sensorLoopConfig";
+import { normalizeSensorIngestionMode, normalizeSensorOutputMode, normalizeSensorType, SENSOR_TIMING_DEFAULTS, TABLE_CONDITION } from "./sensorLoopConfig";
 import { SENSOR_STATS_DATE_CONFIG_VERSION } from "../flowNodeConfig";
 import { normalizeNodeOrchestratorStepSnapshots } from "../../../../lib/nodeOrchestratorPlan";
 import { normalizedQueryLzTimeoutConfig } from "./queryLzTimeout";
@@ -61,10 +61,13 @@ export function normalizeNodeStateForSave(state: NodeFormState, type: NodeType):
     } = cleaned.config;
     const normalizedConfig: Record<string, unknown> = {
       ...config,
-      enabled: config.enabled === true,
+      enabled: config.enabled !== false,
       sensor_type: sensorType,
       recurrence_mode: String(config.recurrence_mode ?? "interval") === "once" ? "once" : "interval",
     };
+    for (const [key, value] of Object.entries(SENSOR_TIMING_DEFAULTS)) {
+      if (config[key] === "") normalizedConfig[key] = value;
+    }
     if (sensorType === "query_lz_ingestion") {
       normalizedConfig.ingestion_mode = normalizeSensorIngestionMode(
         config.ingestion_mode ??

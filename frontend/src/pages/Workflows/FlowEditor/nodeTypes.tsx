@@ -755,7 +755,7 @@ function unionPortTopPx(index: number, count: number, nodeHeight: number, compac
   return `${Math.round(firstTop + index * step)}px`;
 }
 
-function targetPortsForNode(
+export function targetPortsForNode(
   type: NodeType,
   config: Record<string, unknown> = {},
   options: { nodeHeight?: number; compact?: boolean } = {},
@@ -1076,7 +1076,6 @@ function DagflowNode({ id, data, selected }: NodeProps) {
   const isFlowRunning = flowStatusShowsActiveProgress(displayFlowStatus);
   const isNodeRunning = !runtimeResetActive && (isFlowRunning || flowExecutionIsRunning(d));
   const localRunStartedAtRef = useRef<number | null>(LOCAL_NODE_RUN_STARTS.get(id) ?? null);
-  const sensorToggleLastPointerUpRef = useRef(0);
   const [runtimeClockMs, setRuntimeClockMs] = useState(() => Date.now());
   useEffect(() => {
     if (!isNodeRunning) {
@@ -1632,10 +1631,9 @@ function DagflowNode({ id, data, selected }: NodeProps) {
     d.on_sensor_toggle?.(id, isSensorConfiguredPaused);
   };
   const sensorControl = d.type === "sensor" && !isCompact ? (
-    <span
-      role="button"
-      tabIndex={sensorControlDisabled ? -1 : 0}
-      aria-disabled={sensorControlDisabled}
+    <button
+      type="button"
+      disabled={sensorControlDisabled}
       className={
         "nodrag nopan absolute z-50 inline-flex items-center justify-center rounded border font-black uppercase leading-none tracking-normal shadow-sm transition " +
         "left-1 top-1 h-4 max-w-[58px] gap-0.5 px-1 text-[7px] " +
@@ -1647,27 +1645,10 @@ function DagflowNode({ id, data, selected }: NodeProps) {
       }
       title={sensorControlTitle}
       aria-label={sensorControlTitle}
-      onPointerDown={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.button !== 0) return;
-        sensorToggleLastPointerUpRef.current = window.performance.now();
-        triggerSensorToggle();
-      }}
-      onPointerUp={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-      }}
+      onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
+      onDoubleClick={(event) => event.stopPropagation()}
       onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        if (window.performance.now() - sensorToggleLastPointerUpRef.current < 400) return;
-        triggerSensorToggle();
-      }}
-      onKeyDown={(event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
         event.stopPropagation();
         triggerSensorToggle();
       }}
@@ -1680,7 +1661,7 @@ function DagflowNode({ id, data, selected }: NodeProps) {
         <PlayCircle className="h-2 w-2 shrink-0" />
       )}
       {!isCompact && <span className="truncate">{isSensorConfiguredPaused ? tr("Pausado", "Paused") : tr("Activo", "Active")}</span>}
-    </span>
+    </button>
   ) : null;
   const nodeActionDock = (
     <div className={"node-action-dock absolute" + (canPreview || d.type === "loop_end" ? " has-preview" : "")}>
@@ -1995,21 +1976,9 @@ function DagflowNode({ id, data, selected }: NodeProps) {
                 title={sensorControlTitle}
                 aria-label={sensorControlTitle}
                 disabled={sensorControlDisabled}
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  if (event.button !== 0) return;
-                  sensorToggleLastPointerUpRef.current = window.performance.now();
-                  triggerSensorToggle();
-                }}
-                onPointerUp={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
-                  event.preventDefault();
                   event.stopPropagation();
-                  if (window.performance.now() - sensorToggleLastPointerUpRef.current < 400) return;
                   triggerSensorToggle();
                 }}
               >

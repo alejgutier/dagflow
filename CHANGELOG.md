@@ -6,7 +6,9 @@
 
 - **Atlas Generator 1.3.1.** Actualiza la instalación y la versión requerida para ejecutar YAML y abrir Atlas desde Dagflow.
 - **Sensor.** Comprueba si una fila de Impala cumple una igualdad y, opcionalmente, una fecha de corte. El inspector permite probar los valores del borrador y ver TRUE, FALSE y la fecha evaluada con una consulta independiente. La recurrencia muestra el intervalo y el tiempo máximo de espera dentro de los supernodos.
-- **Canvas.** La rueda del mouse acerca o aleja alrededor del cursor. El trackpad desplaza con dos dedos y admite zoom con pellizco. Los flujos y supernodos guardan su encuadre por separado. La herramienta de mano permite mover el canvas con clic izquierdo y arrastre.
+- **Canvas.** El desplazamiento vertical y el pellizco hacen zoom alrededor del cursor. Arrastra el fondo para recorrer el canvas o mantén pulsado un segundo para iniciar una selección de área. Arrastra un nodo seleccionado para moverlo. Los flujos y supernodos guardan su encuadre por separado.
+- **Edición de conexiones.** Selecciona juntos nodos y conexiones para editar distintas partes del flujo. Arrastra un nodo a una línea para insertarlo en esa ruta.
+- **Conexión rápida.** Al pasar el cursor sobre una entrada o salida de un nodo, el botón `+` abre un buscador para crear un nodo o conectar uno existente. Si la entrada ya está conectada, puedes insertar el nodo conservando la condición de la ruta. Disponible también dentro de supernodos.
 - **Calendarización.** Define horas, minutos y segundos para programar los flujos. Las programaciones existentes conservan el horario que tenían.
 - **Experiencia diaria.** Mejora la carga y las operaciones frecuentes en Proyectos, Ejecuciones y Recursos, con fechas consistentes en hora de Bogotá.
 - **Shell y Harbor.** Shell mejora el reconocimiento de comandos y ejecutables como Python en CMD, PowerShell y Bash. Harbor actualiza antes el estado al finalizar y mantiene ágil la consola durante ejecuciones largas.

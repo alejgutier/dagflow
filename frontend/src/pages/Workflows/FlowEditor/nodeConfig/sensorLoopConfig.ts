@@ -4,6 +4,11 @@ export const SENSOR_INTERVAL_UNITS = [
   { labelEs: "horas", labelEn: "hours", value: 3600 },
   { labelEs: "días", labelEn: "days", value: 86400 },
 ];
+export const SENSOR_TIMING_DEFAULTS = {
+  poke_interval_seconds: 300,
+  sensor_timeout_minutes: 60,
+  query_timeout_seconds: 60,
+} as const;
 export const SENSOR_INGESTION_MODES = ["reference_table", "table_has_date", "compare_tables", "parameters"] as const;
 export const SENSOR_OUTPUT_MODES = ["true", "false", "both"] as const;
 export const TABLE_CONDITION = "table_condition";
@@ -30,7 +35,7 @@ export function normalizeSensorOutputMode(config: Record<string, unknown> | unde
 }
 
 export function splitSensorInterval(rawSeconds: unknown) {
-  const seconds = Math.max(1, Number(rawSeconds) || 300);
+  const seconds = Math.max(1, Number(rawSeconds) || SENSOR_TIMING_DEFAULTS.poke_interval_seconds);
   const unit =
     SENSOR_INTERVAL_UNITS.slice()
       .reverse()
