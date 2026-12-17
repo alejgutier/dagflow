@@ -4,14 +4,30 @@
 
 **Fecha de producción:** 16 de diciembre de 2026.
 
+### Canvas y conexiones
+
+- **Conexión rápida.** Pasa el cursor sobre una entrada o salida y pulsa `+` para crear un nodo o conectar uno que ya esté en el canvas. En una entrada ocupada, puedes insertar el nodo conservando la condición de la ruta. El atajo también funciona dentro de supernodos.
+- **Edición de varias partes del flujo.** Selecciona nodos y conexiones juntos para aplicar cambios a la selección. Arrastra un nodo a una línea para insertarlo en esa ruta.
+- **Navegación y selección.** Arrastra el fondo con clic izquierdo para recorrer el canvas. Mantén pulsado un segundo para iniciar una selección de área y arrastra un nodo seleccionado para cambiarlo de lugar.
+- **Zoom y encuadre.** El desplazamiento vertical y el pellizco ajustan el zoom alrededor del cursor. Cada flujo y supernodo guarda su propio encuadre.
+
+### Sensor y calendarización
+
+- **Condiciones de tabla.** El Sensor puede comprobar una igualdad en Impala y combinarla con una fecha de corte opcional. **Probar condición** usa los datos del borrador y muestra TRUE o FALSE y la fecha evaluada, sin lanzar el flujo.
+- **Sensor en supernodos.** Activa o desactiva los sensores internos desde el canvas. El inspector da acceso directo al intervalo y al tiempo máximo de espera y permite borrar los valores completos antes de escribir otros.
+- **Horarios con segundos.** Programa flujos con horas, minutos y segundos. Las programaciones anteriores conservan su horario.
+
+### Ejecución e integraciones
+
+- **Shell.** Mejora el reconocimiento de comandos y ejecutables como Python en CMD, PowerShell y Bash.
+- **Harbor.** Refleja antes la finalización del nodo y mantiene la consola fluida durante ejecuciones largas.
+- **Python Project y CDP Job.** Registra varias tablas de salida y sus fechas de corte para que Semantic y Paradox puedan consultar esos resultados.
 - **Atlas Generator 1.3.1.** Actualiza la instalación y la versión requerida para ejecutar YAML y abrir Atlas desde Dagflow.
-- **Sensor.** Comprueba si una fila de Impala cumple una igualdad y, opcionalmente, una fecha de corte. El inspector permite probar los valores del borrador y ver TRUE, FALSE y la fecha evaluada con una consulta independiente. La recurrencia muestra el intervalo y el tiempo máximo de espera dentro de los supernodos.
-- **Canvas.** La rueda del mouse acerca o aleja alrededor del cursor. El trackpad desplaza con dos dedos y admite zoom con pellizco. Los flujos y supernodos guardan su encuadre por separado. La herramienta de mano permite mover el canvas con clic izquierdo y arrastre.
-- **Calendarización.** Define horas, minutos y segundos para programar los flujos. Las programaciones existentes conservan el horario que tenían.
-- **Experiencia diaria.** Mejora la carga y las operaciones frecuentes en Proyectos, Ejecuciones y Recursos, con fechas consistentes en hora de Bogotá.
-- **Shell y Harbor.** Shell mejora el reconocimiento de comandos y ejecutables como Python en CMD, PowerShell y Bash. Harbor actualiza antes el estado al finalizar y mantiene ágil la consola durante ejecuciones largas.
-- **Salidas de Python Project y CDP Job.** Registra varias tablas de salida y sus fechas de corte para que Semantic y Paradox puedan consultar esos resultados.
-- **Nodos de desarrollo.** Semantic, Mimic, Paradox y Nexo se prueban en flujos privados desde Configuración. El catálogo ofrece la revisión más reciente de cada nodo y los flujos existentes conservan su revisión.
+
+### Operación diaria y desarrollo
+
+- **Proyectos, Ejecuciones y Recursos.** Mejora la carga y reduce pasos en operaciones frecuentes. Las fechas se muestran en hora de Bogotá.
+- **Nodos de desarrollo.** Semantic, Mimic, Paradox y Nexo se prueban en flujos privados desde Configuración. El catálogo y el canvas ofrecen la revisión más reciente para agregar nodos. Los flujos existentes siguen usando la revisión con la que se crearon.
 
 ## Versión 1.0.5
 

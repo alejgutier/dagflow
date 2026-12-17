@@ -21,7 +21,7 @@ import { WorkflowsApi } from "../../../../lib/api";
 import { friendlyErrorMessage } from "../../../../lib/errors";
 import type { NodeFormState } from "../nodeConfig/types";
 import { durationSummary } from "../nodeConfig/etlConfig";
-import { SENSOR_INTERVAL_UNITS, TABLE_CONDITION, normalizeSensorOutputMode, sensorUsesExpectedDate, type SensorOutputMode } from "../nodeConfig/sensorLoopConfig";
+import { SENSOR_INTERVAL_UNITS, SENSOR_TIMING_DEFAULTS, TABLE_CONDITION, normalizeSensorOutputMode, sensorUsesExpectedDate, type SensorOutputMode } from "../nodeConfig/sensorLoopConfig";
 import { StepFlow, StepFlowStep } from "./StepFlow";
 
 type Translate = (es: string, en: string) => string;
@@ -349,7 +349,7 @@ function SensorTableConditionFields({
     condition_value: String(state.config.condition_value ?? ""),
     condition_date_column: String(state.config.condition_date_column ?? ""),
     condition_date: String(state.config.condition_date ?? ""),
-    query_timeout_seconds: Math.max(1, Math.trunc(Number(state.config.query_timeout_seconds)) || 60),
+    query_timeout_seconds: Math.max(1, Math.trunc(Number(state.config.query_timeout_seconds)) || SENSOR_TIMING_DEFAULTS.query_timeout_seconds),
   };
   const ready = payload.connection_id > 0 &&
     [payload.condition_table, payload.condition_column, payload.condition_value].every((value) => value.trim()) &&
@@ -479,8 +479,10 @@ export function SensorConfig({
   const isTableCondition = sensorType === TABLE_CONDITION;
   const [selectedIntervalUnit, setSelectedIntervalUnit] = useState<number | null>(null);
   const intervalUnit = selectedIntervalUnit ?? sensorInterval.unit;
-  const intervalSeconds = Math.max(1, Number(state.config.poke_interval_seconds) || 300);
-  const intervalValue = selectedIntervalUnit === null ? sensorInterval.value : intervalSeconds / intervalUnit;
+  const intervalSeconds = Math.max(1, Number(state.config.poke_interval_seconds) || SENSOR_TIMING_DEFAULTS.poke_interval_seconds);
+  const intervalValue = state.config.poke_interval_seconds === ""
+    ? ""
+    : selectedIntervalUnit === null ? sensorInterval.value : intervalSeconds / intervalUnit;
   const effectiveIntervalSeconds = !internalNode && sensorType !== "recurrence"
     ? Math.max(30, intervalSeconds)
     : intervalSeconds;
@@ -632,7 +634,8 @@ export function SensorConfig({
                           value={intervalValue}
                           onChange={(e) => {
                             setSelectedIntervalUnit(intervalUnit);
-                            setCfg("poke_interval_seconds", Math.max(1, Math.round((Number(e.target.value) || 1) * intervalUnit)));
+                            const value = e.target.valueAsNumber;
+                            setCfg("poke_interval_seconds", Number.isNaN(value) ? "" : Math.max(1, Math.round(value * intervalUnit)));
                           }}
                         />
                         <select
@@ -642,7 +645,9 @@ export function SensorConfig({
                           onChange={(e) => {
                             const unit = Number(e.target.value);
                             setSelectedIntervalUnit(unit);
-                            setCfg("poke_interval_seconds", Math.max(1, Math.round(intervalValue * unit)));
+                            if (intervalValue !== "") {
+                              setCfg("poke_interval_seconds", Math.max(1, Math.round(intervalValue * unit)));
+                            }
                           }}
                         >
                           {SENSOR_INTERVAL_UNITS.map((option) => (
@@ -658,8 +663,11 @@ export function SensorConfig({
                           type="number"
                           min={1}
                           className="input mt-1"
-                          value={Number(state.config.sensor_timeout_minutes ?? 60)}
-                          onChange={(e) => setCfg("sensor_timeout_minutes", Math.max(1, Number(e.target.value) || 60))}
+                          value={String(state.config.sensor_timeout_minutes ?? SENSOR_TIMING_DEFAULTS.sensor_timeout_minutes)}
+                          onChange={(e) => {
+                            const value = e.target.valueAsNumber;
+                            setCfg("sensor_timeout_minutes", Number.isNaN(value) ? "" : Math.max(1, value));
+                          }}
                         />
                       </label>
                     )}
@@ -1068,13 +1076,17 @@ export function SensorConfig({
                 </>
                 )}
                 <div>
-                  <label className="label">{tr("Timeout consulta Impala (segundos)", "Impala query timeout (seconds)")}</label>
+                  <label className="label" htmlFor="sensor-query-timeout">{tr("Timeout consulta Impala (segundos)", "Impala query timeout (seconds)")}</label>
                   <input
+                    id="sensor-query-timeout"
                     type="number"
                     min={1}
                     className="input mt-1"
-                    value={(state.config.query_timeout_seconds as number) ?? 60}
-                    onChange={(e) => setCfg("query_timeout_seconds", Math.max(1, Number(e.target.value) || 60))}
+                    value={String(state.config.query_timeout_seconds ?? SENSOR_TIMING_DEFAULTS.query_timeout_seconds)}
+                    onChange={(e) => {
+                      const value = e.target.valueAsNumber;
+                      setCfg("query_timeout_seconds", Number.isNaN(value) ? "" : Math.max(1, value));
+                    }}
                   />
                 </div>
                 {!isTableCondition && <div className="rounded-md border border-line bg-bg-hover/40 px-3 py-2 text-xs text-ink-secondary">

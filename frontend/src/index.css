@@ -2740,9 +2740,58 @@
   transform-origin: 0 0;
 }
 
-/* Let hand-mode drags reach the pane even over notes, handles and edges. */
-[data-canvas-pan-mode] :is(.react-flow__viewport, .react-flow__nodesselection) * {
-  pointer-events: none !important;
+.dagflow-canvas .react-flow__node:not(.draggable) {
+  cursor: grab;
+}
+[data-canvas-drag-selected] .dagflow-canvas .react-flow__node.selected:not(.dragging) {
+  cursor: move;
+}
+.dagflow-canvas .react-flow__pane.dragging .react-flow__node:not(.draggable) {
+  cursor: grabbing;
+}
+[data-canvas-selection-hold="waiting"] .react-flow__pane.selection {
+  cursor: grab;
+}
+[data-canvas-selection-hold="active"] .react-flow__pane.selection {
+  cursor: crosshair;
+}
+[data-canvas-selection-hold="active"] .react-flow__selection {
+  min-width: 12px;
+  min-height: 12px;
+  pointer-events: none;
+}
+.canvas-selection-hold-progress {
+  position: absolute;
+  z-index: 9;
+  width: 28px;
+  height: 5px;
+  transform: translate(-50%, 12px);
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgb(var(--bg-panel));
+  box-shadow: 0 0 0 1px rgb(var(--line-strong));
+  pointer-events: none;
+  opacity: 0;
+  animation: canvas-selection-hold-show 120ms ease 160ms forwards;
+}
+.canvas-selection-hold-progress > span {
+  display: block;
+  height: 100%;
+  background: rgb(var(--color-accent));
+  transform-origin: left;
+  animation-name: canvas-selection-hold-fill;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+@keyframes canvas-selection-hold-show {
+  to { opacity: 1; }
+}
+@keyframes canvas-selection-hold-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+[data-canvas-move-nodes="false"] .react-flow__nodesselection-rect {
+  pointer-events: none;
 }
 
 .react-flow__background {
@@ -3054,10 +3103,6 @@
   background: rgb(var(--color-accent) / 0.12);
   color: rgb(var(--ink-primary));
   outline: none;
-}
-.canvas-zoom-button[aria-pressed="true"] {
-  background: rgb(var(--color-accent) / 0.16);
-  color: rgb(var(--color-accent));
 }
 .canvas-zoom-button:active,
 .canvas-zoom-percentage:active {

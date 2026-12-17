@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 
 import { CanvasSensorToolbar } from "./CanvasSensorToolbar";
-import type { WorkflowSensorSummary } from "../../../../lib/types";
+import type { EdgeIn, WorkflowSensorSummary } from "../../../../lib/types";
 
 interface SensorSummary {
   total: number;
@@ -39,6 +39,8 @@ interface CanvasCommandToolbarProps {
   activeSuperNodeStopPending: boolean;
   activeSuperNodeStopTitle: string;
   selectedNodeCount: number;
+  selectedEdgeCount: number;
+  canSetSelectedEdgeConditions: boolean;
   selectedNodesLabel: string;
   canCreateSuperNode: boolean;
   selectedRootSuperNodeId: string | null;
@@ -77,7 +79,8 @@ interface CanvasCommandToolbarProps {
   onRunSelectedAction: () => void;
   onResetSelectedAction: () => void;
   onStopSelectedAction: () => void;
-  onDeleteSelectedNodes: () => void;
+  onSetSelectedEdgeCondition: (condition: EdgeIn["condition"]) => void;
+  onDeleteSelection: () => void;
   onClearSelection: () => void;
   onToggleMiniMap: () => void;
   onToggleEdgeLabels: () => void;
@@ -96,6 +99,8 @@ export function CanvasCommandToolbar({
   activeSuperNodeStopPending,
   activeSuperNodeStopTitle,
   selectedNodeCount,
+  selectedEdgeCount,
+  canSetSelectedEdgeConditions,
   selectedNodesLabel,
   canCreateSuperNode,
   selectedRootSuperNodeId,
@@ -134,7 +139,8 @@ export function CanvasCommandToolbar({
   onRunSelectedAction,
   onResetSelectedAction,
   onStopSelectedAction,
-  onDeleteSelectedNodes,
+  onSetSelectedEdgeCondition,
+  onDeleteSelection,
   onClearSelection,
   onToggleMiniMap,
   onToggleEdgeLabels,
@@ -346,26 +352,49 @@ export function CanvasCommandToolbar({
               </button>
             </div>
           )}
-          <div className="command-group">
-            <button
-              type="button"
-              className="command-btn command-btn-danger"
-              onClick={onDeleteSelectedNodes}
-            >
-              <Trash2 className="h-4 w-4" />
-              {deleteSelectedLabel}
-            </button>
-            <button
-              type="button"
-              className="command-btn command-btn-icon"
-              onClick={onClearSelection}
-              title={clearSelectionLabel}
-              aria-label={clearSelectionLabel}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
         </>
+      )}
+      {selectedEdgeCount > 0 && (
+        <div className="command-group">
+          <span className="command-chip">
+            {selectedEdgeCount === 1 ? tr("1 conexión", "1 connection") : tr(`${selectedEdgeCount} conexiones`, `${selectedEdgeCount} connections`)}
+          </span>
+          {canSetSelectedEdgeConditions && (
+            <select
+              value=""
+              className="command-btn"
+              aria-label={tr("Condición de conexiones seleccionadas", "Selected connection condition")}
+              onChange={(event) => {
+                const condition = event.target.value;
+                if (condition === "on_success" || condition === "on_failure" || condition === "always") {
+                  onSetSelectedEdgeCondition(condition);
+                }
+              }}
+            >
+              <option value="" disabled>{tr("Cambiar condición", "Change condition")}</option>
+              <option value="on_success">{tr("Éxito", "Success")}</option>
+              <option value="on_failure">{tr("Error", "Error")}</option>
+              <option value="always">{tr("Siempre", "Always")}</option>
+            </select>
+          )}
+        </div>
+      )}
+      {(selectedNodeCount > 0 || selectedEdgeCount > 0) && (
+        <div className="command-group">
+          <button type="button" className="command-btn command-btn-danger" onClick={onDeleteSelection}>
+            <Trash2 className="h-4 w-4" />
+            {deleteSelectedLabel}
+          </button>
+          <button
+            type="button"
+            className="command-btn command-btn-icon"
+            onClick={onClearSelection}
+            title={clearSelectionLabel}
+            aria-label={clearSelectionLabel}
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       )}
     </div>
   );

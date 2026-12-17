@@ -4,13 +4,13 @@ import { T } from "../../lib/i18n";
 type ChangelogBlock =
   | { kind: "heading"; level: 2 | 3; text: string }
   | { kind: "paragraph"; text: string }
-  | { kind: "list"; start: number; items: string[] };
+  | { kind: "list"; start: number | null; items: string[] };
 
 function parseChangelog(source: string): ChangelogBlock[] {
   const blocks: ChangelogBlock[] = [];
   let paragraph: string[] = [];
   let list: string[] = [];
-  let listStart = 1;
+  let listStart: number | null = null;
   const flushParagraph = () => {
     if (paragraph.length) blocks.push({ kind: "paragraph", text: paragraph.join(" ") });
     paragraph = [];
@@ -23,15 +23,17 @@ function parseChangelog(source: string): ChangelogBlock[] {
   for (const line of source.split(/\r?\n/)) {
     if (line.startsWith("# ")) continue;
     const heading = /^(#{2,3})\s+(.+)$/.exec(line);
+    const listItem = /^(?:(\d+)\.|-) (.+)$/.exec(line);
     if (heading) {
       flushParagraph();
       flushList();
       blocks.push({ kind: "heading", level: heading[1].length as 2 | 3, text: heading[2] });
-    } else if (/^\d+\. /.test(line)) {
+    } else if (listItem) {
       flushParagraph();
-      const item = /^(\d+)\. (.+)$/.exec(line)!;
-      if (!list.length) listStart = Number(item[1]);
-      list.push(item[2]);
+      const start = listItem[1] === undefined ? null : Number(listItem[1]);
+      if (list.length && (listStart === null) !== (start === null)) flushList();
+      if (!list.length) listStart = start;
+      list.push(listItem[2]);
     } else if (!line.trim()) {
       flushParagraph();
       flushList();
@@ -75,11 +77,11 @@ export function ChangelogView() {
                   >{block.text}</h4>;
             }
             if (block.kind === "list") {
-              return (
-                <ol key={index} start={block.start} className="list-decimal space-y-2 pl-7 text-sm leading-6 text-ink-secondary marker:font-semibold marker:text-brand-500">
-                  {block.items.map((item, itemIndex) => <li key={itemIndex}>{inlineText(item)}</li>)}
-                </ol>
-              );
+              const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{inlineText(item)}</li>);
+              const listClass = "space-y-2 pl-7 text-sm leading-6 text-ink-secondary marker:font-semibold marker:text-brand-500";
+              return block.start === null
+                ? <ul key={index} className={`list-disc ${listClass}`}>{items}</ul>
+                : <ol key={index} start={block.start} className={`list-decimal ${listClass}`}>{items}</ol>;
             }
             return <p key={index} className="text-sm leading-6 text-ink-secondary">{inlineText(block.text)}</p>;
           })}

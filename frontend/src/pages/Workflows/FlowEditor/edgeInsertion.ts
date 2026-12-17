@@ -4,7 +4,7 @@ import { nanoid } from "nanoid";
 import type { EdgeIn, NodeType } from "../../../lib/types";
 import { compactNodeVisualSize } from "./canvasGeometry";
 import { patchEtlConnectionConfig, patchLoopStartDatasetConfig, targetHandleForEtlEdge } from "./etlConnectionGraph";
-import { edgeLabelPropsForSource, edgePathOptions, conditionForFlowEdge, sourceHandleForEdge, styleForCondition } from "./flowEdgeVisuals";
+import { defaultSourceCondition, edgeLabelPropsForSource, edgePathOptions, conditionForFlowEdge, sourceHandleForEdge, styleForCondition } from "./flowEdgeVisuals";
 import type { SfNodeData } from "./flowEditorTypes";
 import { normalizeUnionTargetEdges } from "./flowUnionEdges";
 
@@ -174,7 +174,7 @@ export function insertPaletteNodeOnEdge(nodes: Node[], edges: Edge[], inserted: 
   if (!sourceData || !targetData) return null;
 
   const firstCondition = conditionForFlowEdge(original, sourceData.type);
-  const secondCondition: EdgeIn["condition"] = "on_success";
+  const secondCondition = defaultSourceCondition(insertedData.type, insertedData.config);
   const firstConnection: Connection = {
     source: original.source,
     sourceHandle: original.sourceHandle ?? sourceHandleForEdge(firstCondition, sourceData.type, sourceData.config ?? {}) ?? null,

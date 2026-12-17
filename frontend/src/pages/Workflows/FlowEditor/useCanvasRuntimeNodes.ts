@@ -281,11 +281,11 @@ export function useCanvasRuntimeNodes({
           ...canvasNodeReuseData(activeRunPendingForNode ? undefined : nodeExecution, activeReuseExecutionIds.has(nodeExecution?.execution_id ?? 0)),
           runtime_hydrating: runtimeHydrating || undefined,
           runtime_reset_active: localRuntimeResetActive ? true : undefined,
-          ...(!internal && nodeData.type === "sensor"
+          ...(nodeData.type === "sensor"
             ? {
-                sensor_toggle_loading:
-                  sensorToggleLoadingKeys.has("__all__") || sensorToggleLoadingKeys.has(node.id),
-                sensor_toggle_error: sensorToggleErrors[node.id] ?? null,
+                sensor_toggle_loading: !internal &&
+                  (sensorToggleLoadingKeys.has("__all__") || sensorToggleLoadingKeys.has(node.id)),
+                sensor_toggle_error: internal ? null : sensorToggleErrors[node.id] ?? null,
                 on_sensor_toggle: toggleSensorEnabled,
               }
             : {}),

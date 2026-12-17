@@ -5,7 +5,6 @@ export const CANVAS_ZOOM_STEP = 1.12;
 
 const WHEEL_LOG_ZOOM_PER_PIXEL = 0.0015;
 const MAX_WHEEL_LOG_ZOOM = 0.15;
-const WHEEL_DELTA_PER_NOTCH = 120;
 
 export type CanvasViewLevel = "overview" | "work" | "detail";
 
@@ -40,20 +39,6 @@ export function viewportAtZoom(
 }
 
 type CanvasWheelSample = Pick<WheelEvent, "clientX" | "clientY" | "deltaMode" | "deltaY">;
-type CanvasWheelInput = Pick<WheelEvent, "deltaMode" | "deltaX" | "deltaY" | "shiftKey"> & {
-  wheelDeltaY?: number;
-  wheelDelta?: number;
-};
-
-/** Treat ambiguous pixel scrolls as panning because WheelEvent has no device identifier. */
-export function isDiscreteCanvasWheel(input: CanvasWheelInput): boolean {
-  const { deltaMode, deltaX, deltaY, shiftKey } = input;
-  if (shiftKey || deltaX !== 0 || !deltaY) return false;
-  if (deltaMode === 1 || deltaMode === 2) return true;
-
-  const ticks = Math.abs(input.wheelDeltaY ?? input.wheelDelta ?? 0);
-  return ticks > 0 && ticks % WHEEL_DELTA_PER_NOTCH === 0;
-}
 
 export function viewportAfterWheelZoom(
   viewport: CanvasViewport,

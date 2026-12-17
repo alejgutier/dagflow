@@ -2,6 +2,11 @@ import type { CSSProperties } from "react";
 import type { Edge } from "@xyflow/react";
 
 import type { EdgeIn, NodeType } from "../../../lib/types";
+import { normalizeSensorOutputMode } from "./nodeConfig/sensorLoopConfig";
+
+export function defaultSourceCondition(type: NodeType, config?: Record<string, unknown>): EdgeIn["condition"] {
+  return type === "sensor" && normalizeSensorOutputMode(config) === "false" ? "on_failure" : "on_success";
+}
 
 export const EDGE_CONDITIONS: Array<{ value: EdgeIn["condition"]; label: string; color: string }> = [
   { value: "on_success", label: "OK", color: "rgb(var(--color-success))" },
@@ -29,6 +34,11 @@ export function nextEdgeConditionForClick(
   const availableConditions = edgeConditionsForSource(sourceType);
   const currentIndex = availableConditions.findIndex((condition) => condition.value === current);
   return availableConditions[(currentIndex + 1) % availableConditions.length]?.value ?? current;
+}
+
+export function canSetEdgeConditionInBulk(edge: Edge, sourceType?: NodeType): boolean {
+  return Boolean(sourceType && !edge.sourceHandle && !sourceHandleForEdge("on_success", sourceType)
+    && sourceType !== "loop_start" && sourceType !== "loop_end");
 }
 
 export const EDGE_STATUS_COLORS: Record<EdgeIn["condition"], string> = {

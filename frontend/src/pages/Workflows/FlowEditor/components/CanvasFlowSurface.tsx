@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   Background,
   BackgroundVariant,
@@ -6,10 +7,13 @@ import {
   Panel,
   ReactFlow,
   SelectionMode,
+  useKeyPress,
+  useStore,
   useStoreApi,
-  useViewport,
   type Edge,
+  type EdgeChange,
   type Node,
+  type NodeChange,
   type OnMove,
   type ReactFlowProps,
   type ReactFlowInstance,
@@ -33,10 +37,20 @@ import { supportsCanvasDetailRendering, useCanvasDisplayRevision } from "../useC
 import type { SfNodeData } from "../flowEditorTypes";
 import { NODE_META, NODE_TYPES } from "../nodeTypes";
 import { CanvasNoteNode } from "./CanvasNoteNode";
+import { CanvasQuickConnect, type QuickConnectOptions } from "./CanvasQuickConnect";
 import { CanvasZoomControls } from "./CanvasZoomControls";
 import { FLOW_EDGE_TYPES } from "./SmartStepEdge";
 
 type FlowProps = ReactFlowProps<Node, Edge>;
+const CANVAS_DRAG_THRESHOLD = 5;
+const HOLD_TO_SELECT_MS = 1_000;
+const HOLD_TO_SELECT_DRIFT_PX = 12;
+type HoldSelection = {
+  pointerId: number;
+  pane: HTMLElement;
+  timer: number;
+  active: boolean;
+};
 type CanvasNoteNodeData = {
   note?: CanvasNote;
 };
@@ -58,6 +72,7 @@ interface CanvasFlowSurfaceProps {
   onNodesChange?: FlowProps["onNodesChange"];
   onEdgesChange?: FlowProps["onEdgesChange"];
   onConnect?: FlowProps["onConnect"];
+  quickConnect?: QuickConnectOptions;
   onNodeClick?: FlowProps["onNodeClick"];
   onNodeDoubleClick?: FlowProps["onNodeDoubleClick"];
   onNodeMouseEnter?: FlowProps["onNodeMouseEnter"];
@@ -233,6 +248,7 @@ export function CanvasFlowSurface({
   onNodesChange,
   onEdgesChange,
   onConnect,
+  quickConnect,
   onNodeClick,
   onNodeDoubleClick,
   onNodeMouseEnter,
@@ -259,15 +275,122 @@ export function CanvasFlowSurface({
   const initialViewportKeyRef = useRef<string | null>(null);
   const initializationFrameRef = useRef<number | null>(null);
   const [viewportReady, setViewportReady] = useState(false);
+  const [summaryViewport, setSummaryViewport] = useState<Viewport>(CANVAS_DEFAULT_VIEWPORT);
   const [surfaceSize, setSurfaceSize] = useState({ width: 0, height: 0 });
-  const [panModeActive, setPanModeActive] = useState(false);
+  const [holdSelectionFeedback, setHoldSelectionFeedback] = useState<{
+    phase: "waiting" | "active";
+    x: number;
+    y: number;
+  } | null>(null);
+  const altPressed = useKeyPress("Alt", { actInsideInputWithModifier: false });
+  const [nodeDragIntent, setNodeDragIntent] = useState<{ pointerId: number; nodeId: string; moveSelection: boolean } | null>(null);
+  const altMovesNodes = !readOnly && altPressed;
+  const canMoveNodes = !readOnly && (altMovesNodes || nodeDragIntent !== null);
+  const pointerGesture = useRef<{ id: number; x: number; y: number; dragged: boolean } | null>(null);
+  const holdSelectionRef = useRef<HoldSelection | null>(null);
+  const additiveSelectionRef = useRef<{ nodes: Set<string>; edges: Set<string> } | null>(null);
   const canvasActiveRef = useRef(false);
   const flowStore = useStoreApi();
-  const viewport = useViewport();
+  const zoom = useStore((state) => state.transform[2]);
+  const dragNodes = useMemo(() => {
+    if (!nodeDragIntent || readOnly) return nodes;
+    return nodes.map((node) => node.id === nodeDragIntent.nodeId || (nodeDragIntent.moveSelection && node.selected)
+      ? { ...node, draggable: true }
+      : node);
+  }, [nodeDragIntent, nodes, readOnly]);
+  useEffect(() => {
+    if (!nodeDragIntent) return;
+    let releaseFrame = 0;
+    const clearIntent = () => setNodeDragIntent((current) => current === nodeDragIntent ? null : current);
+    const releaseIntent = (event: globalThis.PointerEvent) => {
+      if (event.pointerId !== nodeDragIntent.pointerId) return;
+      // Let React Flow commit its drag before disabling node movement again.
+      releaseFrame = window.requestAnimationFrame(clearIntent);
+    };
+    window.addEventListener("pointerup", releaseIntent, true);
+    window.addEventListener("pointercancel", releaseIntent, true);
+    window.addEventListener("blur", clearIntent);
+    return () => {
+      window.cancelAnimationFrame(releaseFrame);
+      window.removeEventListener("pointerup", releaseIntent, true);
+      window.removeEventListener("pointercancel", releaseIntent, true);
+      window.removeEventListener("blur", clearIntent);
+    };
+  }, [nodeDragIntent]);
+  const clearHoldSelection = useCallback((hold = holdSelectionRef.current) => {
+    if (!hold || holdSelectionRef.current !== hold) return;
+    window.clearTimeout(hold.timer);
+    holdSelectionRef.current = null;
+    if (hold.pane.hasPointerCapture(hold.pointerId)) hold.pane.releasePointerCapture(hold.pointerId);
+    if (flowStore.getState().userSelectionRect) {
+      flowStore.setState({ userSelectionRect: null, userSelectionActive: false });
+    }
+    setHoldSelectionFeedback(null);
+  }, [flowStore]);
+  useEffect(() => {
+    if (readOnly) return;
+    let releaseFrame = 0;
+    const armHold = (event: globalThis.PointerEvent) => {
+      const { pointerId, target } = event;
+      const surface = surfaceRef.current;
+      if (!event.isPrimary || !(target instanceof HTMLElement) || !surface?.contains(target)) return;
+      clearHoldSelection();
+      if (!viewportReady || event.button !== 0 || event.pointerType !== "mouse" || event.shiftKey || event.altKey
+        || !target.classList.contains("react-flow__pane")) return;
+      const bounds = surface.getBoundingClientRect();
+      const origin = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      const hold = { pointerId, pane: target, active: false, timer: 0 };
+      holdSelectionRef.current = hold;
+      hold.timer = window.setTimeout(() => {
+        const gesture = pointerGesture.current;
+        if (holdSelectionRef.current !== hold || gesture?.id !== pointerId || gesture.dragged
+          || !flowStore.getState().userSelectionRect) {
+          clearHoldSelection(hold);
+          return;
+        }
+        hold.active = true;
+        gesture.dragged = true;
+        flowStore.setState({ userSelectionActive: true });
+        setHoldSelectionFeedback({ ...origin, phase: "active" });
+      }, HOLD_TO_SELECT_MS);
+      // Arm the rectangle before React handles the actual pointerdown on the pane.
+      flushSync(() => setHoldSelectionFeedback({ ...origin, phase: "waiting" }));
+    };
+    const preventPanWhileHolding = (event: globalThis.MouseEvent) => {
+      // A deliberate move clears the pending hold in pointermove, before mousemove reaches the pan handler.
+      if (holdSelectionRef.current && (event.buttons & 1)) event.stopImmediatePropagation();
+    };
+    const releaseHold = (event: globalThis.PointerEvent) => {
+      const hold = holdSelectionRef.current;
+      if (!hold || hold.pointerId !== event.pointerId) return;
+      window.clearTimeout(hold.timer);
+      if (event.type === "pointercancel") {
+        clearHoldSelection(hold);
+        return;
+      }
+      // The pane commits its rectangle from the real pointerup event.
+      releaseFrame = window.requestAnimationFrame(() => clearHoldSelection(hold));
+    };
+    const cancelHold = () => clearHoldSelection();
+    window.addEventListener("pointerdown", armHold, true);
+    window.addEventListener("mousemove", preventPanWhileHolding, true);
+    window.addEventListener("pointerup", releaseHold, true);
+    window.addEventListener("pointercancel", releaseHold, true);
+    window.addEventListener("blur", cancelHold);
+    return () => {
+      window.cancelAnimationFrame(releaseFrame);
+      window.removeEventListener("pointerdown", armHold, true);
+      window.removeEventListener("mousemove", preventPanWhileHolding, true);
+      window.removeEventListener("pointerup", releaseHold, true);
+      window.removeEventListener("pointercancel", releaseHold, true);
+      window.removeEventListener("blur", cancelHold);
+      clearHoldSelection();
+    };
+  }, [clearHoldSelection, flowStore, readOnly, viewportReady]);
   const [detailRenderingSupported] = useState(supportsCanvasDetailRendering);
   const displayRevision = useCanvasDisplayRevision(detailRenderingSupported);
-  const detailScale = detailRenderingSupported && viewport.zoom >= 1.5
-    ? Math.ceil(viewport.zoom) + (displayRevision % 2) / 8
+  const detailScale = detailRenderingSupported && zoom >= 1.5
+    ? Math.ceil(zoom) + (displayRevision % 2) / 8
     : 1;
   // Magnify the contents in layout before the viewport scales them. The
   // inverse transform keeps the node and handle sizes in flow coordinates.
@@ -275,22 +398,24 @@ export function CanvasFlowSurface({
     "--canvas-detail-scale": detailScale,
     "--canvas-detail-inverse": 1 / detailScale,
   } as CSSProperties : undefined;
-  const viewLevel = canvasViewLevelForZoom(viewport.zoom);
-  const edgeLabelZoom = canvasEdgeLabelZoomStep(viewport.zoom);
+  const viewLevel = canvasViewLevelForZoom(zoom);
+  const edgeLabelZoom = canvasEdgeLabelZoomStep(zoom);
   const smallReviewMap = executionReview && (surfaceSize.width < 620 || surfaceSize.height < 220);
   const nodeCount = nodes.length;
   const statusSummary = useMemo(() => canvasStatusSummary(nodes), [nodes]);
   const offscreenNodeCount = useMemo(
     () => viewportReady && showStatusSummary && nodeCount >= 6
-      ? countNodesOutsideViewport(viewport, nodes, surfaceSize.width, surfaceSize.height)
+      ? countNodesOutsideViewport(summaryViewport, nodes, surfaceSize.width, surfaceSize.height)
       : 0,
-    [nodeCount, nodes, showStatusSummary, surfaceSize.height, surfaceSize.width, viewport, viewportReady],
+    [nodeCount, nodes, showStatusSummary, summaryViewport, surfaceSize.height, surfaceSize.width, viewportReady],
   );
+  const allNodesOutside = offscreenNodeCount > 0
+    && offscreenNodeCount === nodes.filter((node) => !node.hidden && !isCanvasNoteNodeId(node.id)).length;
   const groupBreadcrumb = useMemo(
     () => viewportReady
-      ? canvasGroupBreadcrumb(viewport, nodes, surfaceSize.width, surfaceSize.height)
+      ? canvasGroupBreadcrumb(summaryViewport, nodes, surfaceSize.width, surfaceSize.height)
       : null,
-    [nodes, surfaceSize.height, surfaceSize.width, viewport, viewportReady],
+    [nodes, summaryViewport, surfaceSize.height, surfaceSize.width, viewportReady],
   );
   const storedViewport = useMemo(
     () => readCanvasViewport(workflowId, canvasId),
@@ -328,6 +453,15 @@ export function CanvasFlowSurface({
       latestViewportRef.current = viewport;
     }
   }, [flowStore, viewportReady]);
+  const finishViewportMove = useCallback<OnMove>((event, viewport) => {
+    trackViewport(event, viewport);
+    if (viewportReady && latestViewportRef.current === viewport) {
+      // The minimap handles live movement. Update the summary after the view settles.
+      setSummaryViewport((previous) => previous.x === viewport.x && previous.y === viewport.y
+        && previous.zoom === viewport.zoom ? previous : viewport);
+    }
+    persistViewport();
+  }, [persistViewport, trackViewport, viewportReady]);
   useLayoutEffect(() => {
     window.addEventListener("pagehide", persistViewport);
     return () => {
@@ -371,7 +505,9 @@ export function CanvasFlowSurface({
           });
         }
         initialViewportKeyRef.current = viewportKey;
-        lastPersistedViewportRef.current = instance.getViewport();
+        const initialViewport = instance.getViewport();
+        lastPersistedViewportRef.current = initialViewport;
+        setSummaryViewport(initialViewport);
         setViewportReady(true);
       });
     });
@@ -457,12 +593,53 @@ export function CanvasFlowSurface({
     });
   }, [groupBreadcrumb]);
 
+  const applyCanvasChanges = useCallback(<Change extends NodeChange | EdgeChange,>(
+    changes: Change[],
+    onChange: ((changes: Change[]) => void) | undefined,
+    retainedSelection?: ReadonlySet<string>,
+  ) => {
+    if (!onChange) return;
+    const marquee = flowStore.getState().userSelectionRect;
+    const nextChanges = marquee && retainedSelection
+      ? changes.map((change) => change.type === "select" && !change.selected && retainedSelection.has(change.id)
+        ? { ...change, selected: true }
+        : change)
+      : changes;
+    if (marquee?.width === 0 && marquee.height === 0
+      && changes.every((change) => change.type === "select" && !change.selected)) {
+      // React Flow clears the old selection before testing the first marquee sample.
+      flushSync(() => onChange(nextChanges));
+      return;
+    }
+    onChange(nextChanges);
+  }, [flowStore]);
+  const handleNodesChange = useCallback((changes: NodeChange[]) => {
+    applyCanvasChanges(changes, onNodesChange, additiveSelectionRef.current?.nodes);
+  }, [applyCanvasChanges, onNodesChange]);
+  const handleEdgesChange = useCallback((changes: EdgeChange[]) => {
+    applyCanvasChanges(changes, onEdgesChange, additiveSelectionRef.current?.edges);
+  }, [applyCanvasChanges, onEdgesChange]);
+
+  const trackPointerDrag = (event: PointerEvent<HTMLDivElement>) => {
+    const gesture = pointerGesture.current;
+    if (gesture?.id !== event.pointerId || gesture.dragged) return;
+    gesture.dragged = Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) > CANVAS_DRAG_THRESHOLD;
+  };
+  const suppressDragClick = (event: MouseEvent<HTMLDivElement>) => {
+    // Controls and edges can emit a click after a drag even when viewport panning never starts.
+    if (event.detail === 0 || !pointerGesture.current?.dragged) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
   return (
     <div
       ref={surfaceRef}
-      className="h-full w-full"
+      className="relative h-full w-full"
       data-canvas-detail-rendering={detailScale > 1 || undefined}
-      data-canvas-pan-mode={panModeActive || undefined}
+      data-canvas-move-nodes={altMovesNodes && !nodeDragIntent}
+      data-canvas-selection-hold={holdSelectionFeedback?.phase}
+      data-canvas-drag-selected={!readOnly || undefined}
       style={detailStyle}
       data-testid="canvas-navigation-surface"
       onPointerEnter={() => {
@@ -471,9 +648,51 @@ export function CanvasFlowSurface({
       onPointerLeave={() => {
         canvasActiveRef.current = false;
       }}
-      onPointerDownCapture={() => {
+      onPointerDownCapture={(event) => {
         canvasActiveRef.current = true;
+        if (!event.isPrimary) return;
+        additiveSelectionRef.current = null;
+        pointerGesture.current = event.button === 0 && event.pointerType !== "touch"
+          ? { id: event.pointerId, x: event.clientX, y: event.clientY, dragged: false }
+          : null;
+        if (readOnly || event.button !== 0 || !(event.target instanceof Element)) return;
+        const { pointerId, target } = event;
+        if (target.classList.contains("react-flow__pane") && (event.metaKey || event.ctrlKey)) {
+          const current = flowStore.getState();
+          additiveSelectionRef.current = {
+            nodes: new Set(current.nodes.filter((node) => node.selected).map((node) => node.id)),
+            edges: new Set(current.edges.filter((edge) => edge.selected).map((edge) => edge.id)),
+          };
+        }
+        if (event.shiftKey) return;
+        const nodeId = target.closest(".react-flow__node[data-id]")?.getAttribute("data-id");
+        if (!nodeId) return;
+        const moveSelection = flowStore.getState().nodeLookup.get(nodeId)?.selected === true;
+        if ((!moveSelection && !event.altKey)
+          || target.closest(".nodrag, button, a, input, select, textarea, [role='button'], [contenteditable], .react-flow__handle")) return;
+        // React Flow's native drag listener must be ready before mousedown.
+        flushSync(() => setNodeDragIntent({ pointerId, nodeId, moveSelection }));
       }}
+      onPointerMoveCapture={(event) => {
+        if (!(event.buttons & 1)) return;
+        const hold = holdSelectionRef.current;
+        const gesture = pointerGesture.current;
+        if (hold?.pointerId === event.pointerId && !hold.active && gesture) {
+          if (Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) <= HOLD_TO_SELECT_DRIFT_PX) {
+            event.stopPropagation();
+            return;
+          }
+          clearHoldSelection(hold);
+        }
+        trackPointerDrag(event);
+      }}
+      onPointerUpCapture={trackPointerDrag}
+      onPointerCancelCapture={() => {
+        pointerGesture.current = null;
+        additiveSelectionRef.current = null;
+      }}
+      onClickCapture={suppressDragClick}
+      onDoubleClickCapture={suppressDragClick}
       onFocusCapture={() => {
         canvasActiveRef.current = true;
       }}
@@ -488,16 +707,19 @@ export function CanvasFlowSurface({
       }}
     >
       <ReactFlow<Node, Edge>
-      nodes={nodes}
+      nodes={dragNodes}
       edges={visibleEdges}
       className={`dagflow-canvas dagflow-canvas-${viewLevel} ${nodeCount <= 4 ? "dagflow-canvas-sparse" : ""} transition-opacity duration-100 ${viewportReady ? "opacity-100" : "opacity-0"}`}
       nodeTypes={nodeTypes}
       edgeTypes={FLOW_EDGE_TYPES}
-      onNodesChange={onNodesChange}
-      onEdgesChange={onEdgesChange}
+      onNodesChange={onNodesChange ? handleNodesChange : undefined}
+      onEdgesChange={onEdgesChange ? handleEdgesChange : undefined}
       onConnect={onConnect}
       onNodeClick={onNodeClick}
-      onNodeDoubleClick={onNodeDoubleClick}
+      onNodeDoubleClick={(event, node) => {
+        if (event.target instanceof Element && event.target.closest("button, a, input, select, textarea, [role='button'], [contenteditable], .react-flow__handle")) return;
+        onNodeDoubleClick?.(event, node);
+      }}
       onNodeMouseEnter={onNodeMouseEnter}
       onNodeMouseLeave={onNodeMouseLeave}
       onNodeDragStart={onNodeDragStart}
@@ -512,7 +734,7 @@ export function CanvasFlowSurface({
       onSelectionEnd={onSelectionEnd}
       onMoveStart={trackViewport}
       onMove={trackViewport}
-      onMoveEnd={persistViewport}
+      onMoveEnd={finishViewportMove}
       onInit={(instance) => {
         flowInstanceRef.current = instance;
         initializeViewport();
@@ -520,20 +742,23 @@ export function CanvasFlowSurface({
       onDrop={onDrop}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
-      nodesDraggable={!readOnly && !panModeActive}
-      nodesConnectable={!readOnly && !panModeActive}
+      nodesDraggable={altMovesNodes && !nodeDragIntent}
+      nodesConnectable={!readOnly}
+      nodeDragThreshold={CANVAS_DRAG_THRESHOLD}
+      nodeClickDistance={CANVAS_DRAG_THRESHOLD}
+      paneClickDistance={CANVAS_DRAG_THRESHOLD}
       snapToGrid
       snapGrid={[24, 24]}
       edgesFocusable={!readOnly}
       elementsSelectable={!readOnly}
       selectNodesOnDrag={false}
-      selectionOnDrag={!readOnly && !panModeActive}
       selectionMode={SelectionMode.Partial}
-      selectionKeyCode={null}
+      selectionOnDrag={holdSelectionFeedback !== null}
+      selectionKeyCode={readOnly ? null : "Shift"}
       multiSelectionKeyCode={["Meta", "Control"]}
-      panOnDrag={panModeActive ? [0, 1, 2] : [1, 2]}
-      panOnScroll
+      panOnDrag={canMoveNodes ? [1, 2] : [0, 1, 2]}
       zoomOnScroll={false}
+      zoomOnDoubleClick={false}
       zoomOnPinch
       defaultViewport={defaultViewport}
       minZoom={CANVAS_MIN_ZOOM}
@@ -557,8 +782,6 @@ export function CanvasFlowSurface({
       <CanvasZoomControls
         canvasActiveRef={canvasActiveRef}
         surfaceRef={surfaceRef}
-        panModeActive={panModeActive}
-        onTogglePanMode={() => setPanModeActive((active) => !active)}
       />
       {showStatusSummary && nodeCount >= 6 && (
         <Panel position="top-left" className="!m-3">
@@ -590,7 +813,7 @@ export function CanvasFlowSurface({
                 title={tr("Encajar todos los nodos en pantalla", "Fit every node on screen")}
               >
                 <Focus aria-hidden="true" />
-                {offscreenNodeCount} {tr("fuera de vista", "offscreen")}
+                {allNodesOutside ? tr("Volver al flujo", "Back to flow") : `${offscreenNodeCount} ${tr("fuera de vista", "offscreen")}`}
               </button>
             )}
           </div>
@@ -642,6 +865,16 @@ export function CanvasFlowSurface({
         />
       )}
       </ReactFlow>
+      {!readOnly && quickConnect && <CanvasQuickConnect {...quickConnect} surfaceRef={surfaceRef} nodes={nodes} edges={edges} />}
+      {holdSelectionFeedback?.phase === "waiting" && (
+        <span
+          className="canvas-selection-hold-progress"
+          style={{ left: holdSelectionFeedback.x, top: holdSelectionFeedback.y }}
+          aria-hidden="true"
+        >
+          <span style={{ animationDuration: `${HOLD_TO_SELECT_MS}ms` }} />
+        </span>
+      )}
     </div>
   );
 }
