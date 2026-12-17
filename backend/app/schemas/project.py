@@ -35,6 +35,7 @@ class ProjectBase(BaseModel):
     repo_url: Optional[str] = None
     repo_branch: Optional[str] = "master"
     azure_pat: Optional[str] = None
+    preserve_local_source: bool = False
 
     entry_point: Optional[str] = None
     run_as_module: bool = True
@@ -81,6 +82,7 @@ class ProjectUpdate(BaseModel):
     repo_url: Optional[str] = None
     repo_branch: Optional[str] = None
     azure_pat: Optional[str] = None
+    preserve_local_source: bool = False
     entry_point: Optional[str] = None
     run_as_module: Optional[bool] = None
     python_executable: Optional[str] = None

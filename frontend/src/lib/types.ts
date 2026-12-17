@@ -12,6 +12,7 @@ export interface Project {
   repo_url: string | null;
   repo_branch: string | null;
   azure_pat: string | null;
+  preserve_local_source?: boolean;
   entry_point: string | null;
   run_as_module: boolean;
   python_executable: string | null;
@@ -90,6 +91,7 @@ export interface ProjectPrepareResult {
   ok: boolean;
   path: string;
   source: ProjectSource;
+  preserve_local_source?: boolean;
   messages: { stream: string; line: string }[];
 }
 
@@ -182,7 +184,57 @@ export interface ProjectSourceStatus {
   repo_url?: string;
   branch?: string;
   has_credentials?: boolean;
+  preserve_local_source?: boolean;
   error: string | null;
+}
+
+export interface ProjectSourceSearchRequest {
+  query: string;
+  replacement: string;
+  case_sensitive: boolean;
+  whole_word: boolean;
+  regex: boolean;
+  include: string;
+  exclude: string;
+}
+
+export interface ProjectSourceRevision {
+  path: string;
+  sha256: string;
+}
+
+export interface ProjectSourceMatch {
+  index: number;
+  line: number;
+  column: number;
+  length: number;
+  preview_start: number;
+  preview_length: number;
+  replacement_preview: string;
+  before: string;
+  after: string;
+}
+
+export interface ProjectSourceFileMatches extends ProjectSourceRevision {
+  count: number;
+  examples: ProjectSourceMatch[];
+}
+
+export interface ProjectSourceSearchResult {
+  files: ProjectSourceFileMatches[];
+  skipped_files: number;
+}
+
+export interface ProjectSourceReplaceResult {
+  files: string[];
+  replacements: number;
+  preserve_local_source: boolean;
+  undo: ProjectSourceUndoInfo | null;
+}
+
+export interface ProjectSourceUndoInfo {
+  token: string;
+  file_count: number;
 }
 
 export type ProjectOverview = Record<number, {

@@ -1,7 +1,7 @@
 import { type ReactNode } from "react";
 
 import { useTr } from "../../../../lib/i18n";
-import { HighlightedCodeEditor } from "./HighlightedCodeEditor";
+import { HighlightedCodeEditor, type EditorRevealRange } from "./HighlightedCodeEditor";
 
 const PYTHON_KEYWORDS = new Set([
   "and",
@@ -268,6 +268,8 @@ export function PythonCodeEditor(props: {
   headerActions?: ReactNode;
   softWrap?: boolean;
   alwaysShowScrollbars?: boolean;
+  revealRange?: EditorRevealRange;
+  activeLineRange?: { start: number; end: number } | null;
 }) {
   return (
     <HighlightedCodeEditor
@@ -290,6 +292,8 @@ export function JsonCodeEditor(props: {
   headerActions?: ReactNode;
   softWrap?: boolean;
   alwaysShowScrollbars?: boolean;
+  revealRange?: EditorRevealRange;
+  activeLineRange?: { start: number; end: number } | null;
 }) {
   return (
     <HighlightedCodeEditor
@@ -312,6 +316,8 @@ export function TextCodeEditor(props: {
   headerActions?: ReactNode;
   softWrap?: boolean;
   alwaysShowScrollbars?: boolean;
+  revealRange?: EditorRevealRange;
+  activeLineRange?: { start: number; end: number } | null;
 }) {
   const { languageLabel = "TEXT", softWrap = true, ...editorProps } = props;
   return (
@@ -352,6 +358,7 @@ export function SqlCodeEditor(props: {
   onTableHoverLeave?: () => void;
   softWrap?: boolean;
   alwaysShowScrollbars?: boolean;
+  revealRange?: EditorRevealRange;
 }) {
   const tr = useTr();
   const {

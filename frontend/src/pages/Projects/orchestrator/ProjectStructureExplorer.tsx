@@ -25,6 +25,7 @@ import {
   MoreVertical,
   RefreshCw,
   Save,
+  Search,
 } from "lucide-react";
 
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -40,6 +41,8 @@ import type {
   ProjectOrchestratorTreeFile,
 } from "../../../lib/types";
 import { orchestratorErrorMessage } from "./ProjectOrchestratorEditors";
+import { ProjectSourceSearch, type ProjectSearchLocation } from "./ProjectSourceSearch";
+import type { EditorRevealRange } from "../../Workflows/FlowEditor/components/HighlightedCodeEditor";
 import {
   ProjectTreeContextMenu,
   type ProjectTreeMenuTarget,
@@ -131,6 +134,9 @@ export function ProjectStructureExplorer({
   selectedStepName,
   impactCount,
   active,
+  searchOpen,
+  onSearchOpenChange,
+  hasDrafts,
   onDirtyChange,
   nodeExecutionSteps,
   onNodeExecutionStepsChange,
@@ -139,6 +145,9 @@ export function ProjectStructureExplorer({
   selectedStepName: string;
   impactCount: number;
   active: boolean;
+  searchOpen: boolean;
+  onSearchOpenChange: (open: boolean) => void;
+  hasDrafts: boolean;
   onDirtyChange: (dirty: boolean, detail?: string) => void;
   nodeExecutionSteps?: NodeOrchestratorStepSnapshot[];
   onNodeExecutionStepsChange?: (steps: NodeOrchestratorStepSnapshot[]) => void;
@@ -158,6 +167,7 @@ export function ProjectStructureExplorer({
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [revealBusy, setRevealBusy] = useState(false);
   const [treeRefreshBusy, setTreeRefreshBusy] = useState(false);
+  const [location, setLocation] = useState<ProjectSearchLocation | null>(null);
   const [nodeExecutionDraft, setNodeExecutionDraft] = useState("");
   const [nodeExecutionError, setNodeExecutionError] = useState<string | null>(null);
   const loadedPathRef = useRef<string | null>(null);
@@ -192,7 +202,7 @@ export function ProjectStructureExplorer({
     }
   }, [projectId, qc]);
   const files = useMemo(() => flattenFiles(tree.data?.entries ?? []), [tree.data?.entries]);
-  const selectedEntry = useMemo(
+  const treeEntry = useMemo(
     () => files.find((entry) => entry.path === selectedPath) ?? null,
     [files, selectedPath],
   );
@@ -200,20 +210,33 @@ export function ProjectStructureExplorer({
   const source = useQuery({
     queryKey: ["project-orchestrator-tree-file", projectId, selectedPath],
     queryFn: () => ProjectsApi.orchestratorTreeFile(projectId, selectedPath!),
-    enabled: active && Boolean(selectedPath && selectedEntry?.editable),
+    enabled: active && Boolean(selectedPath && (treeEntry?.editable || location?.path === selectedPath)),
     staleTime: 10_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: "always",
   });
+  const selectedEntry: ProjectOrchestratorTreeEntry | null = treeEntry ?? (source.data ? {
+    path: source.data.path, name: source.data.name, kind: "file", language: source.data.language,
+    editable: source.data.editable, bytes: source.data.bytes, modified_at: source.data.modified_at, children: [],
+  } : null);
   const nodeExecutionPreviewAvailable = Boolean(
     nodeExecutionSteps && selectedEntry?.name.toLowerCase().match(/^ejecuci[oó]n\.py$/),
   );
-  const nodeExecutionPreviewActive = nodeExecutionPreviewAvailable;
+  const showSharedSearchSource = nodeExecutionPreviewAvailable && location?.path === selectedPath;
+  const nodeExecutionPreviewActive = nodeExecutionPreviewAvailable && !showSharedSearchSource;
   const generatedNodeExecution = useMemo(
     () => renderNodeExecutionSource(value, nodeExecutionSteps),
     [nodeExecutionSteps, value],
   );
   const editorValue = nodeExecutionPreviewActive ? nodeExecutionDraft : value;
+  const loaded = Boolean(selectedPath && loadedPathRef.current === selectedPath);
+  const revealRange = useMemo<EditorRevealRange | undefined>(() => {
+    if (!location || location.path !== selectedPath || !loaded) return undefined;
+    return {
+      line: location.line, column: location.column, length: location.length,
+      text: location.before.slice(location.preview_start, location.preview_start + location.preview_length),
+    };
+  }, [loaded, location, selectedPath]);
 
   useEffect(() => {
     setNodeExecutionDraft(generatedNodeExecution);
@@ -284,7 +307,7 @@ export function ProjectStructureExplorer({
   useEffect(() => {
     const current = {
       path: selectedPath,
-      modifiedAt: selectedEntry?.modified_at ?? null,
+      modifiedAt: treeEntry?.modified_at ?? null,
     };
     const previous = observedTreeFileRef.current;
     observedTreeFileRef.current = current;
@@ -299,7 +322,7 @@ export function ProjectStructureExplorer({
       return;
     }
     void source.refetch();
-  }, [active, selectedEntry?.modified_at, selectedPath, source.refetch]);
+  }, [active, treeEntry?.modified_at, selectedPath, source.refetch]);
 
   const save = useMutation({
     mutationFn: async () => {
@@ -398,16 +421,21 @@ export function ProjectStructureExplorer({
     return () => window.removeEventListener("keydown", shortcut);
   }, [active, nodeExecutionPreviewActive, save]);
 
-  const openFile = (entry: ProjectOrchestratorTreeEntry) => {
-    if (entry.kind !== "file") return;
-    if (entry.path === selectedPath) return;
-    if (dirtyRef.current && !window.confirm("Hay cambios sin guardar. ¿Descartarlos y abrir otro archivo?")) return;
-    resetEditor(entry.path);
+  const openFilePath = (path: string) => {
+    if (path === selectedPath) return true;
+    if (save.isPending || (dirtyRef.current && !window.confirm("Hay cambios sin guardar. ¿Descartarlos y abrir otro archivo?"))) return false;
+    resetEditor(path);
     setExpanded((current) => {
       const next = new Set(current);
-      parentDirectories(entry.path).forEach((path) => next.add(path));
+      parentDirectories(path).forEach((directory) => next.add(directory));
       return next;
     });
+    return true;
+  };
+
+  const closeSearch = () => {
+    onSearchOpenChange(false);
+    setLocation(null);
   };
 
   const discardAndLoadExternal = () => {
@@ -479,14 +507,32 @@ export function ProjectStructureExplorer({
 
   return (
     <>
-    <div className="grid h-full min-h-0 min-w-0 grid-cols-[minmax(240px,290px)_minmax(0,1fr)] overflow-hidden rounded-md border border-line bg-bg-base/35">
-      <aside className="flex min-h-0 min-w-0 flex-col border-r border-line bg-bg-base/65">
+    <div className={`grid h-full min-h-0 min-w-0 grid-cols-1 grid-rows-[minmax(0,0.85fr)_minmax(0,1fr)] overflow-hidden rounded-md border border-line bg-bg-base/35 lg:grid-rows-1 ${searchOpen ? "lg:grid-cols-[minmax(255px,330px)_minmax(0,1fr)]" : "lg:grid-cols-[minmax(240px,290px)_minmax(0,1fr)]"}`}>
+      <aside className="flex min-h-0 min-w-0 flex-col border-b border-line bg-bg-base/65 lg:border-b-0 lg:border-r">
         <div className="flex min-h-12 items-center justify-between gap-2 border-b border-line px-3 py-2">
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold uppercase tracking-wider text-ink-primary" title={tree.data.root_label}>{tree.data.root_label}</div>
-            <div className="mt-0.5 text-[10px] text-ink-muted">{tree.data.total_files} <T es={"archivos"} en={"files"} /></div>
+            <div className="truncate text-xs font-semibold text-ink-primary" title={tree.data.root_label}>
+              {searchOpen ? tr("Buscar en el proyecto", "Search project") : tree.data.root_label}
+            </div>
+            <div className="mt-0.5 truncate text-[10px] text-ink-muted">
+              {searchOpen ? tree.data.root_label : <>{tree.data.total_files} <T es={"archivos"} en={"files"} /></>}
+            </div>
           </div>
+          {searchOpen ? (
+            <button type="button" className="btn-ghost shrink-0" onClick={closeSearch}>
+              <FolderOpen className="h-4 w-4" /> {tr("Archivos", "Files")}
+            </button>
+          ) : (
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              className="btn-secondary"
+              title={tr("Buscar y reemplazar en el proyecto", "Find and replace in project")}
+              aria-label={tr("Buscar y reemplazar en el proyecto", "Find and replace in project")}
+              onClick={() => onSearchOpenChange(true)}
+            >
+              <Search className="h-4 w-4" />
+            </button>
             <button type="button" className="btn-secondary" disabled={treeRefreshBusy} onClick={() => void refreshTree()} title={tr("Actualizar estructura", "Update structure")} aria-label={tr("Actualizar estructura", "Update structure")}>
               <RefreshCw className={`h-4 w-4 ${tree.isFetching || treeRefreshBusy ? "animate-spin" : ""}`} />
             </button>
@@ -503,14 +549,25 @@ export function ProjectStructureExplorer({
               <MoreVertical className="h-4 w-4" />
             </button>
           </div>
+          )}
         </div>
-        {mutationError && !entryDialog && !deleteTarget ? (
+        <ProjectSourceSearch
+          projectId={projectId}
+          active={active && searchOpen}
+          hasDrafts={hasDrafts || dirty || save.isPending}
+          location={location}
+          onOpenMatch={(match) => {
+            if (openFilePath(match.path)) setLocation({ ...match });
+          }}
+          onClose={closeSearch}
+        />
+        {mutationError && !searchOpen && !entryDialog && !deleteTarget ? (
           <div className="border-b border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[10px] leading-4 text-rose-300">
             {mutationError}
           </div>
         ) : null}
         <div
-          className="min-h-0 flex-1 overflow-auto py-2"
+          className={searchOpen ? "hidden" : "min-h-0 flex-1 overflow-auto py-2"}
           data-testid="project-structure-tree"
           onContextMenu={(event) => {
             if (event.target !== event.currentTarget) return;
@@ -531,7 +588,9 @@ export function ProjectStructureExplorer({
                 else next.add(path);
                 return next;
               })}
-              onOpen={openFile}
+              onOpen={(file) => {
+                if (openFilePath(file.path)) setLocation(null);
+              }}
               onContextMenu={(event, targetEntry) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -541,25 +600,25 @@ export function ProjectStructureExplorer({
           ))}
           {!tree.data.entries.length ? <div className="px-4 py-8 text-center text-xs text-ink-muted"><T es={"El proyecto no contiene archivos visibles."} en={"The project does not contain visible files."} /></div> : null}
         </div>
-        {tree.data.truncated ? (
+        {tree.data.truncated && !searchOpen ? (
           <div className="border-t border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[10px] text-amber-300"><T es={"Vista limitada a los primeros archivos del proyecto."} en={"View limited to the first files in the project."} /></div>
         ) : null}
       </aside>
 
       <section className="flex min-h-0 min-w-0 flex-col bg-bg-panel">
-        {!selectedEntry ? (
+        {!selectedPath ? (
           <div className="flex h-full items-center justify-center px-8 text-center text-sm text-ink-muted"><T es={"Selecciona un archivo en la estructura para inspeccionarlo."} en={"Select a file in the structure to inspect it."} /></div>
-        ) : !selectedEntry.editable ? (
+        ) : treeEntry && !treeEntry.editable ? (
           <div className="flex h-full items-center justify-center px-8 text-center text-sm text-ink-muted"><T es={"Este archivo no es editable desde Dagflow."} en={"This file is not editable from Dagflow."} /></div>
         ) : source.isError ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 px-8 text-center text-sm text-rose-400">
-            <span><T es={"No se pudo abrir"} en={"Could not open"} /> {selectedEntry.name}.</span>
+            <span><T es={"No se pudo abrir"} en={"Could not open"} /> {selectedEntry?.name ?? selectedPath}.</span>
             <button type="button" className="btn-secondary" onClick={() => source.refetch()}>
               <RefreshCw className="h-4 w-4" /><T es={"Reintentar"} en={"Retry"} />
             </button>
           </div>
-        ) : source.isLoading || !source.data ? (
-          <div className="flex h-full items-center justify-center gap-2 text-sm text-ink-secondary"><Loader2 className="h-5 w-5 animate-spin text-brand-400" /><T es={"Abriendo"} en={"Opening"} /> {selectedEntry.name}...</div>
+        ) : source.isLoading || !source.data || !selectedEntry ? (
+          <div className="flex h-full items-center justify-center gap-2 text-sm text-ink-secondary"><Loader2 className="h-5 w-5 animate-spin text-brand-400" /><T es={"Abriendo"} en={"Opening"} /> {selectedEntry?.name ?? selectedPath}...</div>
         ) : (
           <>
             <div className="flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-line bg-bg-input px-4 py-2">
@@ -568,7 +627,7 @@ export function ProjectStructureExplorer({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="truncate text-sm font-semibold text-ink-primary">
-                      {selectedEntry.name}{nodeExecutionPreviewActive ? tr(" · vista del nodo", "· node view") : ""}
+                      {selectedEntry.name}{nodeExecutionPreviewActive ? tr(" · vista del nodo", " · node view") : ""}
                     </span>
                     {dirty ? <span className="h-2 w-2 shrink-0 rounded-full bg-amber-400" title={tr("Cambios sin guardar", "Unsaved changes")} /> : null}
                   </div>
@@ -576,7 +635,10 @@ export function ProjectStructureExplorer({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {!nodeExecutionPreviewActive ? (
+                {revealRange && <span className="text-xs tabular-nums text-ink-secondary">
+                  {tr(`Línea ${revealRange.line} · Columna ${revealRange.column}`, `Line ${revealRange.line} · Column ${revealRange.column}`)}
+                </span>}
+                {!nodeExecutionPreviewActive && !showSharedSearchSource ? (
                   <button type="button" className="btn-primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
                     {save.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}{save.isPending ? "Guardando..." : tr("Guardar", "Keep")}
                   </button>
@@ -589,17 +651,22 @@ export function ProjectStructureExplorer({
                 <button type="button" className="btn-secondary" onClick={discardAndLoadExternal}><T es={"Cargar versión externa"} en={"Load external version"} /></button>
               </div>
             ) : null}
-            {nodeExecutionPreviewAvailable ? (
+            {nodeExecutionPreviewActive ? (
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-sky-500/30 bg-sky-500/10 px-4 py-2 text-xs text-sky-700 dark:text-sky-200">
                 <T es={"Ejecución efectiva de este nodo: comentarios y orden se sincronizan con su plan independiente. La plantilla compartida se administra desde Proyectos."} en={"Effective execution of this node: comments and order are synchronized with its independent plan. The shared template is managed from Projects."} />
               </div>
             ) : null}
+            {showSharedSearchSource && <div className="border-b border-line px-4 py-2 text-xs text-ink-secondary">
+              {tr("Archivo del proyecto · solo lectura desde el nodo", "Project file · read-only from the node")}
+            </div>}
             <div className="min-h-0 flex-1 overflow-hidden p-3">
               <Suspense fallback={<EditorLoadingFallback />}>
                 <StructureEditor
                   key={`${projectId}:${source.data.path}`}
                   language={source.data.language}
                   value={editorValue}
+                  disabled={showSharedSearchSource}
+                  revealRange={revealRange}
                   onChange={(next) => {
                     if (nodeExecutionPreviewActive) {
                       setNodeExecutionDraft(next);
@@ -729,15 +796,22 @@ function FileIcon({ entry, className }: { entry: ProjectOrchestratorTreeEntry; c
 function StructureEditor({
   language,
   value,
+  disabled,
+  revealRange,
   onChange,
 }: {
   language: string;
   value: string;
+  disabled?: boolean;
+  revealRange?: EditorRevealRange;
   onChange: (value: string) => void;
 }) {
   const common = {
     value,
     onChange,
+    disabled,
+    revealRange,
+    activeLineRange: revealRange ? { start: revealRange.line, end: revealRange.line } : null,
     minHeightClass: "min-h-0 h-full",
     softWrap: false,
     alwaysShowScrollbars: true,

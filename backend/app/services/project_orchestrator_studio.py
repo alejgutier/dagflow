@@ -1461,11 +1461,13 @@ def _sha256(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
-def _atomic_write(path: Path, content: str) -> None:
+def _atomic_write(path: Path, content: str, *, preserve_newlines: bool = False) -> None:
     _assert_size(content)
     path.parent.mkdir(parents=True, exist_ok=True)
     previous_mode = path.stat().st_mode if path.exists() else None
-    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", newline="" if preserve_newlines else None, dir=path.parent, delete=False
+    )
     temp_path = Path(handle.name)
     try:
         with handle:

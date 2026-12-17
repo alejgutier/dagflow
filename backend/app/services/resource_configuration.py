@@ -84,6 +84,7 @@ def project_checks(project: Project, *, local_allowed: bool) -> list[Configurati
     if project.source == ProjectSource.AZURE_DEVOPS:
         checks.append(_check("repo_branch", "warning" if source.get("error") else "ok", "Rama configurada",
                              str(source.get("branch") or "master"),
+                             "Dagflow usa la copia local protegida para ejecutar." if project.preserve_local_source else
                              "Dagflow puede actualizar la copia antes de ejecutar. La huella corresponde a la copia disponible en este equipo."))
         if source.get("error"):
             checks.append(_check("azure_pat", "warning", "Autenticación del repositorio", str(source["error"])))

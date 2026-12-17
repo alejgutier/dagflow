@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -20,6 +21,7 @@ from ..auth import get_current_user
 from .. import crud
 from ..crud import projects as crud_projects
 from ..database import get_db
+from ..models.project import ProjectSource
 from ..models.user import User
 from ..schemas.project_orchestrator import (
     ProjectOrchestratorFileRead,
@@ -41,9 +43,17 @@ from ..schemas.project_orchestrator import (
     ProjectOrchestratorTreeReveal,
     ProjectOrchestratorTreeRenameEntry,
     ProjectOrchestratorUpdate,
+    ProjectSourceReplaceRequest,
+    ProjectSourceReplaceResult,
+    ProjectSourceMatch,
+    ProjectSourceMatchPageRequest,
+    ProjectSourceSearchRequest,
+    ProjectSourceSearchResult,
+    ProjectSourceUndoInfo,
+    ProjectSourceUndoRequest,
 )
 from ..schemas.project import ProjectCreate, ProjectRead, ProjectUpdate
-from ..services import project_orchestrator, project_orchestrator_studio
+from ..services import project_orchestrator, project_orchestrator_studio, project_source_search
 from ..services.local_resource_policy import (
     assert_server_local_resource_allowed,
     can_use_server_local_resources,
@@ -1261,27 +1271,33 @@ def prepare_project_source(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    project = crud_projects.get_project(db, project_id, owner_id=user.id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
     assert_server_local_resource_allowed(
         user,
         request,
         action="preparar, clonar o actualizar fuentes del proyecto en el servidor",
     )
     messages: list[dict[str, str]] = []
-    try:
-        path = source_manager.get_project_workdir(
-            project,
-            force_refresh=force_refresh,
-            log=lambda stream, line: messages.append({"stream": stream, "line": line}),
-        )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if project.source == ProjectSource.AZURE_DEVOPS and project.preserve_local_source:
+            if source_manager.get_project_source_status(project)["prepared"]:
+                raise HTTPException(status_code=409, detail="La copia local está protegida. Activa la actualización desde Azure en la configuración del proyecto.")
+        try:
+            path = source_manager.get_project_workdir(
+                project,
+                force_refresh=force_refresh,
+                log=lambda stream, line: messages.append({"stream": stream, "line": line}),
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        project_orchestrator_studio._invalidate_project_tree_cache_root(path)
     return {
         "ok": True,
         "path": str(path),
         "source": project.source.value if hasattr(project.source, "value") else str(project.source),
+        "preserve_local_source": project.preserve_local_source,
         "messages": messages,
     }
 
@@ -1320,7 +1336,87 @@ def update_project_orchestrator(
         request,
         action="actualizar archivos del orquestador en el servidor",
     )
-    return project_orchestrator.update_orchestrator(project, payload)
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator.update_orchestrator(project, payload)
+
+
+@router.post("/{project_id}/orchestrator/tree/search", response_model=ProjectSourceSearchResult)
+def search_project_tree(
+    project_id: int,
+    payload: ProjectSourceSearchRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="buscar en los archivos del proyecto")
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project_source_search.search_project_source(project, payload)
+
+
+@router.post("/{project_id}/orchestrator/tree/search-matches", response_model=list[ProjectSourceMatch])
+def page_project_tree_search(
+    project_id: int,
+    payload: ProjectSourceMatchPageRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="buscar en los archivos del proyecto")
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project_source_search.page_project_source_matches(project, payload)
+
+
+@router.post("/{project_id}/orchestrator/tree/replace", response_model=ProjectSourceReplaceResult)
+def replace_project_tree(
+    project_id: int,
+    payload: ProjectSourceReplaceRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="reemplazar texto en los archivos del proyecto")
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project_source_search.replace_project_source(project, payload, db)
+
+
+@router.get("/{project_id}/orchestrator/tree/replace-undo", response_model=Optional[ProjectSourceUndoInfo])
+def get_project_tree_replace_undo(
+    project_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="consultar el último reemplazo del proyecto")
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project_source_search.read_project_source_undo(project, db)
+
+
+@router.post("/{project_id}/orchestrator/tree/replace-undo", response_model=ProjectSourceReplaceResult)
+def undo_project_tree_replace(
+    project_id: int,
+    payload: ProjectSourceUndoRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    assert_server_local_resource_allowed(user, request, action="deshacer el último reemplazo del proyecto")
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        return project_source_search.undo_project_source_replace(project, payload, db)
 
 
 @router.get("/{project_id}/orchestrator/studio", response_model=ProjectOrchestratorStudio)
@@ -1413,11 +1509,8 @@ def create_project_orchestrator_tree_file(
         request,
         action="crear un archivo del proyecto en el servidor",
     )
-    return project_orchestrator_studio.create_project_tree_file(
-        project,
-        payload.directory,
-        payload.name,
-    )
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.create_project_tree_file(project, payload.directory, payload.name)
 
 
 @router.post(
@@ -1439,11 +1532,8 @@ def rename_project_orchestrator_tree_entry(
         request,
         action="renombrar un recurso del proyecto en el servidor",
     )
-    return project_orchestrator_studio.rename_project_tree_entry(
-        project,
-        payload.path,
-        payload.name,
-    )
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.rename_project_tree_entry(project, payload.path, payload.name)
 
 
 @router.post(
@@ -1465,7 +1555,8 @@ def duplicate_project_orchestrator_tree_entry(
         request,
         action="duplicar un recurso del proyecto en el servidor",
     )
-    return project_orchestrator_studio.duplicate_project_tree_entry(project, payload.path)
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.duplicate_project_tree_entry(project, payload.path)
 
 
 @router.delete(
@@ -1487,7 +1578,8 @@ def delete_project_orchestrator_tree_entry(
         request,
         action="eliminar un recurso del proyecto en el servidor",
     )
-    return project_orchestrator_studio.delete_project_tree_entry(project, path)
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.delete_project_tree_entry(project, path)
 
 
 @router.post(
@@ -1580,12 +1672,8 @@ def update_project_orchestrator_tree_file(
         request,
         action="guardar un archivo del proyecto en el servidor",
     )
-    return project_orchestrator_studio.save_project_tree_file(
-        project,
-        path,
-        payload.content,
-        payload.expected_sha256,
-    )
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.save_project_tree_file(project, path, payload.content, payload.expected_sha256)
 
 
 @router.get(
@@ -1676,12 +1764,8 @@ def update_project_orchestrator_file(
         request,
         action="guardar archivo del orquestador en el servidor",
     )
-    return project_orchestrator_studio.save_project_file(
-        project,
-        file_key,
-        payload.content,
-        payload.expected_sha256,
-    )
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.save_project_file(project, file_key, payload.content, payload.expected_sha256)
 
 
 @router.post(
@@ -1728,12 +1812,8 @@ def update_project_orchestrator_step_source(
         request,
         action="guardar código Python del proyecto en el servidor",
     )
-    return project_orchestrator_studio.save_step_source(
-        project,
-        step_name,
-        payload.content,
-        payload.expected_sha256,
-    )
+    with source_manager.project_source_lock(project_id):
+        return project_orchestrator_studio.save_step_source(project, step_name, payload.content, payload.expected_sha256)
 
 
 @router.put(
@@ -1771,10 +1851,24 @@ def update_project(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    project = crud_projects.get_project(db, project_id, owner_id=user.id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-    return crud_projects.update_project(db, project, payload)
+    with source_manager.project_source_lock(project_id):
+        project = crud_projects.get_project(db, project_id, owner_id=user.id)
+        if not project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        data = payload.model_dump(exclude_unset=True)
+        if (
+            project.source == ProjectSource.AZURE_DEVOPS
+            and project.preserve_local_source
+            and data.get("preserve_local_source", True)
+            and data.get("source", project.source) == ProjectSource.AZURE_DEVOPS
+        ):
+            current_url = source_manager.normalize_repo_url(project.repo_url or "")
+            requested_url = source_manager.normalize_repo_url(data.get("repo_url", project.repo_url) or "")
+            current_branch = (project.repo_branch or "master").strip().removeprefix("origin/")
+            requested_branch = (data.get("repo_branch", project.repo_branch) or "master").strip().removeprefix("origin/")
+            if current_url != requested_url or current_branch != requested_branch:
+                raise HTTPException(status_code=409, detail="Activa la actualización desde Azure antes de cambiar la URL o la rama del repositorio protegido.")
+        return crud_projects.update_project(db, project, payload)
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)

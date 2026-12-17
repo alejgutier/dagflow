@@ -267,6 +267,7 @@ def export_instance_backup(db: Session, user: User) -> dict[str, Any]:
                 "local_path": project.local_path,
                 "repo_url": project.repo_url,
                 "repo_branch": project.repo_branch,
+                "preserve_local_source": project.preserve_local_source,
                 "entry_point": project.entry_point,
                 "run_as_module": project.run_as_module,
                 "python_executable": project.python_executable,
@@ -831,6 +832,8 @@ def restore_instance_backup(db: Session, payload: dict[str, Any], user: User) ->
             project.local_path = item.get("local_path")
             project.repo_url = item.get("repo_url")
             project.repo_branch = item.get("repo_branch") or "master"
+            if "preserve_local_source" in item:
+                project.preserve_local_source = item["preserve_local_source"] is True
             project.azure_pat = None
             project.entry_point = item.get("entry_point")
             project.run_as_module = bool(item.get("run_as_module", True))

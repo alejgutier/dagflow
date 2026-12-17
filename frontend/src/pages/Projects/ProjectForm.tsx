@@ -18,6 +18,7 @@ interface FormState {
   repo_url: string;
   repo_branch: string;
   azure_pat: string;
+  preserve_local_source: boolean;
   entry_point: string;
   run_as_module: boolean;
   python_executable: string;
@@ -30,7 +31,7 @@ interface FormState {
 
 const EXECUTION_ENTRY_SUFFIX = ".ejecucion";
 const IMPACT_FIELDS: (keyof FormState)[] = [
-  "source", "local_path", "repo_url", "repo_branch", "azure_pat", "entry_point", "run_as_module",
+  "source", "local_path", "repo_url", "repo_branch", "azure_pat", "preserve_local_source", "entry_point", "run_as_module",
   "python_executable", "venv_path", "default_args", "install_requirements_policy", "upgrade_requirements",
 ];
 
@@ -52,6 +53,7 @@ function emptyForm(): FormState {
     repo_url: "",
     repo_branch: "master",
     azure_pat: "",
+    preserve_local_source: false,
     entry_point: "",
     run_as_module: true,
     python_executable: "",
@@ -72,6 +74,7 @@ function fromProject(p: Project): FormState {
     repo_url: p.repo_url ?? "",
     repo_branch: p.repo_branch ?? "master",
     azure_pat: p.azure_pat ?? "",
+    preserve_local_source: Boolean(p.preserve_local_source),
     entry_point: p.entry_point ?? "",
     run_as_module: p.run_as_module,
     python_executable: p.python_executable ?? "",
@@ -118,6 +121,7 @@ export function ProjectForm({
         repo_url: payload.source === "azure_devops" ? payload.repo_url.trim() : null,
         repo_branch: payload.repo_branch.trim() || "master",
         azure_pat: payload.azure_pat.trim() || null,
+        preserve_local_source: payload.source === "azure_devops" && Boolean(payload.preserve_local_source),
         entry_point: normalizeExecutionEntryPoint(payload.entry_point, payload.run_as_module) || null,
         python_executable: payload.python_executable.trim() || null,
         venv_path: payload.venv_path.trim() || null,
@@ -391,6 +395,25 @@ export function ProjectForm({
               onChange={(e) => set("azure_pat", e.target.value)}
               placeholder={tr("(deja vacío para usar AZURE_DEVOPS_PAT del .env)", "(leave empty to use AZURE_DEVOPS_PAT from .env)")}
             />
+          </div>
+          <div className="md:col-span-2">
+            <label className="label" htmlFor="project-source-protection">
+              <T es="Actualizaciones del repositorio" en="Repository updates" />
+            </label>
+            <select
+              id="project-source-protection"
+              className="input mt-1"
+              value={form.preserve_local_source ? "protected" : "azure"}
+              onChange={(event) => set("preserve_local_source", event.target.value === "protected")}
+            >
+              <option value="azure">{tr("Actualizar desde Azure", "Update from Azure")}</option>
+              <option value="protected">{tr("Proteger copia local", "Protect local copy")}</option>
+            </select>
+            <p className="helper">
+              {form.preserve_local_source
+                ? tr("Las ejecuciones usan los archivos de la copia local, incluidos los reemplazos.", "Runs use the local files, including replacements.")
+                : tr("Dagflow puede restaurar los archivos versionados desde Azure al preparar una ejecución o actualizar desde Proyectos.", "Dagflow can restore tracked files from Azure when preparing a run or updating from Projects.")}
+            </p>
           </div>
         </div>
       )}
