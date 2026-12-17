@@ -423,9 +423,12 @@ export function PythonProjectConfig({
         <input
           type="checkbox"
           checked={Boolean(state.config.force_refresh)}
+          disabled={Boolean(selectedProject?.preserve_local_source)}
           onChange={(event) => setCfg("force_refresh", event.target.checked)}
         />
-        {tr("Forzar re-clone del repo en este run", "Force repo re-clone in this run")}
+        {selectedProject?.preserve_local_source
+          ? tr("Copia local protegida en Proyectos", "Local copy protected in Projects")
+          : tr("Forzar re-clone del repo en este run", "Force repo re-clone in this run")}
       </label>
     </>
   );

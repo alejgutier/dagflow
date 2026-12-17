@@ -238,7 +238,10 @@ def inspect_project_environment(
     Automatic environments can be created/repaired during normal preparation;
     missing packages are warnings there, never a first-run blocker.
     """
-    source_will_refresh = workdir is None and project.source == ProjectSource.AZURE_DEVOPS
+    source_will_refresh = (
+        workdir is None and project.source == ProjectSource.AZURE_DEVOPS
+        and not getattr(project, "preserve_local_source", False)
+    )
     if workdir is None:
         source = source_manager.get_project_source_status(project)
         if not source.get("prepared"):

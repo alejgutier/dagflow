@@ -438,6 +438,17 @@ def _add_project_venv_path_if_missing(engine: Engine) -> bool:
     return True
 
 
+def _add_project_source_protection_if_missing(engine: Engine) -> bool:
+    if _column_exists(engine, "projects", "preserve_local_source"):
+        return False
+    logger.info("Migrating: ALTER TABLE projects ADD COLUMN preserve_local_source")
+    with engine.begin() as conn:
+        conn.execute(
+            text(f"ALTER TABLE projects ADD COLUMN preserve_local_source {_boolean_not_null_default(engine, False)}")
+        )
+    return True
+
+
 def _create_workflow_triggers_if_missing(engine: Engine) -> bool:
     """Create workflow_triggers for existing SQLite DBs without Alembic."""
     if _table_exists(engine, "workflow_triggers"):
@@ -1540,6 +1551,7 @@ def run_migrations(engine: Engine) -> None:
     try:
         _add_project_dependency_policy_if_missing(engine)
         _add_project_venv_path_if_missing(engine)
+        _add_project_source_protection_if_missing(engine)
     except Exception as exc:  # pragma: no cover
         logger.warning("Migration of project dependency policy/venv path failed: %s", exc)
     try:

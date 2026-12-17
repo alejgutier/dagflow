@@ -9,7 +9,7 @@ import enum
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import String, Text, Enum, DateTime, Boolean, ForeignKey, Integer
+from sqlalchemy import String, Text, Enum, DateTime, Boolean, ForeignKey, Integer, LargeBinary, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..database import Base
@@ -44,6 +44,7 @@ class Project(Base):
     repo_branch: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, default="master")
     # Per-project PAT, falls back to global setting if empty
     azure_pat: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    preserve_local_source: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
     # Execution defaults
     # The "package name" or entry-point (e.g. "my_package" -> python -m my_package)
@@ -68,3 +69,15 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
     )
+
+
+class ProjectReplaceHistory(Base):
+    """Snapshot of the last replacement performed in a project."""
+
+    __tablename__ = "project_replace_history"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    token: Mapped[str] = mapped_column(String(32), nullable=False)
+    root: Mapped[str] = mapped_column(Text, nullable=False)
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    snapshot: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

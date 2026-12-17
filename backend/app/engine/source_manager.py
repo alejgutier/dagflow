@@ -13,18 +13,33 @@ import re
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable, Optional
 from urllib.parse import quote, urlparse, urlunparse
+from weakref import WeakValueDictionary
 
-from git import Git, GitCommandError, Repo
+from git import Git, GitCommandError, GitError, Repo
+from sqlalchemy.orm import object_session
 
 from ..config import settings
 from ..models.project import Project, ProjectSource
 
 
 LogFn = Callable[[str, str], None]   # (stream, line)
+_SOURCE_LOCKS = WeakValueDictionary()
+_SOURCE_LOCKS_GUARD = threading.Lock()
+
+
+def project_source_lock(project_id: int):
+    """Serialize changes to a project checkout and its protection setting."""
+    with _SOURCE_LOCKS_GUARD:
+        lock = _SOURCE_LOCKS.get(project_id)
+        if lock is None:
+            lock = threading.RLock()
+            _SOURCE_LOCKS[project_id] = lock
+        return lock
 
 
 def _log(log: Optional[LogFn], stream: str, line: str) -> None:
@@ -87,7 +102,7 @@ def _checkout_remote_branch(repo: Repo, branch: str) -> None:
     except GitCommandError as exc:
         raise RuntimeError(f"La rama '{branch}' no existe en el remoto origin.") from exc
 
-    repo.git.checkout("-B", branch, remote_ref)
+    repo.git.checkout("--force", "-B", branch, remote_ref)
     repo.git.reset("--hard", remote_ref)
 
 
@@ -315,6 +330,7 @@ def get_project_source_status(project: Project) -> dict[str, object]:
             return {"source": source, "prepared": False, "path": str(target), "error": str(exc)}
         has_credentials = bool(project.azure_pat or settings.azure_devops_pat)
         prepared = target.exists() and (target / ".git").exists()
+        protected = bool(project.preserve_local_source)
         return {
             "source": source,
             "prepared": prepared,
@@ -322,7 +338,9 @@ def get_project_source_status(project: Project) -> dict[str, object]:
             "repo_url": public_url,
             "branch": project.repo_branch or "master",
             "has_credentials": has_credentials,
-            "error": None if has_credentials else "Falta configurar un PAT para clonar este repositorio.",
+            "preserve_local_source": protected,
+            "error": None if has_credentials or (prepared and protected)
+            else "Falta configurar un PAT para clonar este repositorio.",
         }
 
     return {
@@ -390,48 +408,70 @@ def get_project_workdir(
         return path
 
     if project.source == ProjectSource.AZURE_DEVOPS:
-        if not project.repo_url:
-            raise RuntimeError(f"Project '{project.name}' has source=azure_devops but no repo_url.")
-        public_url = validate_azure_repo_url(project.repo_url)
-        pat = project.azure_pat or settings.azure_devops_pat
-        if not pat:
-            raise RuntimeError(
-                f"Project '{project.name}' requires an Azure DevOps PAT "
-                "(set per-project or via AZURE_DEVOPS_PAT in .env)."
-            )
+        with project_source_lock(project.id):
+            db = object_session(project)
+            if db is not None and project.id is not None:
+                db.refresh(project, attribute_names=["preserve_local_source"])
+            return _azure_project_workdir(project, log=log, force_refresh=force_refresh)
 
-        target = _project_workdir(project)
-        branch = _repo_branch(project.repo_branch)
-        auth_url = authenticated_url(public_url, pat)
+    raise RuntimeError(f"Unsupported project source: {project.source}")
 
-        if force_refresh and target.exists():
-            _log(log, "system", f"[dagflow] Removing existing workspace {target}")
-            _remove_tree_or_quarantine(target.resolve(), settings.workspaces_dir.resolve())
 
-        if not target.exists():
+def _clone_workspace(target: Path, auth_url: str, branch: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
+    backup = staging.with_name(f"{staging.name}-previous")
+    try:
+        Repo.clone_from(auth_url, str(staging), branch=branch, env=_git_env()).close()
+        if target.exists():
+            target.rename(backup)
+        try:
+            staging.rename(target)
+        except OSError:
+            if backup.exists():
+                backup.rename(target)
+            raise
+        if backup.exists():
+            _remove_tree_or_quarantine(backup, settings.workspaces_dir.resolve())
+    finally:
+        _remove_tree_robust(staging)
+
+
+def _azure_project_workdir(project: Project, *, log: Optional[LogFn], force_refresh: bool) -> Path:
+    target = _project_workdir(project)
+    if project.preserve_local_source and target.exists():
+        if not (target / ".git").exists():
+            raise RuntimeError("La copia local protegida está incompleta. Revísala antes de sincronizar con Azure.")
+        _log(log, "system", "[dagflow] Usando la copia local protegida del proyecto.")
+        return target
+
+    if not project.repo_url:
+        raise RuntimeError(f"Project '{project.name}' has source=azure_devops but no repo_url.")
+    public_url = validate_azure_repo_url(project.repo_url)
+    pat = project.azure_pat or settings.azure_devops_pat
+    if not pat:
+        raise RuntimeError(
+            f"Project '{project.name}' requires an Azure DevOps PAT "
+            "(set per-project or via AZURE_DEVOPS_PAT in .env)."
+        )
+    branch = _repo_branch(project.repo_branch)
+    auth_url = authenticated_url(public_url, pat)
+    clone = force_refresh or not (target / ".git").exists()
+    try:
+        if clone:
             _log(log, "system", f"[dagflow] Cloning {public_url} (branch {branch}) ...")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                Repo.clone_from(auth_url, str(target), branch=branch, env=_git_env())
-            except GitCommandError as exc:
-                msg = _sanitize_git_error(exc, pat=pat, auth_url=auth_url, public_url=public_url)
-                raise RuntimeError(f"git clone failed: {msg}") from None
+            _clone_workspace(target, auth_url, branch)
             _log(log, "system", f"[dagflow] Clone complete: {target}")
         else:
             _log(log, "system", f"[dagflow] Updating existing clone at {target} ...")
-            try:
-                repo = Repo(str(target))
+            with Repo(str(target)) as repo:
                 repo.git.update_environment(**_git_env())
-                # Make sure the remote URL is up to date with the latest PAT
-                origin = repo.remotes.origin
-                origin.set_url(auth_url)
+                repo.remotes.origin.set_url(auth_url)
                 repo.git.fetch("--all", "--prune")
                 _checkout_remote_branch(repo, branch)
-            except (GitCommandError, RuntimeError) as exc:
-                msg = _sanitize_git_error(exc, pat=pat, auth_url=auth_url, public_url=public_url)
-                raise RuntimeError(f"git pull failed: {msg}") from None
             _log(log, "system", f"[dagflow] Workspace updated on branch {branch}.")
-
-        return target
-
-    raise RuntimeError(f"Unsupported project source: {project.source}")
+    except (GitError, RuntimeError, OSError) as exc:
+        msg = _sanitize_git_error(exc, pat=pat, auth_url=auth_url, public_url=public_url)
+        action = "clone" if clone else "pull"
+        raise RuntimeError(f"git {action} failed: {msg}") from None
+    return target

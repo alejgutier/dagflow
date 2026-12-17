@@ -69,6 +69,12 @@ import type {
   ProjectOrchestrator,
   ProjectOrchestratorFile,
   ProjectOrchestratorTree,
+  ProjectSourceSearchRequest,
+  ProjectSourceSearchResult,
+  ProjectSourceMatch,
+  ProjectSourceReplaceResult,
+  ProjectSourceUndoInfo,
+  ProjectSourceRevision,
   ProjectOrchestratorTreeFile,
   ProjectOrchestratorTreeMutation,
   ProjectOrchestratorSource,
@@ -965,6 +971,18 @@ export const ProjectsApi = {
     apiGet<ProjectOrchestratorTree>(`/projects/${id}/orchestrator/tree`, {
       params: refresh ? { refresh: true } : undefined,
     }),
+  searchProjectSource: (id: number, data: ProjectSourceSearchRequest, signal?: AbortSignal) =>
+    api.post<ProjectSourceSearchResult>(`/projects/${id}/orchestrator/tree/search`, data, { signal }).then((r) => r.data),
+  pageProjectSourceMatches: (id: number, data: ProjectSourceSearchRequest & ProjectSourceRevision & { offset: number }) =>
+    api.post<ProjectSourceMatch[]>(`/projects/${id}/orchestrator/tree/search-matches`, data).then((r) => r.data),
+  replaceProjectSource: (
+    id: number,
+    data: ProjectSourceSearchRequest & { files: ProjectSourceRevision[]; preserve_local_source: boolean; match_index?: number },
+  ) => api.post<ProjectSourceReplaceResult>(`/projects/${id}/orchestrator/tree/replace`, data).then((r) => r.data),
+  projectSourceUndo: (id: number) =>
+    apiGet<ProjectSourceUndoInfo | null>(`/projects/${id}/orchestrator/tree/replace-undo`, undefined, 0),
+  undoProjectSourceReplace: (id: number, token: string) =>
+    api.post<ProjectSourceReplaceResult>(`/projects/${id}/orchestrator/tree/replace-undo`, { token }).then((r) => r.data),
   orchestratorTreeFile: (id: number, path: string) =>
     apiGet<ProjectOrchestratorTreeFile>(`/projects/${id}/orchestrator/tree/file`, {
       params: { path },

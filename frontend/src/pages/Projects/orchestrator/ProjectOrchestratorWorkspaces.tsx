@@ -65,6 +65,7 @@ interface ProjectOrchestratorWorkspaceProps {
   projectId: number;
   mode: ProjectOrchestratorWorkspaceMode;
   selectedStepName: string;
+  startInSearch?: boolean;
   steps: WorkspaceStep[];
   argsOverride?: string;
   onModeChange: (mode: ProjectOrchestratorWorkspaceMode) => void;
@@ -133,6 +134,7 @@ export function ProjectOrchestratorWorkspace({
   projectId,
   mode,
   selectedStepName,
+  startInSearch = false,
   steps,
   argsOverride,
   onModeChange,
@@ -151,6 +153,7 @@ export function ProjectOrchestratorWorkspace({
 }: ProjectOrchestratorWorkspaceProps) {
   const tr = useTr();
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [structureSearchOpen, setStructureSearchOpen] = useState(startInSearch);
   const [exportConfirmOpen, setExportConfirmOpen] = useState(false);
   const [discardConfirmAreas, setDiscardConfirmAreas] = useState<PendingArea[]>([]);
   const [dirtyMenuOpen, setDirtyMenuOpen] = useState(false);
@@ -311,9 +314,12 @@ export function ProjectOrchestratorWorkspace({
   const goToPendingArea = (area: PendingArea) => {
     setDirtyMenuOpen(false);
     if (area === "plan") {
-      const plan = document.getElementById("orchestrator-execution-plan");
-      plan?.focus();
-      plan?.scrollIntoView({ block: "nearest" });
+      setStructureSearchOpen(false);
+      window.requestAnimationFrame(() => {
+        const plan = document.getElementById("orchestrator-execution-plan");
+        plan?.focus();
+        plan?.scrollIntoView({ block: "nearest" });
+      });
       return;
     }
     onModeChange(area);
@@ -385,7 +391,7 @@ export function ProjectOrchestratorWorkspace({
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-semibold text-ink-primary"><T es={"Workbench del orquestador"} en={"Orchestrator Workbench"} /></h3>
                 <p className="truncate text-[10px] text-ink-muted">
-                  {analysis.data?.project_name ?? tr("Proyecto Python", "Python project")} · {selectedStepName}
+                  {analysis.data?.project_name ?? tr("Proyecto Python", "Python project")}{selectedStepName && ` · ${selectedStepName}`}
                   {nodeScopedPlan ? tr(" · plan independiente del nodo", "· node independent plan") : ""}
                 </p>
               </div>
@@ -549,6 +555,8 @@ export function ProjectOrchestratorWorkspace({
           mode={mode}
           analysis={analysis.data}
           selectedStepName={selectedStepName}
+          structureSearchOpen={structureSearchOpen}
+          onStructureSearchChange={setStructureSearchOpen}
           sortedSteps={sortedSteps}
           planByStep={planByStep}
           isFullscreen={isFullscreen}
@@ -559,6 +567,7 @@ export function ProjectOrchestratorWorkspace({
           onStepToggle={onStepToggle}
           onStepReorder={onStepReorder}
           planSaving={planSaving}
+          planDirty={planDirty}
           nodeScopedPlan={nodeScopedPlan}
           onNodeExecutionStepsChange={onNodeExecutionStepsChange}
           onOpenPython={openPython}
@@ -684,6 +693,8 @@ function WorkbenchContent({
   mode,
   analysis,
   selectedStepName,
+  structureSearchOpen,
+  onStructureSearchChange,
   sortedSteps,
   planByStep,
   isFullscreen,
@@ -694,6 +705,7 @@ function WorkbenchContent({
   onStepToggle,
   onStepReorder,
   planSaving,
+  planDirty,
   nodeScopedPlan,
   onNodeExecutionStepsChange,
   onOpenPython,
@@ -708,6 +720,8 @@ function WorkbenchContent({
   mode: ProjectOrchestratorWorkspaceMode;
   analysis: ProjectOrchestratorStudio;
   selectedStepName: string;
+  structureSearchOpen: boolean;
+  onStructureSearchChange: (open: boolean) => void;
   sortedSteps: WorkspaceStep[];
   planByStep: Map<string, ProjectOrchestratorStudio["plan"]["steps"][number]>;
   isFullscreen: boolean;
@@ -718,6 +732,7 @@ function WorkbenchContent({
   onStepToggle: (stepName: string) => void;
   onStepReorder: (sourceStepName: string, targetStepName: string) => void;
   planSaving: boolean;
+  planDirty: boolean;
   nodeScopedPlan: boolean;
   onNodeExecutionStepsChange?: (steps: NodeOrchestratorStepSnapshot[]) => void;
   onOpenPython: (stepName: string) => void;
@@ -731,14 +746,15 @@ function WorkbenchContent({
   const tr = useTr();
   const [draggingStepName, setDraggingStepName] = useState<string | null>(null);
   const [dropTargetStepName, setDropTargetStepName] = useState<string | null>(null);
+  const searchView = mode === "structure" && structureSearchOpen;
 
   return (
     <>
-      <div className="grid min-h-0 flex-1 grid-cols-[240px_minmax(0,1fr)]">
+      <div className={`grid min-h-0 flex-1 ${searchView ? "grid-cols-1" : "grid-cols-[240px_minmax(0,1fr)]"}`}>
         <aside
           id="orchestrator-execution-plan"
           tabIndex={-1}
-          className="flex min-h-0 flex-col border-r border-line bg-bg-base/55 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-400"
+          className={`${searchView ? "hidden" : "flex"} min-h-0 flex-col border-r border-line bg-bg-base/55 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-400`}
         >
           <div className="border-b border-line px-3 py-3">
             <div className="flex items-center justify-between gap-2">
@@ -881,6 +897,7 @@ function WorkbenchContent({
                   key={tab.id}
                   type="button"
                   aria-pressed={mode === tab.id}
+                  disabled={!selectedStepName && (tab.id === "code" || tab.id === "sql")}
                   className={`relative flex h-10 shrink-0 items-center gap-2 border-b-2 px-3 text-xs font-semibold transition-colors ${mode === tab.id ? "border-brand-500 bg-brand-500/10 text-brand-300" : "border-transparent text-ink-secondary hover:bg-bg-hover hover:text-ink-primary"}`}
                   onClick={() => onModeChange(tab.id)}
                 >
@@ -906,6 +923,9 @@ function WorkbenchContent({
                 selectedStepName={selectedStepName}
                 impactCount={analysis.impact_count}
                 active={mode === "structure"}
+                searchOpen={structureSearchOpen}
+                onSearchOpenChange={onStructureSearchChange}
+                hasDrafts={planDirty || planSaving || Object.values(dirtyAreas).some(Boolean)}
                 onDirtyChange={onStructureDirty}
                 nodeExecutionSteps={nodeScopedPlan ? sortedSteps : undefined}
                 onNodeExecutionStepsChange={onNodeExecutionStepsChange}

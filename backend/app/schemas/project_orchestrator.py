@@ -141,6 +141,69 @@ class ProjectOrchestratorTreeFileRead(BaseModel):
     syntax_column: Optional[int] = None
 
 
+class ProjectSourceSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    replacement: str = Field(default="", max_length=4096)
+    case_sensitive: bool = False
+    whole_word: bool = False
+    regex: bool = False
+    include: str = Field(default="", max_length=500)
+    exclude: str = Field(default="", max_length=500)
+
+
+class ProjectSourceRevision(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ProjectSourceMatch(BaseModel):
+    index: int
+    line: int
+    column: int
+    length: int
+    preview_start: int
+    preview_length: int
+    replacement_preview: str
+    before: str
+    after: str
+
+
+class ProjectSourceMatchPageRequest(ProjectSourceSearchRequest, ProjectSourceRevision):
+    offset: int = Field(ge=0)
+
+
+class ProjectSourceFileMatches(ProjectSourceRevision):
+    count: int
+    examples: list[ProjectSourceMatch]
+
+
+class ProjectSourceSearchResult(BaseModel):
+    files: list[ProjectSourceFileMatches]
+    skipped_files: int
+
+
+class ProjectSourceReplaceRequest(ProjectSourceSearchRequest):
+    files: list[ProjectSourceRevision] = Field(min_length=1, max_length=1000)
+    preserve_local_source: bool = False
+    match_index: Optional[int] = Field(default=None, ge=0)
+
+
+class ProjectSourceReplaceResult(BaseModel):
+    files: list[str]
+    replacements: int
+    preserve_local_source: bool
+    undo: Optional["ProjectSourceUndoInfo"] = None
+
+
+class ProjectSourceUndoInfo(BaseModel):
+    token: str = Field(pattern=r"^[a-f0-9]{32}$")
+    file_count: int
+
+
+class ProjectSourceUndoRequest(BaseModel):
+    token: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class ProjectOrchestratorTreeCreateFile(BaseModel):
     directory: str = ""
     name: str = Field(..., min_length=1, max_length=255)

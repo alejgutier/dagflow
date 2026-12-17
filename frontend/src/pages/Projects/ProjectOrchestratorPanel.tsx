@@ -17,6 +17,7 @@ import {
   ListChecks,
   Plus,
   Save,
+  Search,
   SlidersHorizontal,
   ToggleLeft,
   ToggleRight,
@@ -251,6 +252,7 @@ export function ProjectOrchestratorPanel({
   const [newStepName, setNewStepName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [sourceSearchOpen, setSourceSearchOpen] = useState(false);
   const [draggingStepId, setDraggingStepId] = useState<string | null>(null);
   const [expandedPythonFileStepId, setExpandedPythonFileStepId] = useState<string | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<ProjectOrchestratorWorkspaceMode | null>(
@@ -543,12 +545,13 @@ export function ProjectOrchestratorPanel({
     );
   }
 
-  if (workspaceMode && selectedStep) {
+  if (workspaceMode && (selectedStep || sourceSearchOpen)) {
     return (
       <ProjectOrchestratorWorkspace
         projectId={projectId}
         mode={workspaceMode}
-        selectedStepName={selectedStep.name}
+        selectedStepName={selectedStep?.name ?? ""}
+        startInSearch={sourceSearchOpen}
         steps={steps.map((step) => ({
           name: step.name,
           order: step.order,
@@ -579,7 +582,10 @@ export function ProjectOrchestratorPanel({
         nodeScopedPlan={nodeScopedPlan}
         onNodeExecutionStepsChange={nodeScopedPlan ? applyNodeExecutionSteps : undefined}
         onDirtyChange={onDirtyChange}
-        onClose={forceWorkbench ? undefined : () => setWorkspaceMode(null)}
+        onClose={forceWorkbench && selectedStep ? undefined : () => {
+          setSourceSearchOpen(false);
+          setWorkspaceMode(null);
+        }}
       />
     );
   }
@@ -596,6 +602,13 @@ export function ProjectOrchestratorPanel({
         <button type="button" className="btn-secondary" onClick={() => setWorkspaceMode("structure")}>
           <FolderTree className="h-4 w-4" />
           <T es={"Estructura"} en={"Structure"} />
+        </button>
+        <button type="button" className="btn-secondary" onClick={() => {
+          setSourceSearchOpen(true);
+          setWorkspaceMode("structure");
+        }}>
+          <Search className="h-4 w-4" />
+          <T es="Buscar y reemplazar en el proyecto" en="Find and replace in project" />
         </button>
         <span className="min-w-0 flex-1 truncate px-2 font-mono text-[10px] text-ink-muted" title={data.package_name ?? "No inferido"}>
           {data.package_name ?? "Paquete no inferido"}

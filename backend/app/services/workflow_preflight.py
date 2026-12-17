@@ -11,7 +11,7 @@ from ..config import settings
 from ..engine.graph_validation import is_configuration_issue, validate_graph_payload
 from ..engine.email_messages import email_dependency_config
 from ..engine.sensor_contract import normalize_sensor_output_mode
-from ..engine.source_manager import get_project_workdir
+from ..engine.source_manager import get_project_source_status, get_project_workdir
 from ..engine.super_nodes import iter_workflow_nodes
 from ..models.integration_connection import IntegrationConnection, IntegrationProvider
 from ..models.execution import Execution, ExecutionStatus
@@ -395,7 +395,8 @@ def _check_project(
                 node_key=node.node_key,
                 action="Revisa el proyecto en la sección Proyectos.",
             )
-        if not (project.azure_pat or settings.azure_devops_pat):
+        protected_copy = project.preserve_local_source and bool(get_project_source_status(project)["prepared"])
+        if not protected_copy and not (project.azure_pat or settings.azure_devops_pat):
             _add(
                 items,
                 key=f"project_pat_missing:{node.node_key}",

@@ -24,6 +24,13 @@
 - **Python Project y CDP Job.** Registra varias tablas de salida y sus fechas de corte para que Semantic y Paradox puedan consultar esos resultados.
 - **Atlas Generator 1.3.1.** Actualiza la instalación y la versión requerida para ejecutar YAML y abrir Atlas desde Dagflow.
 
+### Proyectos y orquestador
+
+- **Búsqueda en vivo.** El panel de Estructura agrupa las coincidencias por archivo. Al seleccionar una, el editor salta a la línea y columna exactas y mantiene la búsqueda visible.
+- **Expresiones regulares y filtros por ruta.** Busca patrones, usa grupos como `$1` en el texto de reemplazo e incluye o excluye rutas con expresiones como `src/**/*.sql` o `tests/**`.
+- **Reemplazo y deshacer.** Previsualiza el cambio y aplica el reemplazo a una coincidencia o a los archivos seleccionados. Puedes deshacer la última operación del proyecto después de recargar. Dagflow comprueba las revisiones antes de restaurar los archivos.
+- **Copia local de Azure DevOps.** Aplica los reemplazos con la protección activada para que Python Project use la copia editada, incluso si el nodo está configurado para reclonar. Si vuelves a habilitar las actualizaciones, puedes traer la rama de Azure desde Proyectos con una confirmación antes de restaurar los archivos versionados.
+
 ### Operación diaria y desarrollo
 
 - **Proyectos, Ejecuciones y Recursos.** Mejora la carga y reduce pasos en operaciones frecuentes. Las fechas se muestran en hora de Bogotá.

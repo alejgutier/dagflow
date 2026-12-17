@@ -78,6 +78,7 @@ const CODE_EDITOR_STYLE = {
 } as const;
 
 type EditorPosition = { line: number; column: number; cursor: number };
+export type EditorRevealRange = { line: number; column: number; length: number; text: string };
 
 export interface HighlightedCodeEditorProps {
   value: string;
@@ -89,6 +90,7 @@ export interface HighlightedCodeEditorProps {
   minHeightClass?: string;
   showUndoRedo?: boolean;
   onCursorChange?: (cursor: number) => void;
+  revealRange?: EditorRevealRange;
   headerActions?: ReactNode;
   softWrap?: boolean;
   alwaysShowScrollbars?: boolean;
@@ -298,6 +300,7 @@ export function HighlightedCodeEditor({
   minHeightClass = "min-h-[280px]",
   showUndoRedo,
   onCursorChange,
+  revealRange,
   headerActions,
   softWrap = true,
   alwaysShowScrollbars = false,
@@ -516,6 +519,19 @@ export function HighlightedCodeEditor({
     if (currentValue === value) return;
     view.dispatch(externalCodeUpdate(view.state, value));
   }, [value]);
+
+  useEffect(() => {
+    const view = editorViewRef.current;
+    if (!view || !revealRange) return;
+    const doc = view.state.doc;
+    const line = doc.line(Math.min(revealRange.line, doc.lines));
+    const from = Math.min(line.to, line.from + revealRange.column - 1);
+    const to = Math.min(doc.length, from + revealRange.length);
+    view.dispatch({
+      selection: { anchor: from, head: doc.sliceString(from, Math.min(to, from + revealRange.text.length)) === revealRange.text ? to : from },
+      effects: EditorView.scrollIntoView(from, { y: "center", x: "nearest" }),
+    });
+  }, [revealRange]);
 
   useEffect(() => {
     const view = editorViewRef.current;

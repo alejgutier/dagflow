@@ -18,6 +18,7 @@ import {
   FileCode2,
   FolderOpen,
   ListTree,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -97,6 +98,7 @@ export function ProjectsList() {
   const [viewMode, setViewMode] = useListPreference<ViewMode>("projects.view", "cards");
   const [projectSearch, setProjectSearch] = useListPreference("projects.search", "");
   const [sourceMessages, setSourceMessages] = useState<Record<number, { type: "success" | "error"; text: string }>>({});
+  const [refreshTarget, setRefreshTarget] = useState<Project | null>(null);
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [selectedProjectIds, setSelectedProjectIds] = useListSelection("projects.selection");
@@ -212,43 +214,52 @@ export function ProjectsList() {
   }, [projectList, projects.data, setSelectedProjectIds]);
 
   const prepareSource = useMutation({
-    mutationFn: ({ id, forceRefresh }: { id: number; forceRefresh: boolean }) =>
-      ProjectsApi.prepareSource(id, forceRefresh),
-    onMutate: ({ id }) => {
+    mutationFn: (id: number) => ProjectsApi.prepareSource(id),
+    onMutate: (id) => {
       setSourceMessages((messages) => {
         const next = { ...messages };
         delete next[id];
         return next;
       });
     },
-    onSuccess: (result, variables) => {
+    onSuccess: (result, id) => {
+      setRefreshTarget(null);
       setSourceMessages((messages) => ({
         ...messages,
-        [variables.id]: { type: "success", text: `Repo listo en ${result.path}` },
+        [id]: { type: "success", text: `Repo listo en ${result.path}` },
       }));
-      qc.setQueryData<ProjectSourceStatus>(["project-source-status", variables.id], (current) => ({
+      qc.setQueryData<ProjectSourceStatus>(["project-source-status", id], (current) => ({
         source: result.source,
         prepared: true,
         path: result.path,
         repo_url: current?.repo_url,
         branch: current?.branch,
         has_credentials: current?.has_credentials,
+        preserve_local_source: result.preserve_local_source,
         error: null,
       }));
       void qc.invalidateQueries({ queryKey: ["projects", "overview"] });
-      void qc.invalidateQueries({ queryKey: ["project-source-status", variables.id] });
-      void qc.invalidateQueries({ queryKey: ["project-orchestrator", variables.id] });
+      void qc.invalidateQueries({ queryKey: ["project-source-status", id] });
+      void qc.invalidateQueries({ queryKey: ["project-orchestrator", id] });
+      void qc.invalidateQueries({ queryKey: ["project-orchestrator-tree", id] });
+      void qc.invalidateQueries({ queryKey: ["project-orchestrator-tree-file", id] });
+      void qc.invalidateQueries({ queryKey: ["project-orchestrator-studio", id] });
     },
-    onError: (err: any, variables) => {
+    onError: (err: unknown, id) => {
       setSourceMessages((messages) => ({
         ...messages,
-        [variables.id]: {
+        [id]: {
           type: "error",
-          text: err?.response?.data?.detail ?? err.message ?? "No se pudo clonar el repo.",
+          text: queryErrorDetail(err) ?? "No se pudo preparar el repositorio.",
         },
       }));
     },
   });
+  const requestSourceUpdate = (project: Project, prepared: boolean) => {
+    prepareSource.reset();
+    if (prepared) setRefreshTarget(project);
+    else prepareSource.mutate(project.id);
+  };
 
   return (
     <>
@@ -398,7 +409,7 @@ export function ProjectsList() {
               const checkingSource = overview.isLoading;
               const sourcePrepared = Boolean(sourceStatus?.prepared);
               const sourceMessage = sourceMessages[p.id];
-              const isPreparing = prepareSource.isPending && prepareSource.variables?.id === p.id;
+              const isPreparing = prepareSource.isPending && prepareSource.variables === p.id;
               const orchestrator = summary?.orchestrator;
               const checkingOrchestrator = overview.isLoading;
               const orchestratorError = summary?.error;
@@ -536,26 +547,34 @@ export function ProjectsList() {
                             </div>
                             <div className="mt-1 truncate text-xs text-sky-700/80 dark:text-sky-200/70">
                               {sourcePrepared
-                                ? tr("Repo clonado localmente. Puedes actualizarlo cuando haya cambios.", "Locally cloned repo. You can update it when there are changes.")
+                                ? p.preserve_local_source
+                                  ? tr("Las ejecuciones usan la copia local protegida.", "Runs use the protected local copy.")
+                                  : tr("Repo clonado localmente. Puedes actualizarlo cuando haya cambios.", "Locally cloned repo. You can update it when there are changes.")
                                 : tr("Clona el repo para validar estructura y usarlo en ejecuciones.", "Clone the repo to validate structure and use it in executions.")}
                             </div>
                           </div>
                           <button
                             type="button"
                             className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-3 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60 dark:bg-sky-500 dark:hover:bg-sky-400"
-                            onClick={() => prepareSource.mutate({ id: p.id, forceRefresh: sourcePrepared })}
-                            disabled={isPreparing || checkingSource}
-                            title={sourceStatus?.error ?? tr("Clonar o actualizar repositorio Azure DevOps", "Clone or update Azure DevOps repository")}
+                            onClick={() => requestSourceUpdate(p, sourcePrepared)}
+                            disabled={isPreparing || checkingSource || (sourcePrepared && p.preserve_local_source)}
+                            title={sourcePrepared && p.preserve_local_source
+                              ? tr("Activa la actualización desde Azure al editar el proyecto", "Enable updates from Azure in project settings")
+                              : sourceStatus?.error ?? tr("Clonar o actualizar repositorio Azure DevOps", "Clone or update Azure DevOps repository")}
                           >
                             {isPreparing || checkingSource ? (
                               <RefreshCw className="h-4 w-4 animate-spin" />
+                            ) : sourcePrepared && p.preserve_local_source ? (
+                              <Lock className="h-4 w-4" />
                             ) : (
                               <CloudDownload className="h-4 w-4" />
                             )}
                             {isPreparing || checkingSource
                               ? "Preparando..."
                               : sourcePrepared
-                                ? tr("Actualizar repo", "Update repo")
+                                ? p.preserve_local_source
+                                  ? tr("Copia protegida", "Protected copy")
+                                  : tr("Actualizar desde Azure", "Update from Azure")
                                 : "Clonar repo"}
                           </button>
                         </div>
@@ -677,7 +696,7 @@ export function ProjectsList() {
                 const checkingSource = overview.isLoading;
                 const sourcePrepared = Boolean(sourceStatus?.prepared);
                 const sourceMessage = sourceMessages[p.id];
-                const isPreparing = prepareSource.isPending && prepareSource.variables?.id === p.id;
+                const isPreparing = prepareSource.isPending && prepareSource.variables === p.id;
                 const orchestrator = summary?.orchestrator;
                 const checkingOrchestrator = overview.isLoading;
                 const orchestratorError = summary?.error;
@@ -786,16 +805,21 @@ export function ProjectsList() {
                       {p.source === "azure_devops" && (
                         <button
                           className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-sky-700 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/15"
-                          onClick={() => prepareSource.mutate({ id: p.id, forceRefresh: sourcePrepared })}
-                          title={sourcePrepared ? tr("Actualizar repo Azure DevOps", "Update Azure DevOps repo") : (sourceStatus?.error ?? "Clonar repo Azure DevOps")}
-                          disabled={isPreparing}
+                          onClick={() => requestSourceUpdate(p, sourcePrepared)}
+                          title={sourcePrepared && p.preserve_local_source
+                            ? tr("Activa la actualización desde Azure al editar el proyecto", "Enable updates from Azure in project settings")
+                            : sourcePrepared ? tr("Actualizar desde Azure", "Update from Azure") : (sourceStatus?.error ?? "Clonar repo Azure DevOps")}
+                          disabled={isPreparing || (sourcePrepared && p.preserve_local_source)}
                         >
                           {isPreparing ? (
                             <RefreshCw className="h-4 w-4 animate-spin" />
+                          ) : sourcePrepared && p.preserve_local_source ? (
+                            <Lock className="h-4 w-4" />
                           ) : (
                             <CloudDownload className="h-4 w-4" />
                           )}
-                          <span>{sourcePrepared ? tr("Actualizar", "Update") : "Clonar"}</span>
+                          <span>{sourcePrepared ? p.preserve_local_source
+                            ? tr("Copia protegida", "Protected copy") : tr("Actualizar", "Update") : "Clonar"}</span>
                         </button>
                       )}
                       <button className="btn-ghost" onClick={() => openDetail(p)} title={tr("Editar", "Edit")}>
@@ -860,6 +884,21 @@ export function ProjectsList() {
           />
         </Suspense>
       </Modal>
+
+      <ConfirmDialog
+        open={refreshTarget !== null}
+        title={tr("Actualizar desde Azure", "Update from Azure")}
+        description={tr(
+          `Se restaurarán los archivos versionados de «${refreshTarget?.name ?? ""}» a los valores de la rama en Azure. Los reemplazos locales en esos archivos se perderán.`,
+          `Tracked files in “${refreshTarget?.name ?? ""}” will be restored to the Azure branch. Local replacements in those files will be lost.`,
+        )}
+        details={prepareSource.isError ? <p role="alert" className="text-sm text-rose-500">{queryErrorDetail(prepareSource.error)}</p> : undefined}
+        confirmLabel={tr("Actualizar desde Azure", "Update from Azure")}
+        tone="warning"
+        loading={prepareSource.isPending}
+        onCancel={() => setRefreshTarget(null)}
+        onConfirm={() => refreshTarget && prepareSource.mutate(refreshTarget.id)}
+      />
 
       <Modal
         open={deletingProject !== null}
